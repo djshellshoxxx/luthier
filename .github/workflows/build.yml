@@ -202,8 +202,8 @@ jobs:
           path: |
             ThirdParty/JUCE
             ThirdParty/clap-juce-extensions
-          # The pinned versions live in the CI scripts; changing them busts this.
-          key: thirdparty-${{ runner.os }}-${{ hashFiles('scripts/ci_build.sh', 'scripts/ci_build.ps1') }}
+          # Cache the pinned sources together with all patches CMake applies to them.
+          key: thirdparty-${{ runner.os }}-${{ hashFiles('scripts/ci-dependencies.env', 'scripts/patch_juce_*.py', 'scripts/patch_clap_*.py') }}
 
       - name: Fetch dependencies (Unix)
         if: runner.os != 'Windows'
