@@ -1,6 +1,7 @@
 #pragma once
 
 #include "UI/PaintCache.h"
+#include "UI/EditorSize.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
@@ -54,10 +55,10 @@ public:
     void mouseDown (const juce::MouseEvent&) override;
     void mouseMove (const juce::MouseEvent&) override;
 
-    static constexpr int defaultWidth = 1200;
-    static constexpr int defaultHeight = 720;
-    static constexpr int minimumWidth = 940;
-    static constexpr int minimumHeight = 560;
+    static constexpr int defaultWidth = EditorSize::defaultWidth;
+    static constexpr int defaultHeight = EditorSize::defaultHeight;
+    static constexpr int minimumWidth = EditorSize::minimumWidth;
+    static constexpr int minimumHeight = EditorSize::minimumHeight;
 
     /** SPEC-SWEEP (USER_MANUAL UM-60): the footer's CPU share and reported
         latency, as drawn. */
@@ -160,6 +161,8 @@ private:
         that lets the minimum window fit this screen. Returns the warning to show,
         once per session, otherwise empty. */
     juce::String applyUiScale();
+    juce::Rectangle<int> editorDisplayArea() const;
+    void restoreEditorSize (juce::Rectangle<int> userArea);
     void setAdvancedMode (bool advanced);
     void showOverlay (OverlayPanel* panel);
 
@@ -264,6 +267,11 @@ private:
     DataStreamDisplay dataStream;
 
     bool advancedMode = false;
+    juce::Point<int> restoredEditorSize;
+    juce::Rectangle<int> initialDisplayArea;
+    float initialEditorScale = 1.0f;
+    bool checkAttachedDisplay = true;
+    bool restoreAdvancedOnLargerDisplay = false;
     bool secretHovered = false;
 
     /*  The last messages pollForNotifications raised, so an unchanged condition

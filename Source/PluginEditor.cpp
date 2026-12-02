@@ -248,12 +248,16 @@ LuthierAudioProcessorEditor::LuthierAudioProcessorEditor (LuthierAudioProcessor&
     // Aspect ratio is preserved, as the brief asks, with sane bounds either side.
     if (auto* constrainer = getConstrainer())
     {
-        constrainer->setSizeLimits (minimumWidth, minimumHeight, 2400, 1440);
+        constrainer->setSizeLimits (minimumWidth, minimumHeight, EditorSize::maximumWidth, EditorSize::maximumHeight);
         constrainer->setFixedAspectRatio ((double) defaultWidth / (double) defaultHeight);
     }
 
-    setSize (juce::jmax (minimumWidth, ui.editorWidth),
-             juce::jmax (minimumHeight, ui.editorHeight));
+    initialDisplayArea = editorDisplayArea();
+    // AudioProcessorEditor::setScaleFactor installs a uniform scale transform.
+    initialEditorScale = getTransform().mat00;
+    restoreEditorSize (initialDisplayArea);
+    restoreAdvancedOnLargerDisplay = ui.advancedMode && ! isAdvancedModeAvailable()
+                                      && ui.editorWidth >= AdvancedPanel::minimumUsableWidth;
 
     /*  setAdvancedMode refuses if the restored size is too narrow for it, and
         header.setAdvancedMode is given what it actually decided rather than what
@@ -306,8 +310,16 @@ LuthierAudioProcessorEditor::~LuthierAudioProcessorEditor()
     AccessibilitySettings::get().removeChangeListener (this);
     processor.getOutputNormalization().onEnabledByUser = nullptr;   // output-normalization.md 5.3
 
-    processor.getUiState().editorWidth = getWidth();
-    processor.getUiState().editorHeight = getHeight();
+    auto& ui = processor.getUiState();
+    if (restoredEditorSize != juce::Point<int> (getWidth(), getHeight()))
+    {
+        ui.editorWidth = getWidth();
+        ui.editorHeight = getHeight();
+    }
+    else if (restoreAdvancedOnLargerDisplay)
+    {
+        ui.advancedMode = true;
+    }
     processor.getUiState().practiceDrawerOpen = practicePanel.isOpen();   // onboarding 11
 
     tooltips.setLookAndFeel (nullptr);
@@ -566,6 +578,12 @@ juce::String LuthierAudioProcessorEditor::getFooterText() const
 
 void LuthierAudioProcessorEditor::resized()
 {
+    if (restoredEditorSize.x > 0 && restoredEditorSize != juce::Point<int> (getWidth(), getHeight()))
+    {
+        // A later host/user resize now owns the dimensions saved on close.
+        restoredEditorSize = {};
+        restoreAdvancedOnLargerDisplay = false;
+    }
     auto bounds = getLocalBounds();
 
     /*  4.5: a window dragged below the Advanced minimum forces Easy.
@@ -700,19 +718,35 @@ void LuthierAudioProcessorEditor::updateLiveStripVisibility()
 }
 
 //==============================================================================
+juce::Rectangle<int> LuthierAudioProcessorEditor::editorDisplayArea() const
+{
+    const auto& displays = juce::Desktop::getInstance().getDisplays();
+    if (getPeer() != nullptr)
+    {
+        const auto corner = localPointToGlobal (juce::Point<int>());
+        if (const auto* display = displays.getDisplayForPoint (corner))
+            return EditorSize::availableFrom (display->userArea, corner);
+    }
+    if (const auto* display = displays.getPrimaryDisplay())
+        return display->userArea;
+    return {};
+}
+
+void LuthierAudioProcessorEditor::restoreEditorSize (juce::Rectangle<int> userArea)
+{
+    const auto& ui = processor.getUiState();
+    restoredEditorSize = EditorSize::fit (ui.editorWidth, ui.editorHeight, userArea,
+                                          getTransform().mat00);
+    setSize (restoredEditorSize.x, restoredEditorSize.y);
+}
+
 juce::String LuthierAudioProcessorEditor::applyUiScale()
 {
     const double wanted = AccessibilitySettings::get().getUiScale();
-    double scale = wanted;
 
     // No display (headless tests, some hosts before the window exists): trust the setting.
-    const auto& displays = juce::Desktop::getInstance().getDisplays();
-    const auto* display = isOnDesktop() ? displays.getDisplayForRect (getScreenBounds())
-                                        : displays.getPrimaryDisplay();
-
-    if (display != nullptr)
-        scale = AccessibilitySettings::largestScaleThatFits (wanted, display->userArea,
-                                                             minimumWidth, minimumHeight);
+    const double scale = AccessibilitySettings::largestScaleThatFits (wanted, editorDisplayArea(),
+                                                                      minimumWidth, minimumHeight);
 
     juce::String notice;
 
@@ -726,7 +760,7 @@ juce::String LuthierAudioProcessorEditor::applyUiScale()
                      + juce::String (juce::roundToInt (wanted * 100.0)) + "%).";
     }
 
-    if (std::abs (getTransform().getScaleFactor() - (float) scale) > 1.0e-3f)
+    if (std::abs (getTransform().mat00 - (float) scale) > 1.0e-3f)
         setScaleFactor ((float) scale);
 
     return notice;
@@ -771,6 +805,31 @@ void LuthierAudioProcessorEditor::updateBanjoRevealVisibility()
 
 void LuthierAudioProcessorEditor::timerCallback()
 {
+    // Plug-in wrappers attach their native peer after createEditor returns.
+    // Refit once on its actual monitor, unless the host already chose a size.
+    if (checkAttachedDisplay && isShowing() && getPeer() != nullptr)
+    {
+        checkAttachedDisplay = false;
+        const auto area = editorDisplayArea();
+        if (restoredEditorSize == juce::Point<int> (getWidth(), getHeight())
+            && (area != initialDisplayArea || ! juce::approximatelyEqual (getTransform().mat00, initialEditorScale)))
+        {
+            if (juce::approximatelyEqual (getTransform().mat00, initialEditorScale))
+            {
+                const auto notice = applyUiScale();
+                if (notice.isNotEmpty())
+                    inlineNotice.show (notice, InlineNotice::Level::warning);
+            }
+            const bool requestedAdvanced = advancedMode || restoreAdvancedOnLargerDisplay;
+            restoreEditorSize (area);
+            restoreAdvancedOnLargerDisplay = requestedAdvanced && ! isAdvancedModeAvailable();
+            if (requestedAdvanced && ! advancedMode && isAdvancedModeAvailable())
+            {
+                setAdvancedMode (true);
+                header.setAdvancedMode (advancedMode);
+            }
+        }
+    }
     updateLiveStripVisibility();
     updateBanjoRevealVisibility();   // easter-egg: Dueling Banjos
     pollForNotifications();
