@@ -387,15 +387,15 @@ LUTHIER_TEST (FretAndPanicOwnership, panicPreservesItsPlaceAmongAcceptedEngineCo
     PreviewRig rig;
     auto& string = rig.processor->getEngine().getString (0);
     rig.processor->panic();
-    rig.processor->setStringMuted (0, false);
+    rig.processor->setStringMuted (0, true);
     CHECK (rig.processor->getNumPendingEngineCommands() == 2);
     rig.block();
-    CHECK (string.getDamping() == StringEngine::Damping::Open);
+    CHECK (string.getDamping() == StringEngine::Damping::Choked);
 
-    rig.processor->setStringMuted (0, false);
+    rig.processor->setStringMuted (0, true);
     rig.processor->panic();
     rig.block();
-    CHECK (string.getDamping() == StringEngine::Damping::Choked);
+    CHECK (string.getDamping() == StringEngine::Damping::Open);
 }
 
 LUTHIER_TEST (FretAndPanicOwnership, repeatedPanicKeepsOnlyInputAfterTheLastBoundary)
