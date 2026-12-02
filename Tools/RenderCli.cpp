@@ -101,6 +101,7 @@ struct Options
     juce::File midiFile;
     juce::File presetFile;
     juce::File outputFile;
+    bool outputEndsInSeparator = false;
 
     juce::String presetName;
     juce::String guitarName;
@@ -215,7 +216,17 @@ bool parseArguments (int argc, char* argv[], Options& options)
 
         if (arg == "--help" || arg == "-h")            options.showHelp = true;
         else if (arg == "--midi")                      options.midiFile = juce::File::getCurrentWorkingDirectory().getChildFile (next (i));
-        else if (arg == "--out" || arg == "-o")        options.outputFile = juce::File::getCurrentWorkingDirectory().getChildFile (next (i));
+        else if (arg == "--out" || arg == "-o")
+        {
+            const auto path = next (i);
+            if (path.isEmpty())
+            {
+                std::cerr << "--out needs a destination." << std::endl;
+                return false;
+            }
+            options.outputEndsInSeparator = path.endsWithChar ('/') || path.endsWithChar (juce::File::getSeparatorChar());
+            options.outputFile = juce::File::getCurrentWorkingDirectory().getChildFile (path);
+        }
         else if (arg == "--preset")                    options.presetName = next (i);
         else if (arg == "--preset-file")               options.presetFile = juce::File::getCurrentWorkingDirectory().getChildFile (next (i));
         else if (arg == "--guitar")                    options.guitarName = next (i);
@@ -676,9 +687,8 @@ int render (RenderHost& host, const Options& options, const juce::MidiMessageSeq
         bitDepth = 24;
 
     options.outputFile.getParentDirectory().createDirectory();
-    options.outputFile.deleteFile();
-
-    auto stream = options.outputFile.createOutputStream();
+    juce::TemporaryFile temporary (options.outputFile);
+    std::unique_ptr<juce::OutputStream> stream = temporary.getFile().createOutputStream();
 
     if (stream == nullptr)
     {
@@ -686,16 +696,16 @@ int render (RenderHost& host, const Options& options, const juce::MidiMessageSeq
         return 1;
     }
 
-    std::unique_ptr<juce::AudioFormatWriter> writer (
-        format->createWriterFor (stream.get(), sr, 2, bitDepth, {}, 0));
+    const auto settings = juce::AudioFormatWriterOptions{}.withSampleRate (sr)
+                                                          .withNumChannels (2)
+                                                          .withBitsPerSample (bitDepth);
+    auto writer = format->createWriterFor (stream, settings);
 
     if (writer == nullptr)
     {
         std::cerr << "That format does not support " << bitDepth << "-bit." << std::endl;
         return 1;
     }
-
-    stream.release();
 
     if (! writer->writeFromAudioSampleBuffer (rendered, 0, (int) position))
     {
@@ -704,6 +714,11 @@ int render (RenderHost& host, const Options& options, const juce::MidiMessageSeq
     }
 
     writer.reset();
+    if (! temporary.overwriteTargetFileWithTemporary())
+    {
+        std::cerr << "Could not replace " << options.outputFile.getFullPathName() << std::endl;
+        return 1;
+    }
 
     const double peakDb = (peak > 1.0e-6) ? 20.0 * std::log10 (peak) : -100.0;
 
@@ -752,16 +767,22 @@ juce::String outputExtensionFor (NotationFormat format)
     }
 }
 
-/** A human name for the detected input format, from its extension. */
-juce::String detectedFormatName (const juce::File& file)
+/** Names the format used by the shared notation importer. */
+const char* detectedFormatName (NotationImporter::FileKind kind)
 {
-    const auto e = file.getFileExtension().toLowerCase();
-
-    if (e == ".mid" || e == ".midi")       return "MIDI";
-    if (e == ".tab" || e == ".txt")        return "ASCII Tab";
-    if (e == ".musicxml" || e == ".xml")   return "MusicXML";
-    if (e == ".gp" || e == ".gp5" || e == ".gpx" || e == ".ptb") return "Guitar Pro (binary)";
-
+    using Kind = NotationImporter::FileKind;
+    switch (kind)
+    {
+        case Kind::midi:               return "MIDI";
+        case Kind::asciiTab:           return "ASCII Tab";
+        case Kind::musicXml:           return "MusicXML";
+        case Kind::compressedMusicXml: return "Compressed MusicXML";
+        case Kind::guitarPro7:         return "Guitar Pro 7/8";
+        case Kind::guitarProLegacy:    return "Guitar Pro 3/4/5";
+        case Kind::guitarProGpx:       return "Guitar Pro 6";
+        case Kind::powerTab:           return "PowerTab";
+        case Kind::unknown:            break;
+    }
     return "unknown";
 }
 
@@ -945,6 +966,7 @@ ConvertResult convertOne (const juce::File& in, NotationFormat target, const juc
 
     if (! in.existsAsFile())                      { r.reason = "no such file"; return r; }
     if (! NotationImporter::canRead (in))         { r.reason = "unsupported format (" + in.getFileExtension() + ")"; return r; }
+    if (outFile.isDirectory())                    { r.reason = "output is a directory"; return r; }
     if (noClobber && outFile.existsAsFile())      { r.reason = "exists"; return r; }
 
     PerformanceScore score;
@@ -1032,9 +1054,10 @@ int runConvert (const Options& options)
         if (outFile == in)
             outFile = in.getParentDirectory().getChildFile (in.getFileNameWithoutExtension() + " (converted)" + ext);
     }
-    else if (options.outputFile.getFileExtension().isEmpty())
+    else if (options.outputEndsInSeparator || options.outputFile.isDirectory()
+             || (! options.outputFile.existsAsFile() && options.outputFile.getFileExtension().isEmpty()))
     {
-        // No extension on --out means a directory (cli-tools 2).
+        // Keep the historical directory shorthand for a new extensionless path.
         outFile = options.outputFile.getChildFile (in.getFileNameWithoutExtension() + ext);
     }
     else
@@ -1130,7 +1153,7 @@ int runInspect (const Options& options)
     if (! NotationImporter::canRead (in))
     {
         std::cout << in.getFileName() << ": unsupported format (" << in.getFileExtension()
-                  << "); readable: .mid .midi .tab .txt .musicxml .xml" << std::endl;
+                  << "). Use --list-formats for readable formats." << std::endl;
         return 1;
     }
 
@@ -1163,7 +1186,7 @@ int runInspect (const Options& options)
         totalBars = juce::jmax (totalBars, (int) score.getTrack (t).measures.size());
 
     std::cout << "File       " << in.getFileName() << "\n"
-              << "Format     " << detectedFormatName (in) << "\n"
+              << "Format     " << detectedFormatName (importer.getLastFileKind()) << "\n"
               << "Title      " << meta.title << (meta.artist.isNotEmpty() ? " - " + meta.artist : juce::String()) << "\n"
               << "Tempo      " << juce::String (meta.tempoBpm, 2) << " bpm\n"
               << "Time sig   " << meta.timeSignatureNumerator << "/" << meta.timeSignatureDenominator << "\n"
@@ -1252,13 +1275,13 @@ int listFormats()
     std::cout <<
         "Notation formats (spec/cli-tools.md 1)\n"
         "\n"
-        "  name        extensions        import  export\n"
-        "  MIDI        .mid .midi         yes     yes\n"
-        "  ASCII tab   .tab .txt          yes     yes\n"
-        "  MusicXML    .musicxml .xml     yes     yes\n"
-        "  Guitar Pro  .gp               no      yes\n"
+        "  Format      Read                                  Write\n"
+        "  MIDI        .mid .midi                            .mid\n"
+        "  ASCII tab   .tab .txt .md .html .htm              .tab\n"
+        "  MusicXML    .musicxml .xml .mxl                   .musicxml\n"
+        "  Guitar Pro  .gp .gp3 .gp4 .gp5                    .gp\n"
         "\n"
-        "  --to names: midi|mid, tab|ascii|asciitab|txt, musicxml|xml, gp|guitarpro\n"
+        "  --to names: midi|mid, tab|ascii|asciitab|txt, musicxml|xml, gp|guitarpro|gpif\n"
         << std::endl;
 
     return 0;
@@ -1444,6 +1467,12 @@ int main (int argc, char* argv[])
     if (options.outputFile == juce::File())
     {
         std::cerr << "No output file. Use --out <file>." << std::endl;
+        return 1;
+    }
+
+    if (options.outputEndsInSeparator || options.outputFile.isDirectory())
+    {
+        std::cerr << "--out must name a file for audio rendering." << std::endl;
         return 1;
     }
 

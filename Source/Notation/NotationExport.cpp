@@ -1427,6 +1427,7 @@ bool NotationImporter::read (const juce::File& file, PerformanceScore& destinati
 {
     lastError.clear();
     lastDiagnostics = {};
+    lastFileKind = FileKind::unknown;
 
     if (! file.existsAsFile())
     {
@@ -1434,7 +1435,8 @@ bool NotationImporter::read (const juce::File& file, PerformanceScore& destinati
         return false;
     }
 
-    switch (detectKind (file))
+    lastFileKind = detectKind (file);
+    switch (lastFileKind)
     {
         case FileKind::guitarPro7:
             return readGuitarPro (file, destination);   // SPEC-SWEEP NE-4

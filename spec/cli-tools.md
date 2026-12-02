@@ -32,16 +32,17 @@ the audio thread and nothing here re-implements a parser or a writer.
 
 ## 1. Formats and detection
 
-| Format      | Extensions         | Import | Export | Notes                                   |
-|-------------|--------------------|--------|--------|-----------------------------------------|
-| MIDI        | `.mid`, `.midi`    | yes    | yes    | MIDI→tab is fingered by `TabFingering`. |
-| ASCII tab   | `.tab`, `.txt`     | yes    | yes    | dialect-tolerant reader; `.txt` default |
-| MusicXML    | `.musicxml`, `.xml`| yes    | yes    | tab staff by default                    |
-| Guitar Pro  | `.gp`              | no     | yes    | GPIF bundle; **export only** (binary, proprietary to read — export it from Guitar Pro as MusicXML to read it back) |
+| Format | Read | Write |
+|---|---|---|
+| MIDI | `.mid`, `.midi` | `.mid` |
+| ASCII tab | `.tab`, `.txt`, `.md`, `.html`, `.htm` | `.tab` |
+| MusicXML | `.musicxml`, `.xml`, `.mxl` | `.musicxml` |
+| Guitar Pro | `.gp` (GP7/8), `.gp3`, `.gp4`, `.gp5` | `.gp` (GPIF bundle) |
 
-**Input detection** is by file extension, case-insensitive, matching
-`NotationImporter::canRead`. A `.gp`/`.gp5`/`.gpx`/`.ptb` input is reported as
-an unsupported (export-only / proprietary) format, not as a corrupt file.
+The CLI accepts the same case-insensitive input extensions as
+`NotationImporter::canRead`. For accepted inputs the importer checks file
+signatures for MIDI, Guitar Pro and ZIP containers. `--inspect` displays the
+detected format. Guitar Pro 6 (`.gpx`) and PowerTab (`.ptb`) are unsupported.
 
 **Target format** (`--to <format>`) is named, not guessed. Accepted names
 (case-insensitive): `midi`/`mid`, `tab`/`ascii`/`asciitab`/`txt`,
@@ -64,6 +65,7 @@ luthier-render --convert <in> --to <format> [--out <dir-or-file>] [modifiers]
     (converting to the same format) the output basename gets a ` (converted)`
     suffix so the source is never clobbered by itself.
   - a directory (existing, or a path ending in `/`) → `<dir>/<basename>.<ext>`.
+  - a new extensionless path uses the historical directory shorthand.
   - a file path → written there verbatim (its extension does not override
     `--to`).
 - Prints one status line: `OK <in> -> <out>` or `skip <in> (<reason>)`.

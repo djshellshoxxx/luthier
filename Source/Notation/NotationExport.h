@@ -158,6 +158,9 @@ public:
 
     static FileKind detectKind (const juce::File& file);
 
+    /** Format detected by the most recent read(file, ...) call. */
+    FileKind getLastFileKind() const noexcept { return lastFileKind; }
+
     /** Parses a file into a score. Returns false and sets the error otherwise.
         Partial reads (tab-import-export 7) return true and say what was
         skipped in getLastDiagnostics(). */
@@ -199,6 +202,7 @@ public:
     const TabImportDiagnostics& getLastDiagnostics() const noexcept { return lastDiagnostics; }
 
 private:
+    FileKind lastFileKind = FileKind::unknown;
     juce::String lastError;
     TabImportDiagnostics lastDiagnostics;
     int preferredTrack = -1;

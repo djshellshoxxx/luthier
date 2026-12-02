@@ -69,7 +69,7 @@ endif()
 #-------------------------------------------------------------------------------
 # cli-tools.md: the notation converter / inspector, end to end.
 run_ok(--list-formats --list-formats)
-if(NOT LAST_OUT MATCHES "Guitar Pro" OR NOT LAST_OUT MATCHES "MusicXML")
+if(NOT LAST_OUT MATCHES "[.]gp5" OR NOT LAST_OUT MATCHES "[.]mxl" OR NOT LAST_OUT MATCHES "[.]md")
     message(FATAL_ERROR "--list-formats did not list the formats:\n${LAST_OUT}")
 endif()
 
@@ -87,6 +87,34 @@ endif()
 run_ok(--convert-tab-to-mid --convert "${OUT_DIR}/two_bars.tab" --to midi --out "${OUT_DIR}/back")
 if(NOT EXISTS "${OUT_DIR}/back/two_bars.mid")
     message(FATAL_ERROR "--convert did not round-trip tab back to MIDI")
+endif()
+
+# A dotted export directory must survive conversion, even when initially empty.
+file(MAKE_DIRECTORY "${OUT_DIR}/exports.v1")
+run_ok(--convert-dotted-dir --convert "${MIDI}" --to gp --out "${OUT_DIR}/exports.v1")
+run_ok(--inspect-gp --inspect "${OUT_DIR}/exports.v1/two_bars.gp")
+if(NOT LAST_OUT MATCHES "Format +Guitar Pro 7/8")
+    message(FATAL_ERROR "--inspect reported the wrong Guitar Pro format:\n${LAST_OUT}")
+endif()
+run_ok(--convert-explicit-dir --convert "${MIDI}" --to tab --out "${OUT_DIR}/new.versions/")
+if(NOT EXISTS "${OUT_DIR}/new.versions/two_bars.tab")
+    message(FATAL_ERROR "--convert did not honour a trailing directory separator")
+endif()
+
+file(MAKE_DIRECTORY "${OUT_DIR}/keep.this")
+execute_process(COMMAND "${RENDER}" --audition "Single Note" --out "${OUT_DIR}/keep.this"
+                RESULT_VARIABLE rc OUTPUT_QUIET ERROR_QUIET)
+if(rc EQUAL 0 OR NOT IS_DIRECTORY "${OUT_DIR}/keep.this")
+    message(FATAL_ERROR "audio rendering accepted a directory as its output file")
+endif()
+
+# A failed render must preserve an existing take.
+file(WRITE "${OUT_DIR}/previous.wav" "keep the previous take")
+execute_process(COMMAND "${RENDER}" --audition "Single Note" --depth 7 --out "${OUT_DIR}/previous.wav"
+                RESULT_VARIABLE rc OUTPUT_QUIET ERROR_QUIET)
+file(READ "${OUT_DIR}/previous.wav" existing)
+if(rc EQUAL 0 OR NOT existing STREQUAL "keep the previous take")
+    message(FATAL_ERROR "failed audio render overwrote its destination")
 endif()
 
 # --validate: a good file exits 0, a garbage file exits nonzero.
