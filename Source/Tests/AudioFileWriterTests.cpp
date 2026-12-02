@@ -75,48 +75,13 @@ LUTHIER_TEST (AudioFileWriter, finalizesAiffAndFlacWithTheRequestedEncoding)
 }
 
 #if JUCE_LINUX || JUCE_MAC
-#include <cerrno>
-#include <csignal>
-#include <fcntl.h>
-#include <sys/resource.h>
-#include <sys/wait.h>
-#include <unistd.h>
+#include "LimitedFileSizeProcess.h"
 
 LUTHIER_TEST (AudioFileWriter, aPositiveShortWritePreservesThePreviousRecording)
 {
-    struct rlimit limit {};
-    const bool haveLimit = getrlimit (RLIMIT_FSIZE, &limit) == 0;
-    CHECK (haveLimit);
-    if (! haveLimit) return;
-    constexpr rlim_t maxBytes = 6;
-    if (limit.rlim_cur != maxBytes)
-    {
-        // Apply the small write limit to a fresh copy of this test only.
-        const auto binary = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getFullPathName().toStdString();
-        const auto pid = fork();
-        if (pid == 0)
-        {
-            limit.rlim_cur = maxBytes;
-            struct sigaction ignore {};
-            ignore.sa_handler = SIG_IGN;
-            sigemptyset (&ignore.sa_mask);
-            if (sigaction (SIGXFSZ, &ignore, nullptr) != 0 || setrlimit (RLIMIT_FSIZE, &limit) != 0) _exit (126);
-            // The shard counts the parent runner's summary and manifest only.
-            const int sink = open ("/dev/null", O_WRONLY);
-            if (sink < 0 || dup2 (sink, STDOUT_FILENO) < 0) _exit (126);
-            if (sink != STDOUT_FILENO) close (sink);
-            execl ("/usr/bin/env", "env", "LUTHIER_TEST_MANIFEST=", binary.c_str(),
-                   "aPositiveShortWritePreservesThePreviousRecording", (char*) nullptr);
-            _exit (127);
-        }
-        CHECK (pid > 0);
-        if (pid <= 0) return;
-        int status = 0;
-        pid_t completed;
-        do { completed = waitpid (pid, &status, 0); } while (completed == -1 && errno == EINTR);
-        CHECK (completed == pid && WIFEXITED (status) && WEXITSTATUS (status) == 0);
-        return;
-    }
+    const auto process = tests::runWithFileSizeLimit ("aPositiveShortWritePreservesThePreviousRecording", 6);
+    CHECK (process != tests::LimitedFileProcess::failed);
+    if (process != tests::LimitedFileProcess::runChecks) return;
 
     juce::WavAudioFormat wav;
     juce::AiffAudioFormat aiff;

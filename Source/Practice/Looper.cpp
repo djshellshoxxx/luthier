@@ -1,5 +1,6 @@
 #include "Looper.h"
 #include "../Support/AudioFileWriter.h"
+#include "../Export/MidiFileWriter.h"
 #include "../Support/UntrustedText.h"
 #include "../Export/MidiProfiles.h"   // SPEC-SWEEP MX-25
 
@@ -1430,9 +1431,7 @@ bool SessionRecorder::saveLastTake (const juce::File& directory, double seconds,
             midiFile.setTicksPerQuarterNote (ticksPerQuarter);
             midiFile.addTrack (scaled);
 
-            if (std::unique_ptr<juce::FileOutputStream> stream (midiTarget.createOutputStream());
-                stream != nullptr)
-                wroteMidi = midiFile.writeTo (*stream);
+            wroteMidi = MidiFileWriter::write (midiTarget, midiFile);
         }
     }
 

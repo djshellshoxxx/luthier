@@ -1,4 +1,5 @@
 #include "JamMidiExport.h"
+#include "../Export/MidiFileWriter.h"
 #include "JamStyle.h"
 #include "../DSP/Jam/JamDrumKit.h"
 
@@ -135,19 +136,7 @@ juce::File JamMidiExport::write (const JamCapture& capture, const JamMidiExportO
                         ? destination
                         : juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile (suggestedName (options));
 
-    const auto midi = build (events, options);
-    file.deleteFile();
-
-    if (auto stream = std::unique_ptr<juce::FileOutputStream> (file.createOutputStream()))
-    {
-        if (midi.writeTo (*stream, 1))
-        {
-            stream->flush();
-            return file;
-        }
-    }
-
-    return {};
+    return MidiFileWriter::write (file, build (events, options)) ? file : juce::File();
 }
 
 } // namespace luthier

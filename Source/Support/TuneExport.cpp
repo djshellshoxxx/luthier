@@ -1,4 +1,5 @@
 #include "TuneExport.h"
+#include "../Export/MidiFileWriter.h"
 #include "AudioFileWriter.h"
 #include "../PluginProcessor.h"
 #include "../Routing/TapBuffers.h"
@@ -391,10 +392,7 @@ bool TuneExport::appendJamTracks (const juce::MemoryBlock& pluginState, const ju
         return false;
     }
 
-    midiFile.deleteFile();
-    juce::FileOutputStream out (midiFile);
-
-    if (! out.openedOk() || ! file.writeTo (out, 1))
+    if (! MidiFileWriter::write (midiFile, file))
     {
         error = "Could not write " + midiFile.getFullPathName();
         return false;
