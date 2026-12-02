@@ -9,6 +9,8 @@
 
 ![Easy mode in the published Luthier Pro Beta 3 standalone](https://raw.githubusercontent.com/djshellshoxxx/luthier/master/docs/assets/instrument-easy.png)
 
+In a source build, stopping or switching **Audition** phrases releases only the notes the phrase started. If the host’s MIDI buffer is full, Luthier retries those releases when space becomes available.
+
 ## Try the Four-Stage Phaser
 
 Open the pedalboard from the header, or press **Ctrl+Shift+B** (**Cmd+Shift+B** on macOS). Switch on the board, select **+ Add → Four-Stage Phaser** and engage its footswitch. Keep a chord ringing while you adjust **Speed** and **Sweep Depth**. Bypass the pedal to compare the dry chord. The new-slot catalogue offers the phaser in Beta 3. [Pedalboard operations](https://github.com/djshellshoxxx/luthier/blob/master/docs/PEDALBOARD.md)
@@ -37,7 +39,7 @@ Build the `LuthierRender` target and run the executable from its build-output di
 ./LuthierRender --audition "Major Scale" --out scale.wav
 ```
 
-For your own MIDI file, run `./LuthierRender --midi riff.mid --out riff.wav`. Current source writes audio exports to a temporary file and replaces the destination after a successful write. A failed write preserves an earlier export at the same path.
+For your own MIDI file, run `./LuthierRender --midi riff.mid --out riff.wav`. In a source build, if storage fills up partway through a WAV, AIFF or FLAC export, the previous file stays intact. Free some space and rerun the export to the same path.
 
 To identify a score, use `./LuthierRender --inspect score.gp`. The reported format comes from the reader that succeeded, even if the filename extension is misleading. Run `./LuthierRender --list-formats` to see which formats you can import and which you can export. [Renderer reference](https://github.com/djshellshoxxx/luthier/blob/master/spec/cli-tools.md)
 
