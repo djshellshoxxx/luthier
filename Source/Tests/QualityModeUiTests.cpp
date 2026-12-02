@@ -173,6 +173,45 @@ namespace
         return dispatching;
     }
 
+    int guitarPaintCount (const GuitarBodyComponent& body)
+    {
+        int count = 0;
+        for (const auto& entry : AnimationPolicy::get().getRegistry())
+            if (entry.component == &body && entry.motionClass != AnimationPolicy::LiveReadout)
+                count = juce::jmax (count, entry.paints);
+        return count;
+    }
+
+    bool waitForGuitarPresentation (LuthierAudioProcessor& p, GuitarBodyComponent& body)
+    {
+        auto staticChanges = [&] { return body.getStaticChordNameChanges() + body.getStaticOverlayChanges(); };
+        int state = staticChanges();
+        int before = guitarPaintCount (body);
+        body.repaint();
+
+        const double deadline = juce::Time::getMillisecondCounterHiRes() + 1500.0;
+        while (juce::Time::getMillisecondCounterHiRes() < deadline)
+        {
+            pump (p, 0.01, false);
+            const int paints = guitarPaintCount (body);
+            const int current = staticChanges();
+            if (current != state)
+            {
+                // A paint and a static change may have shared this dispatch. Ask
+                // for one frame known to follow the newest state before measuring.
+                state = current;
+                before = paints;
+                body.repaint();
+            }
+            else if (paints > before)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     void ringChord (LuthierAudioProcessor& p)
     {
         juce::AudioBuffer<float> buffer (juce::jmax (2, p.getTotalNumOutputChannels()), kBlock);
@@ -643,15 +682,6 @@ LUTHIER_TEST (CpuQualityUi, CQ23_policyTransitionReachesNativeGuitar)
     {
         CHECK (body->isShowing());
         CHECK (! body->getLocalBounds().isEmpty());
-        auto guitarPaints = [&]
-        {
-            int paints = 0;
-            for (const auto& r : AnimationPolicy::get().getRegistry())
-                if (r.component == body && r.motionClass != AnimationPolicy::LiveReadout)
-                    paints = juce::jmax (paints, r.paints);
-            return paints;
-        };
-
         auto waitForGuitarPaint = [&] (int baseline)
         {
             // Direct2D's performAnyPendingRepaintsNow() is a no-op; X11 can
@@ -660,9 +690,9 @@ LUTHIER_TEST (CpuQualityUi, CQ23_policyTransitionReachesNativeGuitar)
             // observed, with a bounded scheduler timeout, as the other CQ23
             // native tests do. This is not a performance threshold.
             const auto deadline = juce::Time::getMillisecondCounterHiRes() + 1500.0;
-            while (guitarPaints() <= baseline && juce::Time::getMillisecondCounterHiRes() < deadline)
+            while (guitarPaintCount (*body) <= baseline && juce::Time::getMillisecondCounterHiRes() < deadline)
                 pump (p, 0.01, false);
-            return guitarPaints() > baseline;
+            return guitarPaintCount (*body) > baseline;
         };
 
         // Establish the static Low state after the editor has constructed all
@@ -670,7 +700,7 @@ LUTHIER_TEST (CpuQualityUi, CQ23_policyTransitionReachesNativeGuitar)
         // state change renders that new state, even if an older invalidation
         // also contributes to the frame. High may legitimately keep animating;
         // exact request ownership is checked by the preceding test.
-        const int initialBaseline = guitarPaints();
+        const int initialBaseline = guitarPaintCount (*body);
         p.getQualityController().forceLevelForTesting ((int) QualityLevel::Low);
         shown.editor->getQualityLink().pumpForTesting();
         CHECK (body->getOverlayForTesting().reducedMotion);
@@ -679,7 +709,7 @@ LUTHIER_TEST (CpuQualityUi, CQ23_policyTransitionReachesNativeGuitar)
 
         for (const auto level : { QualityLevel::High, QualityLevel::Low })
         {
-            const int baseline = guitarPaints();
+            const int baseline = guitarPaintCount (*body);
             p.getQualityController().forceLevelForTesting ((int) level);
             shown.editor->getQualityLink().pumpForTesting();
             CHECK (body->getOverlayForTesting().reducedMotion == (level == QualityLevel::Low));
@@ -705,21 +735,43 @@ LUTHIER_TEST (CpuQualityUi, CQ23_lowMeansNoAnimationRepaints)
     auto measure = [&p, &stateChanges, &ctx] (QualityLevel level, bool advanced, int& decorativePaints, int& worstReadoutPaints,
                                         int& runningDecorativeTimers, double& cpu, int& busiestDecorative)
     {
+        // Each new editor restores the mode persisted by the preceding measurement.
+        p.getUiState().advancedMode = advanced;
         EditorOnDesktop shown (p, true);
-
         if (advanced)
             visitAdvancedTabs (*shown.editor, p);
+
+        auto* easyPanel = findChild<EasyPanel> (*shown.editor);
+        auto* advancedPanel = findChild<AdvancedPanel> (*shown.editor);
+        CHECK_MSG (easyPanel != nullptr && advancedPanel != nullptr, "both editor modes must exist");
+        if (easyPanel == nullptr || advancedPanel == nullptr)
+            return;
+        const bool modeIsCorrect = easyPanel->isShowing() == ! advanced && advancedPanel->isShowing() == advanced;
+        CHECK_MSG (modeIsCorrect, advanced ? "expected the Advanced panel" : "expected the Easy panel");
+        if (! modeIsCorrect)
+            return;
+        auto* body = advanced ? findChild<GuitarBodyComponent> (*advancedPanel) : &easyPanel->getGuitar();
+        CHECK_MSG (body != nullptr && body->isShowing() && ! body->getLocalBounds().isEmpty(),
+                   "the selected mode must display its guitar");
+        if (body == nullptr || ! body->isShowing() || body->getLocalBounds().isEmpty())
+            return;
 
         p.getQualityController().forceLevelForTesting ((int) level);
         shown.editor->getQualityLink().pumpForTesting();
         ringChord (p);
         pump (p, 0.3);
 
-        // Native window paints are deferred (notably displayIfNeeded on macOS).
-        // Drain warm-up invalidations before taking the state/count baseline;
-        // otherwise a state change before measurement can be painted during it.
-        if (auto* peer = shown.host->getPeer())
-            peer->performAnyPendingRepaintsNow();
+        // Fence the visible guitar only. The hidden mode has no native frame.
+        // The native backend can defer a repaint beyond the warm-up, even if
+        // performAnyPendingRepaintsNow() returns. Wait for the body to paint.
+        const bool presented = waitForGuitarPresentation (p, *body);
+        CHECK_MSG (presented, juce::String (advanced ? "Advanced" : "Easy") + " at "
+                              + qualityLevelKey (level) + ": no native paint of the latest guitar state");
+        if (! presented)
+        {
+            p.getQualityController().forceLevelForTesting (-1);
+            return;
+        }
 
         // Chord-name and fixed string-overlay changes independently request
         // repaints at Off. Count both, per body, so a ringing string becoming
