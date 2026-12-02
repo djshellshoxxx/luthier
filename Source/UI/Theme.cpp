@@ -929,6 +929,15 @@ void LuthierLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& 
         g.setColour (accent.withAlpha (0.25f));
         g.fillRoundedRectangle (bounds, Metrics::panelCorner);
     }
+
+    if (button.hasKeyboardFocus (false))
+    {
+        const auto ring = button.getLocalBounds().toFloat().reduced (3.5f);
+        g.setColour (Palette::backgroundDeep);
+        g.drawRoundedRectangle (ring, 2.0f, 3.0f);
+        g.setColour (Palette::textPrimary);
+        g.drawRoundedRectangle (ring, 2.0f, 1.0f);
+    }
 }
 
 void LuthierLookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& button,
