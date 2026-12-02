@@ -58,7 +58,7 @@ Beta 3 is the current download. Building `master` also gives you these changes.
 - Keyboard and fret previews preserve queued note presses and releases across empty audio buffers. Restarting the audio engine clears previews from the previous session.
 - A failed audio export leaves the previous file intact. `LuthierRender --inspect` identifies the format it actually reads, and `--list-formats` lists supported notation imports and exports. The editor’s Help links open the project and its README. [Usage guide](docs/wiki-draft/Usage-Guide.md) · [Reporting a problem](docs/wiki-draft/Troubleshooting-and-FAQ.md)
 
-The revised phaser passed a five-rate offline soak and stayed below 0.4% of one core in 29 of 30 trials on the test machine. One trial missed the target, so CPU qualification remains open. The release ledger also tracks outstanding host and device checks. [Release ledger](docs/status/BRANCH-RECONCILIATION-2026-12-02.md) · [Phaser qualification](docs/status/PHASER-QUALIFICATION-2026-12-02.md) · [Known issues](docs/KNOWN_ISSUES.md)
+The revised phaser passed a five-rate offline soak. Its median CPU use on the test machine was 0.213% of one core. Two of 30 qualification trials exceeded the 0.4% limit, so the CPU gate remains open. The release ledger also tracks outstanding host and device checks. [Release ledger](docs/status/BRANCH-RECONCILIATION-2026-12-02.md) · [Phaser qualification](docs/status/PHASER-QUALIFICATION-2026-12-02.md) · [Known issues](docs/KNOWN_ISSUES.md)
 
 ## Build and test
 

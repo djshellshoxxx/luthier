@@ -189,7 +189,9 @@ void MxrPhase90Script::render(double* left,double* right,int n,bool internalBypa
             const double y = a * sample + states[stage][c];
             const double state = sample - a * y;
             states[stage][c] = std::abs(state) < 1e-30 ? 0 : state;
-            frames[t].signal[c] = y / std::sqrt(1 + .04 * y * y);
+            // The argument is positive for every finite y. Making that explicit
+            // lets C++ compilers vectorize sqrt without a negative-domain errno path.
+            frames[t].signal[c] = y / std::sqrt(std::abs(1 + .04 * y * y));
         }
     };
 
