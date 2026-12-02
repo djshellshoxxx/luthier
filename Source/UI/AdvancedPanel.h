@@ -48,6 +48,7 @@ namespace luthier
 
 class LuthierAudioProcessor;
 class ControllersPage;
+class AdvancedColumn;
 
 //==============================================================================
 /*  spec/issues.md ISS-7 (PR #2): a Viewport that says when there is more.
@@ -263,8 +264,7 @@ public:
     static constexpr const char* workspaceTabNamePreferenceKey = "advanced.workspaceTabName";
 
     //==========================================================================
-    // global-search.md 3.2 (FEAT-SEARCH): column section headings are drawn,
-    // not components, so the palette asks here.
+    // global-search.md 3.2 (FEAT-SEARCH): the palette enumerates sections in display order.
 
     /** The section headings of column 1-3, in order. */
     juce::StringArray getColumnSections (int column) const;
@@ -276,58 +276,11 @@ public:
         column) and scrolls its heading into view. */
     bool revealColumnSection (const juce::String& heading);
 
+    void syncSectionLayout();
     void paint (juce::Graphics&) override;
     void resized() override;
 
 private:
-    class Column : public juce::Component
-    {
-    public:
-        explicit Column (const juce::String& title);
-
-        void addSection (const juce::String& heading);
-        void addControl (juce::Component* component, int height);
-        void addGap (int height);
-
-        /** Lays the accumulated content out in a single column and returns the
-            total height, for the viewport. */
-        int layout (int width);
-
-        void paint (juce::Graphics&) override;
-        void resized() override;
-
-        /** The heading of the section holding `c`, or empty. */
-        juce::String getSectionContaining (const juce::Component* c) const;
-
-        /** FEAT-SEARCH: the headings, and where one starts (-1 if absent). */
-        juce::StringArray getSections() const;
-        int getSectionY (const juce::String& heading) const;
-        /** Retitles a section in place (mic-placement.md 6.1: "Microphones"). */
-        void renameSection (const juce::String& from, const juce::String& to);
-
-        /** gui-integration 16 and 20: the section heading at a height, the ?
-            on each heading, and Help on either. */
-        juce::String getSectionAt (int y) const;
-        std::function<void (const juce::String&)> onHelp;
-        juce::OwnedArray<PanelHelpButton> helpButtons;
-        void mouseDown (const juce::MouseEvent&) override;
-
-    private:
-        struct Item
-        {
-            juce::Component* component = nullptr;
-            juce::String heading;
-            int height = 0;
-            bool isGap = false;
-            PanelHelpButton* help = nullptr;
-        };
-
-        juce::String title;
-        juce::Array<Item> items;
-        int contentHeight = 0;
-        PaintCache backgroundCache;   // the headings' tracked text and plates: static
-    };
-
     void buildColumn1();
     void buildColumn2();
     void buildColumn3();
@@ -351,7 +304,8 @@ private:
     // Columns 1 to 3. Column 4 is the workspace below, which is not a Column:
     // it shows one panel at a time rather than stacking them.
     ScrollHintViewport viewports[3];
-    std::unique_ptr<Column> columns[3];
+    std::unique_ptr<AdvancedColumn> columns[3];
+    int displayedSectionMask = -1;
 
     juce::OwnedArray<juce::TextButton> workspaceTabs;
     WorkspaceTabStrip workspaceStrip;

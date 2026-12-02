@@ -309,6 +309,18 @@ private:
 };
 
 //==============================================================================
+/** Parameter menus in Advanced columns scroll the column normally. Holding
+    the same modifier as a knob lets JUCE step through enabled menu items. */
+class ColumnParameterChoice : public juce::ComboBox
+{
+public:
+    void parentHierarchyChanged() override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+
+private:
+    bool inColumn = false;
+};
+
 /** A labelled combo box bound to a choice parameter. */
 class LuthierChoice : public LearnTarget,
                       public juce::Component,
@@ -335,7 +347,7 @@ public:
     static constexpr int labelHeight = 14;
 
 private:
-    juce::ComboBox box;
+    ColumnParameterChoice box;
     juce::String labelText, paramId;
     bool labelVisible = true;
 

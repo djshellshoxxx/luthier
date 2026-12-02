@@ -373,3 +373,57 @@ LUTHIER_TEST (Screenshots, sizingSweep)
 
     CHECK (s.shots > 10);
 }
+
+LUTHIER_TEST (ColumnShots, advancedColumnsAtDefaultAndLargestWindow)
+{
+    const auto path = juce::SystemStats::getEnvironmentVariable ("LUTHIER_SCREENSHOTS", {});
+    juce::File folder;
+    if (path.isNotEmpty())
+    {
+        folder = juce::File (path);
+        CHECK (folder.createDirectory().wasOk());
+    }
+
+    for (auto size : { juce::Point<int> (1200, 720), juce::Point<int> (1666, 1000) })
+    {
+        LuthierAudioProcessor processor;
+        processor.prepareToPlay (kSr, kBlock);
+        auto editor = openEditor (processor, size.x, size.y, true);
+        CHECK (editor != nullptr);
+        if (editor == nullptr)
+            continue;
+        auto* panel = findOne<AdvancedPanel> (*editor);
+        CHECK (panel != nullptr && panel->isVisible());
+        if (panel == nullptr || ! panel->isVisible())
+            continue;
+        const int previousTab = panel->getWorkspaceTab();
+        Shooter shot { ctx, folder, "advanced_" + juce::String (size.x) + "x" + juce::String (size.y) + "_" };
+        CHECK (panel->setWorkspaceTabNamed ("MOD"));
+        shot.shoot (*editor, "columns_top");
+
+        auto& sections = processor.getPresetManager().getColumnSections();
+        sections.setCollapsed (AdvancedSection::temperament, true);
+        sections.setCollapsed (AdvancedSection::pickups, true);
+        sections.setCollapsed (AdvancedSection::amplifier, true);
+        panel->syncSectionLayout();
+        shot.shoot (*editor, "columns_folded");
+
+        sections.restore ({});
+        panel->syncSectionLayout();
+        for (int i = 0; i < 3; ++i)
+        {
+            auto* viewport = dynamic_cast<juce::Viewport*> (panel->getColumnViewport (i));
+            CHECK (viewport != nullptr && viewport->getViewedComponent() != nullptr);
+            if (viewport != nullptr && viewport->getViewedComponent() != nullptr)
+            {
+                const int overflow = viewport->getViewedComponent()->getHeight() - viewport->getMaximumVisibleHeight();
+                CHECK (overflow > 0);
+                viewport->setViewPosition (0, overflow / 2);
+            }
+        }
+        shot.shoot (*editor, "columns_middle");
+        CHECK (panel->setWorkspaceTabNamed ("WORKSHOP"));
+        shot.shoot (*editor, "workshop");
+        panel->setWorkspaceTab (previousTab);
+    }
+}

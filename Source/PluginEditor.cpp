@@ -837,6 +837,8 @@ void LuthierAudioProcessorEditor::timerCallback()
     }
     updateLiveStripVisibility();
     updateBanjoRevealVisibility();   // easter-egg: Dueling Banjos
+    if (advancedMode)
+        advancedPanel.syncSectionLayout();
     pollForNotifications();
 
     // gui-integration 20: mark this version's new entry points, once the window is built.

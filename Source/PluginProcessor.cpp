@@ -4108,11 +4108,13 @@ void LuthierAudioProcessor::restoreState (const void* data, int sizeInBytes, Res
 
     if (root->hasProperty ("preset"))
     {
-        const bool loaded = presets.fromVar (root->getProperty ("preset"));
+        const bool loaded = presets.fromVar (root->getProperty ("preset"), scope == RestoreScope::full);
 
         if (scope == RestoreScope::full)
             noteRestoredPresetBlock (root->getProperty ("preset"), loaded);
     }
+    else if (scope == RestoreScope::full)
+        presets.getColumnSections().restore ({});
 
     if (root->hasProperty ("referencePedals"))
     {
