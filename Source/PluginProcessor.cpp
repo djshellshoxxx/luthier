@@ -8,6 +8,7 @@
 #include "ReferencePedals/BoardModel.h"
 #include "ReferencePedals/PedalRegistry.h"
 #include "Support/BoundedMidi.h"   // RT-SAFETY P1
+#include "Support/PreviewMidiQueue.h"
 #include "Updates/CrashWriter.h"   // SPEC-SWEEP: UT-16
 #include "Workshop/FamilyDefaults.h"   // guitar-illustration.md 12.3 (VISUAL-WORKSHOP-QA)
 #include "Presets/FactoryPresets.h"
@@ -456,7 +457,7 @@ void LuthierAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
         // belong to the previous render session, including input posted while stopped.
         const juce::ScopedLock lock (previewLock);
         previewMidi.clear();
-        previewMidi.ensureSize (8192);
+        previewMidi.ensureSize (BoundedMidi::kReserveBytes);
     }
     clockTransport.prepare (sampleRate);   // SPEC-SWEEP IR-16
     captureStringCount = -1;   // re-sent at the next drain
@@ -1912,11 +1913,10 @@ void LuthierAudioProcessor::processSlice (juce::AudioBuffer<float>& buffer, juce
 
         if (sl.isLocked() && ! previewMidi.isEmpty())
         {
-            for (const auto metadata : previewMidi)
-                BoundedMidi::add (midiMessages, metadata.data, metadata.numBytes,
-                                       juce::jlimit (0, numSamples - 1, metadata.samplePosition));
-
-            previewMidi.clear();
+            // Controller processing has finished with its reserved scratch space.
+            const int dropped = PreviewMidiQueue::merge (previewMidi, midiMessages, controllerScratch);
+            if (dropped > 0)
+                midiOverflowDrops.fetch_add (dropped, std::memory_order_relaxed);
         }
     }
 
@@ -2638,7 +2638,7 @@ void LuthierAudioProcessor::stopAudition()
     const juce::ScopedLock sl (previewLock);
 
     for (int note = 0; note < 128; ++note)
-        previewMidi.addEvent (juce::MidiMessage::noteOff (1, note), 0);
+        PreviewMidiQueue::post (previewMidi, juce::MidiMessage::noteOff (1, note), midiOverflowDrops);
 }
 
 void LuthierAudioProcessor::processAuditionMidi (juce::MidiBuffer& midi, int numSamples)
@@ -2709,8 +2709,9 @@ void LuthierAudioProcessor::triggerPreviewNote (int stringIndex, double fretPosi
 
     // Guitar-controller convention: channel = string + 1, so the note lands on the
     // string the user actually clicked rather than wherever the voicer would put it.
-    previewMidi.addEvent (juce::MidiMessage::noteOn (juce::jlimit (1, 16, stringIndex + 1), note,
-                                                     (float) juce::jlimit (0.05, 1.0, velocity)), 0);
+    const auto message = juce::MidiMessage::noteOn (juce::jlimit (1, 16, stringIndex + 1), note,
+                                                    (float) juce::jlimit (0.05, 1.0, velocity));
+    PreviewMidiQueue::post (previewMidi, message, midiOverflowDrops);
 }
 
 void LuthierAudioProcessor::releasePreviewNote (int stringIndex)
@@ -2721,7 +2722,7 @@ void LuthierAudioProcessor::releasePreviewNote (int stringIndex)
         return;
 
     const juce::ScopedLock sl (previewLock);
-    previewMidi.addEvent (juce::MidiMessage::noteOff (juce::jlimit (1, 16, stringIndex + 1), note), 0);
+    PreviewMidiQueue::post (previewMidi, juce::MidiMessage::noteOff (juce::jlimit (1, 16, stringIndex + 1), note), midiOverflowDrops);
 }
 
 //==============================================================================
@@ -2733,7 +2734,7 @@ void LuthierAudioProcessor::playKeyboardNote (int midiNote, float velocity)
         return;
 
     const juce::ScopedLock sl (previewLock);
-    previewMidi.addEvent (juce::MidiMessage::noteOn (1, midiNote, juce::jlimit (0.05f, 1.0f, velocity)), 0);
+    PreviewMidiQueue::post (previewMidi, juce::MidiMessage::noteOn (1, midiNote, juce::jlimit (0.05f, 1.0f, velocity)), midiOverflowDrops);
 }
 
 void LuthierAudioProcessor::releaseKeyboardNote (int midiNote)
@@ -2742,7 +2743,7 @@ void LuthierAudioProcessor::releaseKeyboardNote (int midiNote)
         return;
 
     const juce::ScopedLock sl (previewLock);
-    previewMidi.addEvent (juce::MidiMessage::noteOff (1, midiNote), 0);
+    PreviewMidiQueue::post (previewMidi, juce::MidiMessage::noteOff (1, midiNote), midiOverflowDrops);
 }
 
 void LuthierAudioProcessor::playKeyboardChord (const juce::Array<int>& midiNotes, float velocity)
@@ -2751,7 +2752,7 @@ void LuthierAudioProcessor::playKeyboardChord (const juce::Array<int>& midiNotes
 
     for (int note : midiNotes)
         if (juce::isPositiveAndBelow (note, 128))
-            previewMidi.addEvent (juce::MidiMessage::noteOn (1, note, juce::jlimit (0.05f, 1.0f, velocity)), 0);
+            PreviewMidiQueue::post (previewMidi, juce::MidiMessage::noteOn (1, note, juce::jlimit (0.05f, 1.0f, velocity)), midiOverflowDrops);
 }
 
 void LuthierAudioProcessor::releaseKeyboardChord (const juce::Array<int>& midiNotes)
@@ -2760,7 +2761,7 @@ void LuthierAudioProcessor::releaseKeyboardChord (const juce::Array<int>& midiNo
 
     for (int note : midiNotes)
         if (juce::isPositiveAndBelow (note, 128))
-            previewMidi.addEvent (juce::MidiMessage::noteOff (1, note), 0);
+            PreviewMidiQueue::post (previewMidi, juce::MidiMessage::noteOff (1, note), midiOverflowDrops);
 }
 
 //==============================================================================
