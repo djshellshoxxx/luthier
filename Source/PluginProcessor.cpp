@@ -33,6 +33,15 @@
 namespace luthier
 {
 
+struct LuthierAudioProcessor::PerformancePreviewState
+{
+    std::shared_ptr<const juce::MidiMessageSequence> auditionSequence; // audio thread
+    PreviewMidiQueue::FretOwners frets;                               // previewLock
+    std::atomic<uint32_t> requestedPanic { 0 }, appliedPanic { 0 };
+    std::atomic<uint32_t> unqueuedPanic { 0 }; // command FIFO was full at this boundary
+    uint32_t observedPanic = 0; // audio thread or quiescent prepare
+};
+
 namespace { thread_local const LuthierAudioProcessor* referenceRestoreWriter = nullptr; }
 
 
@@ -82,8 +91,11 @@ LuthierAudioProcessor::LuthierAudioProcessor()
       bridge (apvts, engine),
       presets (*this, apvts, engine, ranges),
       midiLearn (apvts),
-      snapshots (*this)
+      snapshots (*this),
+      performancePreview (std::make_shared<PerformancePreviewState>())
 {
+    static_assert (sizeof (performancePreview) == sizeof (auditionWaiting)
+                   && alignof (decltype (performancePreview)) == alignof (decltype (auditionWaiting)));
     // preset-browser-previews 3.2 (FEAT-BROWSER): a render instance built on the
     // preview worker leaves user-global state and the range source alone.
     const bool offlineConstruction = ScopedOfflineRenderConstruction::flag();
@@ -394,7 +406,9 @@ void LuthierAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
     // where a stale panic landed on the first note played after a reset and
     // made that render differ from every later one (Combo.determinism,
     // Combo.history). Audio is not running during prepare.
-    engineCommands.drain ([this] (const EngineCommand& c) { applyEngineCommand (c); });
+    auto& preview = *performancePreview;
+    preview.observedPanic = preview.requestedPanic.load (std::memory_order_acquire);
+    applyPendingEngineCommands();
 
     sessionRecorder.prepareForHost (sampleRate);
 
@@ -458,6 +472,7 @@ void LuthierAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
         // belong to the previous render session, including input posted while stopped.
         const juce::ScopedLock lock (previewLock);
         previewMidi.clear();
+        preview.frets = {};
         previewMidi.ensureSize (BoundedMidi::kReserveBytes);
     }
     clockTransport.prepare (sampleRate);   // SPEC-SWEEP IR-16
@@ -1907,15 +1922,24 @@ void LuthierAudioProcessor::processSlice (juce::AudioBuffer<float>& buffer, juce
     // The audition player and the fretboard preview inject their own MIDI.
     processAuditionMidi (midiMessages, numSamples);
 
-    // A zero-frame callback has no sample on which to render a preview gesture.
-    if (numSamples > 0)
     {
         const juce::ScopedTryLock sl (previewLock);
+        auto& preview = *performancePreview;
+        const auto requested = preview.requestedPanic.load (std::memory_order_acquire);
+        if (requested != preview.observedPanic)
+        {
+            // Discard only what was carried across the boundary. This block's
+            // host/UI MIDI stays fresh even if engine admission fails again.
+            deferredEngineMidi.reset();
+            deferredDirectMidi.reset();
+            preview.observedPanic = requested;
+        }
 
-        if (sl.isLocked() && ! previewMidi.isEmpty())
+        // A zero-frame callback has no sample on which to render a gesture.
+        if (numSamples > 0 && sl.isLocked() && ! previewMidi.isEmpty())
         {
             // Controller processing has finished with its reserved scratch space.
-            const int dropped = PreviewMidiQueue::merge (previewMidi, midiMessages, controllerScratch);
+            const int dropped = PreviewMidiQueue::merge (previewMidi, midiMessages, controllerScratch, &preview.frets);
             if (dropped > 0)
                 midiOverflowDrops.fetch_add (dropped, std::memory_order_relaxed);
         }
@@ -2025,7 +2049,7 @@ void LuthierAudioProcessor::processSlice (juce::AudioBuffer<float>& buffer, juce
         // queued commands (UW-5), both after the bridge so they have the last word
         // for this block and neither is ever written from the message thread.
         controllerStage.applyPending (engine.getMidiInterpreter());
-        engineCommands.drain ([this] (const EngineCommand& c) { applyEngineCommand (c); });
+        applyPendingEngineCommands();
     }
 
     // The engine only ever writes the main output pair; every other bus belongs
@@ -2697,6 +2721,7 @@ void LuthierAudioProcessor::processAuditionMidi (juce::MidiBuffer& midi, int num
     if (numSamples <= 0)
         return;
 
+    auto& auditionSequence = performancePreview->auditionSequence;
     // startAudition is the sole creator of these type-erased sequence handles.
     const auto* phrase = static_cast<const PreparedAudition*> (auditionSequence.get());
     if (! auditionActive.load())
@@ -2784,9 +2809,19 @@ void LuthierAudioProcessor::processAuditionMidi (juce::MidiBuffer& midi, int num
 //==============================================================================
 void LuthierAudioProcessor::triggerPreviewNote (int stringIndex, double fretPosition, double velocity)
 {
-    const auto& tuning = engine.getTuningEngine();
-    const double hz = tuning.computeFrequency (stringIndex, fretPosition);
-    const int note = juce::jlimit (0, 127, (int) std::round (hzToMidi (hz, tuning.getConcertA())));
+    if (! juce::isPositiveAndBelow (stringIndex, juce::jmin (16, kMaxStrings))
+        || ! std::isfinite (fretPosition) || ! std::isfinite (velocity))
+        return;
+
+    int note;
+    {
+        const juce::ScopedLock engineGuard (bridge.getEngineLock());
+        const auto& tuning = engine.getTuningEngine();
+        if (stringIndex >= tuning.getNumStrings())
+            return;
+        const double hz = tuning.computeFrequency (stringIndex, fretPosition);
+        note = juce::jlimit (0, 127, (int) std::round (hzToMidi (hz, tuning.getConcertA())));
+    }
 
     const juce::ScopedLock sl (previewLock);
 
@@ -2794,18 +2829,15 @@ void LuthierAudioProcessor::triggerPreviewNote (int stringIndex, double fretPosi
     // string the user actually clicked rather than wherever the voicer would put it.
     const auto message = juce::MidiMessage::noteOn (juce::jlimit (1, 16, stringIndex + 1), note,
                                                     (float) juce::jlimit (0.05, 1.0, velocity));
-    PreviewMidiQueue::post (previewMidi, message, midiOverflowDrops);
+    PreviewMidiQueue::pressFret (previewMidi, performancePreview->frets, message, midiOverflowDrops);
 }
 
 void LuthierAudioProcessor::releasePreviewNote (int stringIndex)
 {
-    const int note = engine.getStringMidiNote (stringIndex);
-
-    if (note < 0)
+    if (! juce::isPositiveAndBelow (stringIndex, juce::jmin (16, kMaxStrings)))
         return;
-
     const juce::ScopedLock sl (previewLock);
-    PreviewMidiQueue::post (previewMidi, juce::MidiMessage::noteOff (juce::jlimit (1, 16, stringIndex + 1), note), midiOverflowDrops);
+    PreviewMidiQueue::releaseFret (previewMidi, performancePreview->frets, stringIndex + 1);
 }
 
 //==============================================================================
@@ -3214,15 +3246,23 @@ void LuthierAudioProcessor::stopAllPlayers()
 
 void LuthierAudioProcessor::panic()
 {
-    // SPEC-SWEEP (UW-5): the engine is the audio thread's; the release happens
-    // at the top of the next block rather than under its feet. The deferred
-    // panic command also stops the riff player (riff-library 5.3).
-    postEngineCommand (EngineCommand::make (EngineCommand::Type::panic));
+    stopPlayersAndPreview (true);
+}
 
-    stopEverythingButTheEngine();
+int LuthierAudioProcessor::getNumPendingEngineCommands() const noexcept
+{
+    const auto& state = *performancePreview;
+    const auto requested = state.requestedPanic.load();
+    return engineCommands.getNumPending()
+         + (state.unqueuedPanic.load() == requested && state.appliedPanic.load() != requested ? 1 : 0);
 }
 
 void LuthierAudioProcessor::stopEverythingButTheEngine()
+{
+    stopPlayersAndPreview (false);
+}
+
+void LuthierAudioProcessor::stopPlayersAndPreview (bool requestEnginePanic)
 {
     previewPlayer.panic();   // preset-browser-previews 4.1
     stopAudition();
@@ -3237,18 +3277,59 @@ void LuthierAudioProcessor::stopEverythingButTheEngine()
 
     const juce::ScopedLock sl (previewLock);
     previewMidi.clear();
+    performancePreview->frets = {};
+    if (requestEnginePanic)
+    {
+        // Preserve the normal order of panic against mute, detune and reset.
+        // The independent generation still guarantees it when the FIFO is full.
+        auto& state = *performancePreview;
+        const auto generation = state.requestedPanic.load (std::memory_order_relaxed) + 1u;
+        if (! engineCommands.push (EngineCommand::make (EngineCommand::Type::previewPanic, (int) generation)))
+            state.unqueuedPanic.store (generation, std::memory_order_relaxed);
+        state.requestedPanic.store (generation, std::memory_order_release);
+    }
 
     diagnostics.log (LogCategory::Engine, "panic", samplePosition);
 }
 
 //==============================================================================
 // SPEC-SWEEP (UW-5 / CB-17): the command queue's consumer, on the audio thread.
+void LuthierAudioProcessor::applyPendingEngineCommands() noexcept
+{
+    auto& state = *performancePreview;
+    engineCommands.drainWhile ([this, &state] (const EngineCommand& c)
+    {
+        if (c.type == EngineCommand::Type::previewPanic)
+        {
+            // The producer may have just posted the next boundary. Keep that
+            // marker and later commands in order until the next MIDI collection.
+            const auto ahead = (uint32_t) c.index - state.observedPanic;
+            if (ahead != 0 && ahead < (uint32_t { 1 } << 31))
+                return false;
+        }
+        applyEngineCommand (c);
+        return true;
+    });
+    if (state.observedPanic != state.appliedPanic.load (std::memory_order_relaxed))
+    {
+        applyEngineCommand (EngineCommand::make (EngineCommand::Type::panic));
+        state.appliedPanic.store (state.observedPanic, std::memory_order_release);
+    }
+}
+
 void LuthierAudioProcessor::applyEngineCommand (const EngineCommand& command) noexcept
 {
     const int numStrings = engine.getNumStrings();
 
     switch (command.type)
     {
+        case EngineCommand::Type::previewPanic:
+            // Only the generation observed before collecting this block's MIDI
+            // may run. A newer generation takes effect at the following boundary.
+            if ((uint32_t) command.index != performancePreview->observedPanic)
+                break;
+            performancePreview->appliedPanic.store (performancePreview->observedPanic, std::memory_order_release);
+            [[fallthrough]];
         case EngineCommand::Type::panic:
             engine.getRiffPlayer().stop();   // riff-library 5.3: stop the riff on panic (RT-safe: two atomic stores)
             engine.panic();
