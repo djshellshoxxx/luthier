@@ -30,6 +30,7 @@
 #include "../Accessibility/Accessibility.h"
 #include "../UI/AdvancedPanel.h"
 #include "../UI/EasyPanel.h"
+#include "../UI/EditorSize.h"
 #include "../UI/HeaderBar.h"
 #include "../UI/LiveStrip.h"
 #include "../UI/OptionsPages.h"
@@ -193,8 +194,17 @@ LUTHIER_TEST (Editor, theProcessorHandsOverAnEditorAtItsDocumentedSize)
     if (editor == nullptr)
         return;
 
-    CHECK (editor->getWidth()  == LuthierAudioProcessorEditor::defaultWidth);
-    CHECK (editor->getHeight() == LuthierAudioProcessorEditor::defaultHeight);
+    // A new processor requests the documented default. Before attachment the
+    // editor fits that preference against the primary display's usable area.
+    const auto* display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
+    const auto area = display != nullptr ? display->userArea : juce::Rectangle<int> {};
+    const auto expected = EditorSize::fit (EditorSize::defaultWidth, EditorSize::defaultHeight,
+                                            area, editor->getTransform().mat00);
+    CHECK (processor.getUiState().editorWidth == EditorSize::defaultWidth);
+    CHECK (processor.getUiState().editorHeight == EditorSize::defaultHeight);
+    CHECK_MSG (editor->getWidth() == expected.x && editor->getHeight() == expected.y,
+               "expected " + juce::String (expected.x) + "x" + juce::String (expected.y)
+               + " for usable display " + area.toString() + ", got " + editor->getLocalBounds().toString());
 }
 
 //==============================================================================
