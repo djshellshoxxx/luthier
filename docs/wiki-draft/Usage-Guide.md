@@ -23,6 +23,12 @@ Open **Workshop**, move a pickup and play the same phrase again. Its position ch
 
 On `master`, Tab through text buttons to see which one has focus. In a tall Advanced column, Tab to **Scroll up** or **Scroll down** and press Enter to page through the controls. When you preview a note from the keyboard or fretboard, a host callback with no audio samples preserves both the press and release for the next audio block. Restarting the audio engine clears old previews.
 
+## Save a session take
+
+In the practice drawer’s **SESSION** tab, turn on **SESSION RECORDER**, play a phrase and click **Save last take**. With auto-save on stop enabled, turning off the recorder also saves a take. Click **Open folder** to find the files in `Documents/Luthier/Sessions`.
+
+In a source build, each save gets a timestamp and a UUID. When you capture both audio and MIDI, the `.wav` and `.mid` files share the same name before the extension. Use the UUID to match the files if you save several takes in the same second.
+
 ## Render a file from the command line
 
 Build the `LuthierRender` target and run the executable from its build-output directory. This example uses a built-in audition phrase and needs no input file.
