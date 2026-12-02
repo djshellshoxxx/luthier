@@ -615,6 +615,9 @@ void CymbalPiece::strike (double velocity, Hit hit) noexcept
 
 void CymbalPiece::render (double* out, int n) noexcept
 {
+    if (n <= 0)
+        return;
+
     if (! active)
     {
         std::fill (out, out + n, 0.0);
@@ -625,13 +628,16 @@ void CymbalPiece::render (double* out, int n) noexcept
 
     for (int i = 0; i < n;)
     {
-        if (rampRemaining > 0 && controlCountdown <= 0)
-            updateRamp();
-
         int len = juce::jmin (n - i, kPieceChunk);
 
         if (rampRemaining > 0)
-            len = juce::jmin (len, controlCountdown);
+        {
+            if (controlCountdown <= 0)
+                updateRamp();
+
+            if (rampRemaining > 0 && controlCountdown > 0)
+                len = juce::jmin (len, controlCountdown);
+        }
 
         const bool excited = pulse.isActive() || bloomRemaining > 0 || chickRemaining > 0;
 

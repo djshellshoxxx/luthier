@@ -1,4 +1,5 @@
 #include "TuneMidi.h"
+#include "../Export/MidiFileWriter.h"
 #include "../Support/ThreadProbe.h"
 
 #include <functional>
@@ -665,25 +666,8 @@ bool writeTuneMidiFile (const Tune& tune, const juce::File& destination,
         return false;
     }
 
-    const auto temp = destination.getSiblingFile (destination.getFileName() + ".tmp");
-    temp.deleteFile();
-
-    bool written = false;
-
+    if (! MidiFileWriter::write (destination, file))
     {
-        juce::FileOutputStream out (temp);
-
-        if (out.openedOk())
-        {
-            written = file.writeTo (out, 1);
-            out.flush();
-            written = written && out.getStatus().wasOk();
-        }
-    }
-
-    if (! written || ! temp.replaceFileIn (destination))
-    {
-        temp.deleteFile();
         error = destination.getFullPathName() + ": could not be written";
         return false;
     }

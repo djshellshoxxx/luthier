@@ -1,4 +1,6 @@
 #include "TuneExport.h"
+#include "../Export/MidiFileWriter.h"
+#include "AudioFileWriter.h"
 #include "../PluginProcessor.h"
 #include "../Routing/TapBuffers.h"
 #include "../Tune/TuneFile.h"
@@ -159,13 +161,11 @@ juce::Array<juce::File> TuneExport::exportAudio (const juce::MemoryBlock& plugin
     }
 
     const auto folder = options.folder != juce::File() ? options.folder : PresetManager::getRenderFolder();
-    folder.createDirectory();
 
     const auto extension = AudioExporter::getExtension (options.format);
     auto write = [&] (const juce::AudioBuffer<float>& buffer, const juce::String& name) -> bool
     {
         const auto file = folder.getChildFile (juce::File::createLegalFileName (name) + extension);
-        file.deleteFile();
 
         std::unique_ptr<juce::AudioFormat> format;
 
@@ -181,27 +181,19 @@ juce::Array<juce::File> TuneExport::exportAudio (const juce::MemoryBlock& plugin
         if (! format->getPossibleBitDepths().contains (bits))
             bits = format->getPossibleBitDepths().contains (24) ? 24 : format->getPossibleBitDepths().getLast();
 
-        auto stream = std::make_unique<juce::FileOutputStream> (file);
-
-        if (! stream->openedOk())
-        {
-            error = "Could not write " + file.getFullPathName();
-            return false;
-        }
-
-        std::unique_ptr<juce::AudioFormatWriter> writer (format->createWriterFor (stream.get(), options.sampleRate,
-                                                                                  2, bits, {}, 0));
-
-        if (writer == nullptr)
+        const auto settings = juce::AudioFormatWriterOptions {}
+                                  .withSampleRate (options.sampleRate)
+                                  .withNumChannels (2)
+                                  .withBitsPerSample (bits);
+        const auto result = writeAudioFile (file, *format, settings, buffer, buffer.getNumSamples());
+        if (result == AudioFileWriteResult::unsupportedFormat)
         {
             error = "The " + AudioExporter::getFormatName (options.format) + " writer refused "
                       + juce::String (bits) + "-bit audio.";
             return false;
         }
 
-        stream.release();   // the writer owns it now
-
-        if (! writer->writeFromAudioSampleBuffer (buffer, 0, buffer.getNumSamples()))
+        if (result != AudioFileWriteResult::success)
         {
             error = "Could not write " + file.getFullPathName();
             return false;
@@ -295,15 +287,19 @@ bool TuneExport::exportMidi (const Tune& tune, const juce::File& destination, co
 //==============================================================================
 // FEAT-JAM (jam-mode 9): the band's two tracks in the tune's MIDI export
 //==============================================================================
-bool TuneExport::appendJamTracks (const juce::MemoryBlock& pluginState, const juce::File& midiFile, juce::String& error,
-                                  double sampleRate)
+namespace
+{
+enum class JamTrackResult { added, unavailable, ioError };
+
+JamTrackResult appendJamTracksToFile (const juce::MemoryBlock& pluginState, const juce::File& midiFile,
+                                      juce::String& error, double sampleRate)
 {
     // editions.md 2.3 / 6: Jam MIDI out and export are Pro. Free keeps the
     // band in the audio render (it plays on main) but adds no tracks here.
     if (! edition::has (edition::Feature::midiExport))
     {
         error = "Jam MIDI export is a Luthier Pro feature.";
-        return false;
+        return JamTrackResult::unavailable;
     }
 
     juce::MidiFile file;
@@ -314,7 +310,7 @@ bool TuneExport::appendJamTracks (const juce::MemoryBlock& pluginState, const ju
         if (! in.openedOk() || ! file.readFrom (in))
         {
             error = "Could not read " + midiFile.getFullPathName();
-            return false;
+            return JamTrackResult::ioError;
         }
     }
 
@@ -322,7 +318,10 @@ bool TuneExport::appendJamTracks (const juce::MemoryBlock& pluginState, const ju
     auto* processor = dynamic_cast<LuthierAudioProcessor*> (instance.get());
 
     if (processor == nullptr)
-        return false;
+    {
+        error = "Could not create the offline Jam renderer.";
+        return JamTrackResult::unavailable;
+    }
 
     constexpr int blockSize = 512;
     processor->setNonRealtime (true);
@@ -334,15 +333,15 @@ bool TuneExport::appendJamTracks (const juce::MemoryBlock& pluginState, const ju
     if (enabled == nullptr || enabled->getValue() < 0.5f)
     {
         error = "The Jam band is not enabled.";
-        return false;
+        return JamTrackResult::unavailable;
     }
 
-    const double seconds = getTuneSeconds (processor->getTuneSession().getTune());
+    const double seconds = TuneExport::getTuneSeconds (processor->getTuneSession().getTune());
 
     if (seconds <= 0.0)
     {
         error = "The tune is empty.";
-        return false;
+        return JamTrackResult::unavailable;
     }
 
     auto& player = processor->getTunePlayer();
@@ -397,18 +396,59 @@ bool TuneExport::appendJamTracks (const juce::MemoryBlock& pluginState, const ju
     if (notes == 0)
     {
         error = "The Jam band played nothing in the tune.";
-        return false;
+        return JamTrackResult::unavailable;
     }
 
-    midiFile.deleteFile();
-    juce::FileOutputStream out (midiFile);
-
-    if (! out.openedOk() || ! file.writeTo (out, 1))
+    if (! MidiFileWriter::write (midiFile, file))
     {
         error = "Could not write " + midiFile.getFullPathName();
-        return false;
+        return JamTrackResult::ioError;
     }
 
+    return JamTrackResult::added;
+}
+} // namespace
+
+bool TuneExport::appendJamTracks (const juce::MemoryBlock& pluginState, const juce::File& midiFile, juce::String& error,
+                                  double sampleRate)
+{
+    return appendJamTracksToFile (pluginState, midiFile, error, sampleRate) == JamTrackResult::added;
+}
+
+bool TuneExport::exportMidiWithJam (const Tune& tune, const juce::MemoryBlock& pluginState,
+                                    const juce::File& destination, const MidiOptions& options,
+                                    juce::String& error, juce::String& omittedBandReason)
+{
+    omittedBandReason.clear();
+    if (destination == juce::File() || destination.isDirectory())
+    {
+        error = "Could not write " + destination.getFullPathName();
+        return false;
+    }
+    const juce::TemporaryFile staging (destination);
+    const auto& draft = staging.getFile();
+    if (! exportMidi (tune, draft, options, error))
+    {
+        error = error.replace (draft.getFullPathName(), destination.getFullPathName());
+        return false;
+    }
+    if (options.includeJamBand)
+    {
+        juce::String reason;
+        const auto result = appendJamTracksToFile (pluginState, draft, reason, 48000.0);
+        if (result == JamTrackResult::ioError)
+        {
+            error = reason.replace (draft.getFullPathName(), destination.getFullPathName());
+            return false;
+        }
+        if (result == JamTrackResult::unavailable)
+            omittedBandReason = reason;
+    }
+    if (! staging.overwriteTargetFileWithTemporary())
+    {
+        error = "Could not write " + destination.getFullPathName();
+        return false;
+    }
     return true;
 }
 

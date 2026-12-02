@@ -414,7 +414,7 @@ void WelcomeBanner::resized()
         if (! b->isVisible())
             continue;
 
-        const int width = juce::jmax (60, Fonts::ui (12.0f).getStringWidth (b->getButtonText()) + 24);
+        const int width = juce::jmax (60, juce::GlyphArrangement::getStringWidthInt (Fonts::ui (12.0f), b->getButtonText()) + 24);
         b->setBounds (area.removeFromRight (width));
         area.removeFromRight (Metrics::gridHalf);
     }

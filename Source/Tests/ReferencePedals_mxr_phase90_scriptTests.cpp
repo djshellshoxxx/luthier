@@ -447,3 +447,70 @@ LUTHIER_TEST(RefPedalPhase90, independentPointSixFeedbackStabilityBound)
         CHECK(finite);CHECK(peak<=16);CHECK(tail/sr<1e-12);
     }
 }
+
+LUTHIER_TEST(RefPedalPhase90, liveMismatchAndVariantSwitchesPreserveBlockPartition)
+{
+    // Cover both ends of the interpolated range and the direct circuit formula
+    // below it. One model receives mismatch after preparation, as in a host edit.
+    MxrPhase90Script blocked, single;
+    for (double rate : {31999.0, 32000.0, 1000000.0, 48000.0})
+    {
+        blocked.setParam(5, 1.0f);
+        for (auto* pedal : {&blocked, &single})
+        {
+            pedal->setEnabled(true);
+            pedal->setParam(8, 1.0f);
+            pedal->prepare(rate, 64, 1);
+        }
+        single.setParam(5, 1.0f);
+        blocked.reset();
+        single.reset();
+        bool matched = true;
+        for (int part = 0; part < 24; ++part)
+        {
+            if (part == 7 || part == 15)
+                for (auto* pedal : {&blocked, &single})
+                    pedal->setParam(2, part == 7 ? 1.0f : 0.0f);
+            if (part == 13)
+                for (auto* pedal : {&blocked, &single})
+                    pedal->setParam(5, 0.25f);
+            constexpr int frames = 37;
+            std::array<double, frames> left{}, right{};
+            for (int i = 0; i < frames; ++i)
+            {
+                const int frame = part * frames + i;
+                left[i] = .22 * std::sin(frame * .13);
+                right[i] = .17 * std::cos(frame * .07);
+            }
+            auto otherLeft = left, otherRight = right;
+            blocked.process(left.data(), right.data(), frames);
+            for (int i = 0; i < frames; ++i)
+                single.process(&otherLeft[i], &otherRight[i], 1);
+            matched = matched && left == otherLeft && right == otherRight;
+        }
+        CHECK_MSG(matched, juce::String(rate) + " Hz mismatch automation and partial tiles");
+    }
+}
+
+
+LUTHIER_TEST(RefPedalPhase90, overlappingChannelViewsKeepSampleOrder)
+{
+    for (int offset : {-1, 0, 1})
+    {
+        MxrPhase90Script blocked, single;
+        std::array<double, 49> input{};
+        for (size_t i = 0; i < input.size(); ++i)
+            input[i] = .25 * std::sin(.17 * static_cast<double>(i));
+        auto reference = input;
+        for (auto* pedal : {&blocked, &single})
+        {
+            pedal->setEnabled(true);
+            pedal->prepare(48000, 48, 1);
+        }
+        const int left = offset < 0 ? 1 : 0, right = offset > 0 ? 1 : 0;
+        blocked.process(input.data() + left, input.data() + right, 48);
+        for (int i = 0; i < 48; ++i)
+            single.process(reference.data() + left + i, reference.data() + right + i, 1);
+        CHECK_MSG(input == reference, "channel offset " + juce::String(offset));
+    }
+}

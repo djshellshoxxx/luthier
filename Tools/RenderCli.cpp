@@ -22,6 +22,7 @@
 #include "../Source/Parameters.h"
 #include "../Source/Presets/PresetManager.h"
 #include "../Source/Presets/FactoryPresets.h"
+#include "../Source/Support/AudioFileWriter.h"
 #include "../Source/Support/AudioExporter.h"
 #include "../Source/Support/IrLibrary.h"
 #include "../Source/Rhythm/GenreKit.h"
@@ -686,38 +687,25 @@ int render (RenderHost& host, const Options& options, const juce::MidiMessageSeq
     if (extension == ".flac" && bitDepth > 24)
         bitDepth = 24;
 
-    options.outputFile.getParentDirectory().createDirectory();
-    juce::TemporaryFile temporary (options.outputFile);
-    std::unique_ptr<juce::OutputStream> stream = temporary.getFile().createOutputStream();
-
-    if (stream == nullptr)
-    {
-        std::cerr << "Could not create " << options.outputFile.getFullPathName() << std::endl;
-        return 1;
-    }
-
     const auto settings = juce::AudioFormatWriterOptions{}.withSampleRate (sr)
                                                           .withNumChannels (2)
                                                           .withBitsPerSample (bitDepth);
-    auto writer = format->createWriterFor (stream, settings);
-
-    if (writer == nullptr)
+    switch (writeAudioFile (options.outputFile, *format, settings, rendered, (int) position))
     {
-        std::cerr << "That format does not support " << bitDepth << "-bit." << std::endl;
-        return 1;
-    }
-
-    if (! writer->writeFromAudioSampleBuffer (rendered, 0, (int) position))
-    {
-        std::cerr << "Writing failed. Check the free disk space." << std::endl;
-        return 1;
-    }
-
-    writer.reset();
-    if (! temporary.overwriteTargetFileWithTemporary())
-    {
-        std::cerr << "Could not replace " << options.outputFile.getFullPathName() << std::endl;
-        return 1;
+        case AudioFileWriteResult::cannotCreate:
+            std::cerr << "Could not create " << options.outputFile.getFullPathName() << std::endl;
+            return 1;
+        case AudioFileWriteResult::unsupportedFormat:
+            std::cerr << "That format does not support " << bitDepth << "-bit." << std::endl;
+            return 1;
+        case AudioFileWriteResult::writeFailed:
+            std::cerr << "Writing failed. Check the free disk space." << std::endl;
+            return 1;
+        case AudioFileWriteResult::cannotReplace:
+            std::cerr << "Could not replace " << options.outputFile.getFullPathName() << std::endl;
+            return 1;
+        case AudioFileWriteResult::success:
+            break;
     }
 
     const double peakDb = (peak > 1.0e-6) ? 20.0 * std::log10 (peak) : -100.0;

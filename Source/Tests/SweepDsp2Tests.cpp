@@ -6,6 +6,7 @@
 */
 
 #include "TestFramework.h"
+#include "../Support/AudioFileWriter.h"
 
 #include <set>
 
@@ -428,20 +429,11 @@ namespace
             audio.setSample (1, i, v);
         }
 
-        std::unique_ptr<juce::OutputStream> stream (file.createOutputStream().release());
-
-        if (stream == nullptr)
-            return {};
-
-        std::unique_ptr<juce::AudioFormatWriter> writer (
-            format.createWriterFor (stream.get(), sampleRate, 2, 16, {}, 0));
-
-        if (writer == nullptr)
-            return {};
-
-        stream.release();
-        writer->writeFromAudioSampleBuffer (audio, 0, n);
-        return file;
+        const auto options = juce::AudioFormatWriterOptions {}
+                                 .withSampleRate (sampleRate)
+                                 .withNumChannels (2)
+                                 .withBitsPerSample (16);
+        return writeAudioFile (file, format, options, audio, n) == AudioFileWriteResult::success ? file : juce::File {};
     }
 
     /** Frequency from rising zero crossings, over a stretch of mono audio. */
@@ -632,20 +624,11 @@ namespace
                                                : (random.nextFloat() * 2.0f - 1.0f) * 0.5f
                                                    * (float) std::exp (-(double) i / (sampleRate * 0.08)));
 
-        std::unique_ptr<juce::OutputStream> stream (file.createOutputStream().release());
-
-        if (stream == nullptr)
-            return {};
-
-        std::unique_ptr<juce::AudioFormatWriter> writer (
-            format.createWriterFor (stream.get(), sampleRate, (unsigned int) channels, 24, {}, 0));
-
-        if (writer == nullptr)
-            return {};
-
-        stream.release();
-        writer->writeFromAudioSampleBuffer (audio, 0, n);
-        return file;
+        const auto options = juce::AudioFormatWriterOptions {}
+                                 .withSampleRate (sampleRate)
+                                 .withNumChannels (channels)
+                                 .withBitsPerSample (24);
+        return writeAudioFile (file, format, options, audio, n) == AudioFileWriteResult::success ? file : juce::File {};
     }
 
     /** Renders one dreadnought note, optionally through a body IR slot. */
@@ -2366,10 +2349,11 @@ LUTHIER_TEST (PracticeTrack, levelAndMonoApply)
         }
 
         juce::WavAudioFormat wav;
-        std::unique_ptr<juce::OutputStream> stream (file.createOutputStream().release());
-        std::unique_ptr<juce::AudioFormatWriter> writer (wav.createWriterFor (stream.get(), 48000.0, 2, 24, {}, 0));
-        stream.release();
-        writer->writeFromAudioSampleBuffer (audio, 0, 48000);
+        const auto options = juce::AudioFormatWriterOptions {}
+                                 .withSampleRate (48000.0)
+                                 .withNumChannels (2)
+                                 .withBitsPerSample (24);
+        CHECK (writeAudioFile (file, wav, options, audio, 48000) == AudioFileWriteResult::success);
     }
 
     auto rmsAt = [&file] (double levelDb, bool mono)
@@ -2458,10 +2442,11 @@ LUTHIER_TEST (PracticeTrack, estimatesTheTempoOfAClickTrack)
                 audio.setSample (0, beat * 28800 + i, 0.8f * (float) std::exp (-i / 80.0) * (float) std::sin (0.3 * i));
 
         juce::WavAudioFormat wav;
-        std::unique_ptr<juce::OutputStream> stream (file.createOutputStream().release());
-        std::unique_ptr<juce::AudioFormatWriter> writer (wav.createWriterFor (stream.get(), 48000.0, 1, 24, {}, 0));
-        stream.release();
-        writer->writeFromAudioSampleBuffer (audio, 0, n);
+        const auto options = juce::AudioFormatWriterOptions {}
+                                 .withSampleRate (48000.0)
+                                 .withNumChannels (1)
+                                 .withBitsPerSample (24);
+        CHECK (writeAudioFile (file, wav, options, audio, n) == AudioFileWriteResult::success);
     }
 
     BackingTrackPlayer player;

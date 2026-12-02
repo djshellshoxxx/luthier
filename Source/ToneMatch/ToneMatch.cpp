@@ -1,4 +1,5 @@
 #include "ToneMatch.h"
+#include "../Support/AudioFileWriter.h"
 #include "../Support/UntrustedText.h"
 #include "../Support/ThreadProbe.h"
 
@@ -758,26 +759,12 @@ bool Capture::save (const juce::File& file) const
     if (length <= 0)
         return false;
 
-    file.getParentDirectory().createDirectory();
-    file.deleteFile();
-
     juce::WavAudioFormat format;
-
-    std::unique_ptr<juce::FileOutputStream> stream (file.createOutputStream());
-
-    if (stream == nullptr)
-        return false;
-
-    // tone-match 4: 32-bit float, so a capture is never clipped by its own file.
-    std::unique_ptr<juce::AudioFormatWriter> writer (
-        format.createWriterFor (stream.get(), sr, 2, 32, {}, 0));
-
-    if (writer == nullptr)
-        return false;
-
-    stream.release();
-
-    return writer->writeFromAudioSampleBuffer (buffer, 0, length);
+    const auto options = juce::AudioFormatWriterOptions {}
+                             .withSampleRate (sr)
+                             .withNumChannels (2)
+                             .withBitsPerSample (32);
+    return writeAudioFile (file, format, options, buffer, length) == AudioFileWriteResult::success;
 }
 
 juce::File Capture::getCaptureDirectory()
@@ -1103,31 +1090,16 @@ bool CabMatch::saveIr (const ImpulseResponse& ir, const juce::File& file,
     if (ir.isEmpty())
         return false;
 
-    file.getParentDirectory().createDirectory();
-    file.deleteFile();
-
     juce::WavAudioFormat format;
-
-    std::unique_ptr<juce::FileOutputStream> stream (file.createOutputStream());
-
-    if (stream == nullptr)
-        return false;
-
-    std::unique_ptr<juce::AudioFormatWriter> writer (
-        format.createWriterFor (stream.get(), ir.sampleRate, 1, 24, {}, 0));
-
-    if (writer == nullptr)
-        return false;
-
-    stream.release();
-
+    const auto options = juce::AudioFormatWriterOptions {}
+                             .withSampleRate (ir.sampleRate)
+                             .withNumChannels (1)
+                             .withBitsPerSample (24);
     juce::AudioBuffer<float> buffer (1, ir.getLength());
     std::copy (ir.samples.begin(), ir.samples.end(), buffer.getWritePointer (0));
 
-    if (! writer->writeFromAudioSampleBuffer (buffer, 0, ir.getLength()))
+    if (writeAudioFile (file, format, options, buffer, ir.getLength()) != AudioFileWriteResult::success)
         return false;
-
-    writer.reset();
 
     auto sidecar = metadata;
     sidecar.sampleRate = ir.sampleRate;

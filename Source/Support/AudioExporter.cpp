@@ -1,4 +1,5 @@
 #include "AudioExporter.h"
+#include "AudioFileWriter.h"
 
 namespace luthier
 {
@@ -448,8 +449,6 @@ void AudioExporter::run()
     }
 
     // ---- write ----------------------------------------------------------------
-    options.outputFile.getParentDirectory().createDirectory();
-
     std::unique_ptr<juce::AudioFormat> format;
 
     switch (options.format)
@@ -466,46 +465,34 @@ void AudioExporter::run()
     if (! supported.contains (bitDepth))
         bitDepth = supported.getLast();
 
-    if (auto stream = options.outputFile.createOutputStream())
+    const int written = juce::jmin ((int) position, rendered.getNumSamples());
+    const auto settings = juce::AudioFormatWriterOptions {}
+                              .withSampleRate (sr)
+                              .withNumChannels (numChannels)
+                              .withBitsPerSample (bitDepth);
+    switch (writeAudioFile (options.outputFile, *format, settings, rendered, written))
     {
-        stream->setPosition (0);
-        stream->truncate();
-
-        std::unique_ptr<juce::AudioFormatWriter> writer (
-            format->createWriterFor (stream.get(), sr, (unsigned int) numChannels,
-                                     bitDepth, {}, 0));
-
-        if (writer != nullptr)
-        {
-            stream.release();   // the writer owns it now
-
-            const int written = juce::jmin ((int) position, rendered.getNumSamples());
-
-            if (writer->writeFromAudioSampleBuffer (rendered, 0, written))
-            {
-                writer.reset();
-
-                result.success = true;
-                result.lengthSeconds = (double) written / sr;
-                result.peakDb = (peak > 1.0e-6) ? 20.0 * std::log10 (peak) : -100.0;
-                result.qualityDescription = describeQuality (options);
-                result.message = "Exported " + options.outputFile.getFileName();
-            }
-            else
-            {
-                result.message = "The file could not be written. Check that there is "
-                                 "enough free disk space.";
-            }
-        }
-        else
-        {
+        case AudioFileWriteResult::success:
+            result.success = true;
+            result.lengthSeconds = (double) written / sr;
+            result.peakDb = (peak > 1.0e-6) ? 20.0 * std::log10 (peak) : -100.0;
+            result.qualityDescription = describeQuality (options);
+            result.message = "Exported " + options.outputFile.getFileName();
+            break;
+        case AudioFileWriteResult::unsupportedFormat:
             result.message = "That format and bit depth combination is not supported.";
-        }
-    }
-    else
-    {
-        result.message = "Could not create the file. Check that you have permission to "
-                         "write to that folder.";
+            break;
+        case AudioFileWriteResult::cannotCreate:
+            result.message = "Could not create the file. Check that you have permission to "
+                             "write to that folder.";
+            break;
+        case AudioFileWriteResult::cannotReplace:
+            result.message = "Could not replace " + options.outputFile.getFullPathName();
+            break;
+        case AudioFileWriteResult::writeFailed:
+            result.message = "The file could not be written. Check that there is "
+                             "enough free disk space.";
+            break;
     }
 
     finish();

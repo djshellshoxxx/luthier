@@ -1338,6 +1338,12 @@ void MidiInterpreter::handleNoteOff (int midiNote, int channel, int blockOffset,
         }
     }
 
+    // Per-string and MPE member notes were voiced immediately on their own
+    // channel. A late release for a superseded pitch must leave a unison on
+    // another string sounding. Keyboard modes retain their pitch-only fallback.
+    if (mode == PlayingMode::GuitarController)
+        return;
+
     // A note still waiting in the chord window that is released before the window
     // closes was a mistake or a very short stab; let it through anyway so it sounds,
     // then release it.
