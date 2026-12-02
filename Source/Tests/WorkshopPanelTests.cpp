@@ -4,6 +4,7 @@
 
 #include "../PluginProcessor.h"
 #include "../UI/WorkshopPanel.h"
+#include "../Edition.h"
 #include "../UI/AdvancedPanel.h"
 
 using namespace luthier;
@@ -302,6 +303,37 @@ LUTHIER_TEST (WorkshopPanel, theGuitarCategorySwitchesFamily)
     b.panel->showCategory ("Guitar");
     CHECK (b.panel->getDrawerParts().size() == 5);
 
+    juce::ComboBox* selector = nullptr;
+    LuthierChoice* model = nullptr;
+    for (auto* child : b.panel->getChildren())
+        if (child->getTitle() == "Guitar family")
+            selector = dynamic_cast<juce::ComboBox*> (child);
+        else if (child->getTitle() == "Workshop guitar model")
+            model = dynamic_cast<LuthierChoice*> (child);
+    CHECK (selector != nullptr);
+    CHECK (model != nullptr);
+    if (selector == nullptr || model == nullptr)
+        return;
+    auto& models = model->getComboBox();
+    CHECK (models.getNumItems() == (int) GuitarType::NumTypes);
+    for (int i = 0; i < models.getNumItems(); ++i)
+        CHECK (models.isItemEnabled (models.getItemId (i))
+               == (edition::isPro || edition::isFreeGuitarIndex (i) || i == (int) GuitarType::Custom));
+    CHECK (selector->getNumItems() == 5);
+    CHECK (selector->getText().equalsIgnoreCase (b.processor.getCurrentGuitar().family));
+    for (const int width : { 500, 1000 })
+    {
+        b.panel->setSize (width, 760);
+        CHECK (selector->isVisible() && selector->getHeight() >= 24);
+        CHECK (b.panel->getLocalBounds().contains (selector->getBounds()));
+        CHECK (model->isVisible() && model->getHeight() >= 24);
+        CHECK (b.panel->getLocalBounds().contains (model->getBounds()));
+        CHECK (! selector->getBounds().intersects (model->getBounds()));
+    }
+    b.panel->showCategory ("Pickups");
+    CHECK (! selector->isVisible() && ! model->isVisible());
+    b.panel->showCategory ("Guitar");
+
     // Confirmed (the dialog's answer), the guitar becomes a bass.
     CHECK (b.panel->switchFamily ("bass", true));
     CHECK (b.processor.getCurrentGuitar().family == "bass");
@@ -328,6 +360,17 @@ LUTHIER_TEST (WorkshopPanel, theGuitarCategorySwitchesFamily)
 
     b.panel->clickCard (acoustic);
     CHECK (b.processor.getCurrentGuitar().family == "acoustic");
+    CHECK (selector->getText() == "Acoustic");
+    const int undoCount = b.processor.getNumUndoSteps();
+    selector->setSelectedId (5, juce::sendNotificationSync);
+    CHECK (b.processor.getCurrentGuitar().family == "resonator");
+    CHECK (selector->getText() == "Resonator");
+    CHECK (b.processor.getNumUndoSteps() == undoCount + 1);
+
+    models.setSelectedItemIndex ((int) GuitarType::Telecaster, juce::sendNotificationSync);
+    b.processor.getParameterBridge().applyAllNow();
+    CHECK (b.processor.getEngine().getGuitarType() == GuitarType::Telecaster);
+    CHECK (b.processor.getCurrentGuitar().family == "electric");
 }
 
 LUTHIER_TEST (WorkshopPanel, editingAFieldMakesAUserCopy)

@@ -1261,6 +1261,7 @@ void AdvancedPanel::buildWorkspace()
     jamPanel        = std::make_unique<JamPanel> (processor);   // FEAT-JAM
     riffsPanel      = std::make_unique<RiffBrowser> (processor, false);   // riff-library 7.1
     livePanel       = std::make_unique<LivePanel> (processor);
+    livePanel->onPreferredHeightChanged = [this] { if (workspaceViewport.getViewedComponent() == livePanel.get()) resized(); };
     routingPanel    = std::make_unique<RoutingPanel> (processor);
     toneMatchPanel  = std::make_unique<ToneMatchPanel> (processor);
     characterPanel  = std::make_unique<CharacterPanel> (processor);
@@ -1626,6 +1627,8 @@ void AdvancedPanel::resized()
 
         if (workshop)
             height = juce::jmax (440, visible);   // the bench fits a 1280x800 window without scrolling (worklist item V)
+        else if (panel == livePanel.get())
+            height = juce::jmax (visible, livePanel->getPreferredHeightForWidth (workspaceViewport.getMaximumVisibleWidth()));
         else if (panel == helpTab.get() || panel == techniquesPanel.get())   // TECHNIQUES: scrolls inside
             height = juce::jmax (360, visible);
         else if (panel == riffsPanel.get())

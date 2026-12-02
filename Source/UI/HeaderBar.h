@@ -9,6 +9,7 @@
     The output LED lives here too, in the top-left corner, as the theme requires.
 */
 
+#include "ResetStopButton.h"
 #include "AnimationPolicy.h"   // cpu-quality-modes 6
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "Widgets.h"
@@ -147,6 +148,7 @@ private:
     juce::TextButton compareA { "A" }, compareB { "B" }, copyAB { "A>B" };
     juce::TextButton undoButton { "Undo" }, redoButton { "Redo" };
     juce::TextButton panicButton { "Panic" };
+    ResetStopButton resetStopButton;
     juce::TextButton midiLearnButton { "Learn" };
     juce::TextButton helpButton { "?" };
     juce::TextButton modeButton { "Advanced" };

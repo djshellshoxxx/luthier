@@ -49,6 +49,13 @@ public:
 
     static constexpr int kColumns = 16;
     static constexpr int kRows = 8;
+    static constexpr int kMinPadWidth = 20;
+    static constexpr int kMinPadHeight = 24;
+    static int preferredHeightForWidth (int width);
+
+    /** Position and hit testing share these exact pixel boundaries. */
+    static juce::Rectangle<int> boundsForSlot (int slot, int width, int height);
+    static int slotAtPosition (juce::Point<int> position, int width, int height);
 
     /** Which slot is under this point, or -1. */
     int slotAt (juce::Point<int> position) const;
@@ -64,7 +71,8 @@ public:
     void mouseMove (const juce::MouseEvent&) override;
 
 private:
-    juce::Rectangle<int> boundsForSlot (int slot) const;
+    static int columnsForWidth (int width);
+    static int rowsForColumns (int columns);
 
     LuthierAudioProcessor& processor;
     int selected = 0;
@@ -85,6 +93,8 @@ public:
         because a snapshot can be captured from the live strip while this is on
         screen. */
     void refresh();
+    int getPreferredHeightForWidth (int width) const;
+    std::function<void()> onPreferredHeightChanged;
 
     void paint (juce::Graphics&) override;
     void resized() override;

@@ -38,36 +38,50 @@ SnapshotGrid::SnapshotGrid (LuthierAudioProcessor& p)
                                            "A grid of 128 snapshot slots. Click one to select it.");
 }
 
-juce::Rectangle<int> SnapshotGrid::boundsForSlot (int slot) const
+int SnapshotGrid::columnsForWidth (int width)
 {
-    if (! juce::isPositiveAndBelow (slot, kColumns * kRows))
+    return juce::jlimit (1, kColumns, width / kMinPadWidth);
+}
+
+int SnapshotGrid::rowsForColumns (int columns)
+{
+    return (kColumns * kRows + columns - 1) / columns;
+}
+
+int SnapshotGrid::preferredHeightForWidth (int width)
+{
+    return rowsForColumns (columnsForWidth (width)) * kMinPadHeight;
+}
+
+juce::Rectangle<int> SnapshotGrid::boundsForSlot (int slot, int width, int height)
+{
+    if (width <= 0 || height <= 0 || ! juce::isPositiveAndBelow (slot, kColumns * kRows))
         return {};
 
-    const int cellW = getWidth() / kColumns;
-    const int cellH = getHeight() / kRows;
+    const int columns = columnsForWidth (width);
+    const int rows = rowsForColumns (columns);
+    const int column = slot % columns, row = slot / columns;
+    const int x = column * width / columns, y = row * height / rows;
+    return { x, y, (column + 1) * width / columns - x, (row + 1) * height / rows - y };
+}
 
-    return { (slot % kColumns) * cellW, (slot / kColumns) * cellH, cellW, cellH };
+int SnapshotGrid::slotAtPosition (juce::Point<int> position, int width, int height)
+{
+    if (! juce::Rectangle<int> (width, height).contains (position))
+        return -1;
+
+    const int columns = columnsForWidth (width);
+    const int rows = rowsForColumns (columns);
+    // Invert each cell's integer-divided bounds exactly, including the last pixel.
+    const int column = ((position.x + 1) * columns - 1) / width;
+    const int row = ((position.y + 1) * rows - 1) / height;
+    const int slot = row * columns + column;
+    return slot < kColumns * kRows ? slot : -1;
 }
 
 int SnapshotGrid::slotAt (juce::Point<int> position) const
 {
-    /*  Negative coordinates first, because integer division truncates toward
-        zero: -4 / cellW is 0, so a point above and left of the grid would report
-        the top-left pad. A test caught this; a user with a slightly oversized
-        parent would have found it by selecting slot 1 from empty space. */
-    if (position.x < 0 || position.y < 0)
-        return -1;
-
-    const int cellW = juce::jmax (1, getWidth() / kColumns);
-    const int cellH = juce::jmax (1, getHeight() / kRows);
-
-    const int column = position.x / cellW;
-    const int row = position.y / cellH;
-
-    if (! juce::isPositiveAndBelow (column, kColumns) || ! juce::isPositiveAndBelow (row, kRows))
-        return -1;
-
-    return row * kColumns + column;
+    return slotAtPosition (position, getWidth(), getHeight());
 }
 
 void SnapshotGrid::setSelectedSlot (int slot)
@@ -88,12 +102,20 @@ void SnapshotGrid::paint (juce::Graphics& g)
 {
     const auto& bank = processor.getSnapshots();
     const int current = bank.getCurrentSnapshot();
+    static const auto numbers = []
+    {
+        std::array<juce::String, kColumns * kRows> labels;
+        for (size_t i = 0; i < labels.size(); ++i)
+            labels[i] = juce::String ((int) i + 1);
+        return labels;
+    }();
+    g.setFont (Fonts::mono (10.0f));
 
     for (int slot = 0; slot < kColumns * kRows; ++slot)
     {
-        auto cell = boundsForSlot (slot).reduced (1);
+        auto cell = boundsForSlot (slot, getWidth(), getHeight()).reduced (1);
 
-        if (cell.isEmpty())
+        if (cell.isEmpty() || ! g.clipRegionIntersects (cell))
             continue;
 
         const bool filled = slot < bank.getNumSnapshots()
@@ -110,10 +132,13 @@ void SnapshotGrid::paint (juce::Graphics& g)
         g.setColour (slot == selected ? Palette::accentBright : Palette::edge);
         g.drawRoundedRectangle (cell.toFloat(), 2.0f, slot == selected ? 1.6f : 0.8f);
 
+        g.setColour (filled || slot == selected ? Palette::textPrimary : Palette::textMuted);
+        g.drawFittedText (numbers[(size_t) slot], cell.withTrimmedBottom (2), juce::Justification::centred, 1);
+
         if (slot == current && filled)
         {
             g.setColour (Palette::textPrimary);
-            g.fillEllipse (cell.toFloat().withSizeKeepingCentre (4.0f, 4.0f));
+            g.fillEllipse ((float) cell.getCentreX() - 2.0f, (float) cell.getBottom() - 5.0f, 4.0f, 4.0f);
         }
     }
 }
@@ -131,7 +156,10 @@ void SnapshotGrid::mouseMove (const juce::MouseEvent& e)
     const int slot = slotAt (e.getPosition());
 
     if (slot < 0)
+    {
+        setTooltip ({});
         return;
+    }
 
     const auto& bank = processor.getSnapshots();
 
@@ -361,7 +389,11 @@ LivePanel::LivePanel (LuthierAudioProcessor& p)
     // SPEC-SWEEP: LP-16 / LP-18 / LP-19 / LP-11 - position, exclusions, Bezier,
     // footswitch CCs; LP-31 / GI-119 - the monitor mix.
     addAndMakeVisible (morphSetup);
-    morphSetup.onLayoutChanged = [this] { resized(); };
+    morphSetup.onLayoutChanged = [this]
+    {
+        if (onPreferredHeightChanged) onPreferredHeightChanged();
+        resized();
+    };
 
     styleHeading (monitorHeading, "MONITOR");
     addAndMakeVisible (monitorHeading);
@@ -548,6 +580,16 @@ void LivePanel::paint (juce::Graphics& g)
     g.fillAll (Palette::panel);
 }
 
+int LivePanel::getPreferredHeightForWidth (int width) const
+{
+    const int bank = kHeadingHeight + SnapshotGrid::preferredHeightForWidth (width - 2 * kPad)
+                     + 4 + 18 + kRowHeight;
+    const int morph = kHeadingHeight + 3 * kRowHeight + 18 + morphSetup.getPreferredHeight();
+    const int monitor = kHeadingHeight + MonitorSetupPanel::kPreferredHeight;
+    const int setlist = kHeadingHeight + 3 * kRowHeight + 4 + kRowHeight;
+    return 5 * kPad + bank + morph + monitor + setlist;
+}
+
 void LivePanel::resized()
 {
     auto bounds = getLocalBounds().reduced (kPad);
@@ -555,10 +597,7 @@ void LivePanel::resized()
     // ---- bank ----------------------------------------------------------------
     bankHeading.setBounds (bounds.removeFromTop (kHeadingHeight));
 
-    /*  The grid keeps its 2:1 cell aspect rather than filling whatever is left:
-        128 pads stretched to a tall column stop reading as a bank of pads. */
-    const int gridHeight = juce::jlimit (80, 200, bounds.getWidth() / SnapshotGrid::kColumns * 2);
-    grid.setBounds (bounds.removeFromTop (gridHeight));
+    grid.setBounds (bounds.removeFromTop (SnapshotGrid::preferredHeightForWidth (bounds.getWidth())));
 
     bounds.removeFromTop (4);
     slotLabel.setBounds (bounds.removeFromTop (18));

@@ -72,6 +72,7 @@ Always visible, in both modes.
 | **File** | save, save as, open, import and export a preset; export audio, save the last MIDI take, export notation; open the preset and render folders; options; randomise; reset. |
 | **A / B** | two comparison slots. `A>B` copies the current one across. |
 | **Undo / Redo** | 200 steps. |
+| **Reset & Stop…** (current source) | open the confirmation below the logo. Choose Cancel to keep playing or confirm to stop playback and reset the settings. Undo restores the settings. |
 | **Panic** | stops every string immediately, and stops the tune, looper, backing track, metronome and progression (settings are left alone). |
 | **Learn** | arms MIDI Learn: the next control you click is assigned to the next CC you move. |
 | **?** | help. In Advanced mode it opens the HELP tab on the panel you were using; in Easy mode, the same help over the window. |
@@ -81,6 +82,13 @@ Always visible, in both modes.
 | **Workshop** | the Workshop bench: the WORKSHOP tab in Advanced mode, over the window in Easy mode. |
 
 A small dot beside the logo lights up when MIDI arrives.
+
+In current source builds, open **Workshop**, then **Guitar**. The model list uses
+the same instruments and edition choices as the header. Select a model to edit
+its parts on the bench. The family list lets you keep compatible parts and
+replace the others with family defaults. The first family change asks for
+confirmation. In **Advanced > LIVE**, the snapshot bank wraps into more rows
+on narrow panels. Scroll to reach later slots and hover over a pad for its name.
 
 ---
 

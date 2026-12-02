@@ -276,6 +276,9 @@ private:
         void mouseEnter (const juce::MouseEvent&) override;
         void mouseExit (const juce::MouseEvent&) override;
 
+        void focusGained (FocusChangeType) override { repaint(); }
+        void focusLost (FocusChangeType) override { repaint(); }
+
         /** As WheelPassSlider: the wheel scrolls the column unless Ctrl is held (ISS-7). */
         void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 

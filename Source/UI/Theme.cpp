@@ -116,6 +116,19 @@ void Palette::remap (juce::Component& root, const PaletteColours& from, const Pa
 //==============================================================================
 namespace
 {
+    void drawKeyboardFocusRing (juce::Graphics& g, juce::Component& control)
+    {
+        if (! control.hasKeyboardFocus (false))
+            return;
+        const auto ring = control.getLocalBounds().toFloat().reduced (3.5f);
+        if (ring.isEmpty())
+            return;
+        g.setColour (Palette::backgroundDeep);
+        g.drawRoundedRectangle (ring, 2.0f, 3.0f);
+        g.setColour (Palette::textPrimary);
+        g.drawRoundedRectangle (ring, 2.0f, 1.0f);
+    }
+
     /** The typefaces shipped in Resources/Fonts (visual-polish.md 6.2), loaded once. */
     struct BundledFonts
     {
@@ -794,6 +807,7 @@ void LuthierLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int 
 
     g.setColour (atDefault ? Palette::textDisabled : accent);
     g.fillEllipse (centre.x - dotRadius, centre.y - dotRadius, dotRadius * 2.0f, dotRadius * 2.0f);
+    drawKeyboardFocusRing (g, slider);
 }
 
 //==============================================================================
@@ -930,14 +944,7 @@ void LuthierLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& 
         g.fillRoundedRectangle (bounds, Metrics::panelCorner);
     }
 
-    if (button.hasKeyboardFocus (false))
-    {
-        const auto ring = button.getLocalBounds().toFloat().reduced (3.5f);
-        g.setColour (Palette::backgroundDeep);
-        g.drawRoundedRectangle (ring, 2.0f, 3.0f);
-        g.setColour (Palette::textPrimary);
-        g.drawRoundedRectangle (ring, 2.0f, 1.0f);
-    }
+    drawKeyboardFocusRing (g, button);
 }
 
 void LuthierLookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& button,
@@ -987,6 +994,7 @@ void LuthierLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleButton
                                     : Palette::textDisabled);
     g.setFont (Fonts::ui (12.0f));
     g.drawText (button.getButtonText(), bounds, juce::Justification::centredLeft, true);
+    drawKeyboardFocusRing (g, button);
 }
 
 //==============================================================================
@@ -1019,6 +1027,7 @@ void LuthierLookAndFeel::drawComboBox (juce::Graphics& g, int width, int height,
                                  : Palette::textDisabled);
     g.strokePath (arrow, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
                                                juce::PathStrokeType::rounded));
+    drawKeyboardFocusRing (g, box);
 }
 
 void LuthierLookAndFeel::positionComboBoxText (juce::ComboBox& box, juce::Label& label)
