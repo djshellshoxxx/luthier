@@ -246,7 +246,7 @@ void Fonts::drawTrackedText (juce::Graphics& g, const juce::String& text,
     {
         float w = 0.0f;
         for (int i = 0; i < text.length(); ++i)
-            w += f.getStringWidthFloat (text.substring (i, i + 1)) + f.getHeight() * t;
+            w += juce::GlyphArrangement::getStringWidth (f, text.substring (i, i + 1)) + f.getHeight() * t;
         return w - f.getHeight() * t;
     };
 
@@ -286,7 +286,7 @@ void Fonts::drawTrackedText (juce::Graphics& g, const juce::String& text,
     {
         const auto glyph = text.substring (i, i + 1);
         g.drawSingleLineText (glyph, juce::roundToInt (x), juce::roundToInt (baseline));
-        x += font.getStringWidthFloat (glyph) + extra;
+        x += juce::GlyphArrangement::getStringWidth (font, glyph) + extra;
     }
 }
 
@@ -558,7 +558,7 @@ void LuthierLookAndFeel::drawSectionHeader (juce::Graphics& g, juce::Rectangle<i
     g.setFont (font);
     float textWidth = 0.0f;
     for (int i = 0; i < label.length(); ++i)
-        textWidth += font.getStringWidthFloat (label.substring (i, i + 1)) + font.getHeight() * 0.06f;
+        textWidth += juce::GlyphArrangement::getStringWidth (font, label.substring (i, i + 1)) + font.getHeight() * 0.06f;
 
     const float plateW = juce::jmin ((float) area.getWidth(), textWidth + 16.0f);
     const float plateH = juce::jmin ((float) area.getHeight(), font.getHeight() + 6.0f);
