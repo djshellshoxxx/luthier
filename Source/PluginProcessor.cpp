@@ -380,6 +380,7 @@ void LuthierAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
     // is refused; the last valid one (or the default) stands in for it.
     sampleRate = HostClockGuard::validSampleRate (sampleRate, currentSampleRate);
     samplesPerBlock = samplesPerBlock > 0 ? samplesPerBlock : juce::jmax (1, currentBlockSize);
+    engineContinuity.prepare (sampleRate);
 
     // Hosts never render while preparing: the structural changes below must not
     // wait to fade out a callback that cannot come (fadeOutBeforeStructuralChange;
@@ -2086,8 +2087,8 @@ void LuthierAudioProcessor::processSlice (juce::AudioBuffer<float>& buffer, juce
             // engine-bound streams; do not replay MIDI learn, echo, or capture.
             deferredEngineMidi.defer (midiMessages);
             deferredDirectMidi.defer (tuneDirect);
-            mainOut.clear();
         }
+        engineContinuity.process (mainOut, engineLock.isLocked());
     }
 
     // ---- jam mode (jam-mode.md, FEAT-JAM) ---------------------------------------------
