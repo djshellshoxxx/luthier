@@ -23,7 +23,9 @@
 #   LOG_DIR              test and validator logs          (default: $BUILD_DIR/logs)
 #   CONFIG               CMake build type                 (default: Release)
 #   LUTHIER_LTO          ON / OFF link-time optimisation  (default: OFF)
-#   JOBS                 parallel jobs                    (default: CPU count)
+#   JOBS                 parallel build jobs              (default: CPU count)
+#   TEST_SHARDS          local parallel test processes, 1..8 (default: 1)
+#   TEST_SHARD           run just one native shard, e.g. 2/4 (used by release CI)
 #   PLUGINVAL_STRICTNESS 1..10                            (default: 5)
 #   PLUGINVAL_VERSION    pluginval release tag (macOS)    (default: v1.0.4)
 #   PLUGINVAL_COMMIT     pluginval source built on Linux  (default: v1.0.4's commit)
@@ -187,6 +189,50 @@ do_build() {
     fi
 }
 
+# The native runner interleaves tests in list order. Check the expected count
+# in each child log, since a zero-test selection can also exit successfully.
+run_parallel_tests() {
+    local n="$1"
+    shift
+    local base i home expected actual rc=0
+    local pids=()
+    base="$(mktemp -d "${TMPDIR:-/tmp}/luthier-shards.XXXXXXXX")" || return 1
+    if ! "$@" --list > "$LOG_DIR/unit-tests-list.log" 2>&1; then
+        cat "$LOG_DIR/unit-tests-list.log" >&2
+        rmdir "$base"
+        return 1
+    fi
+    local total
+    total=$(awk '/^[0-9]+ tests$/ {print $1}' "$LOG_DIR/unit-tests-list.log")
+    if ! [[ "$total" =~ ^[1-9][0-9]*$ ]] || [ "$total" -lt "$n" ]; then
+        echo "Unable to partition ${total:-empty} tests into $n nonempty shards" >&2
+        rmdir "$base"
+        return 1
+    fi
+    for ((i=1; i<=n; ++i)); do
+        home="$base/$i"
+        (
+            mkdir -p "$home/tmp" "$home/Documents" || exit 1
+            export HOME="$home" CFFIXED_USER_HOME="$home" TMPDIR="$home/tmp"
+            export XDG_CONFIG_HOME="$home/.config" XDG_DATA_HOME="$home/.local/share" XDG_CACHE_HOME="$home/.cache"
+            "$@" "--shard=$i/$n"
+        ) > "$LOG_DIR/unit-tests-shard-$i.log" 2>&1 &
+        pids+=("$!")
+    done
+    for ((i=1; i<=n; ++i)); do
+        wait "${pids[i-1]}" || rc=1
+        cat "$LOG_DIR/unit-tests-shard-$i.log" || rc=1
+        expected=$(( (total+n-i)/n ))
+        actual=$(awk '/^ ALL PASSED$/ {if (getline && $0 ~ /^ [0-9]+ tests, [0-9]+ checks,/) print $1}' "$LOG_DIR/unit-tests-shard-$i.log")
+        if [[ "$actual" != "$expected" ]]; then
+            echo "Shard $i/$n expected $expected passed tests, found ${actual:-no successful summary}" >&2
+            rc=1
+        fi
+    done
+    rm -rf "$base"
+    return "$rc"
+}
+
 do_test() {
     mkdir -p "$LOG_DIR"
     local runner="$BUILD_DIR/LuthierTests_artefacts/$CONFIG/LuthierTests"
@@ -203,10 +249,20 @@ do_test() {
     local select=()
     [ -z "${TEST_SHARD:-}" ] || select=("--shard=$TEST_SHARD")
 
-    # The runner exits non-zero on any failure; tee keeps the log either way.
+    local shards="${TEST_SHARDS:-1}"
+    if ! [[ "$shards" =~ ^[1-8]$ ]] || [[ "$shards" != 1 && -n "${TEST_SHARD:-}" ]]; then
+        echo "TEST_SHARDS must be 1..8; a parallel run cannot also select TEST_SHARD" >&2
+        return 2
+    fi
     set +e
-    ${wrap[@]+"${wrap[@]}"} "$runner" ${select[@]+"${select[@]}"} 2>&1 | tee "$LOG_DIR/unit-tests.log"
-    local rc=${PIPESTATUS[0]}
+    local rc
+    if [ "$shards" -gt 1 ]; then
+        run_parallel_tests "$shards" ${wrap[@]+"${wrap[@]}"} "$runner" 2>&1 | tee "$LOG_DIR/unit-tests.log"
+        rc=$?
+    else
+        ${wrap[@]+"${wrap[@]}"} "$runner" ${select[@]+"${select[@]}"} 2>&1 | tee "$LOG_DIR/unit-tests.log"
+        rc=$?
+    fi
 
     # Failure recap: re-print every [FAIL] row and its indented detail lines,
     # plus the summary, at the very end of the step. The per-test rows print
