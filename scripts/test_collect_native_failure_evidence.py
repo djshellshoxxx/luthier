@@ -77,6 +77,21 @@ class NativeEvidenceTests(unittest.TestCase):
         for i in range(35):self.report('LuthierTests-'+str(i)+'.ips')
         result=self.collect();self.assertEqual(result['reports'],32);self.assertEqual(result['omittedByLimit'],4)
 
+    def test_limit_counts_rejected_candidates_and_breaks_time_ties_by_name(self):
+        # Create the last name first to exercise filesystems that enumerate by insertion.
+        malformed = self.report('LuthierTests-z.ips', 'PRIVATE_MALFORMED')
+        for index in range(collector.MAX_REPORTS):
+            self.report(f'LuthierTests-{index:02}.ips')
+
+        result = self.collect()
+        self.assertEqual((result['reports'], result['rejected'], result['omittedByLimit']), (32, 0, 1))
+
+        # Newer files retain priority, even if decoding one uses a slot without a report.
+        os.utime(malformed, ns=(self.now, self.now))
+        result = self.collect()
+        self.assertEqual((result['reports'], result['rejected'], result['omittedByLimit']), (31, 1, 1))
+        self.assertNotIn('PRIVATE_', self.output_text())
+
     def test_symlinked_start_marker_is_refused(self):
         self.marker.unlink();outside=self.root/'private-marker';outside.write_text('PRIVATE_MARKER')
         self.marker.symlink_to(outside)
