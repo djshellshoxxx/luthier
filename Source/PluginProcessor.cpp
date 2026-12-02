@@ -16,6 +16,7 @@
 #include "Support/ErrorLog.h"
 #include "Support/HostClock.h"
 #include "Model/Guitar/BassDefaults.h"   // MODEL-GAPS
+#include <bitset>
 #include <set>
 #include "Presets/PresetLibrary.h"        // FEAT-BROWSER (preset-browser-previews.md)
 
@@ -2608,72 +2609,138 @@ void LuthierAudioProcessor::logMidiForDiagnostics (const juce::MidiBuffer& midi)
 }
 
 //==============================================================================
+namespace
+{
+// The existing sequence handles own these objects from startAudition until
+// the message thread retires them. Only the render thread touches held notes.
+class PreparedAudition final : public juce::MidiMessageSequence
+{
+public:
+    explicit PreparedAudition (juce::MidiMessageSequence phrase)
+        : juce::MidiMessageSequence (std::move (phrase)) {}
+
+    enum class Admission { accepted, dropped, retryRelease };
+
+    Admission emit (juce::MidiBuffer& midi, const juce::MidiMessage& message, int offset) const noexcept
+    {
+        const auto channel = (size_t) (message.getChannel() - 1);
+        if (message.isNoteOff() && ! held[channel].test ((size_t) message.getNoteNumber()))
+            return Admission::accepted; // Its attack was dropped, so this phrase owns no release.
+
+        if (! BoundedMidi::add (midi, message.getRawData(), message.getRawDataSize(), offset))
+            return BoundedMidi::isRelease (message.getRawData(), message.getRawDataSize())
+                       ? Admission::retryRelease : Admission::dropped;
+
+        if (message.isNoteOnOrOff())
+            held[channel].set ((size_t) message.getNoteNumber(), message.isNoteOn());
+        return Admission::accepted;
+    }
+
+    bool hasHeldNotes() const noexcept
+    {
+        return std::any_of (held.begin(), held.end(), [] (const auto& notes) { return notes.any(); });
+    }
+
+    bool releaseHeld (juce::MidiBuffer& midi) const noexcept
+    {
+        for (size_t channel = 0; channel < held.size(); ++channel)
+        {
+            if (held[channel].none())
+                continue;
+
+            for (size_t note = 0; note < held[channel].size(); ++note)
+                if (held[channel].test (note))
+                {
+                    const juce::uint8 off[] { (juce::uint8) (0x80 | channel), (juce::uint8) note, 0 };
+                    if (! BoundedMidi::add (midi, off, 3, 0))
+                        return false;
+                    held[channel].reset (note);
+                }
+        }
+        return true;
+    }
+
+private:
+    mutable std::array<std::bitset<128>, 16> held {};
+};
+}
+
 void LuthierAudioProcessor::startAudition (AuditionPhrase::Type type)
 {
     auditionType = type;
     uiState.auditionType = type;
 
     // Built here, handed over whole: the audio thread never sees it half-made.
-    auto sequence = std::make_shared<const juce::MidiMessageSequence> (AuditionPhrase::build (type, hostTempo.load()));
-    std::shared_ptr<const juce::MidiMessageSequence> displaced;
+    auto sequence = std::make_shared<PreparedAudition> (AuditionPhrase::build (type, hostTempo.load()));
+    std::shared_ptr<const juce::MidiMessageSequence> displaced, retired;
 
     {
         const juce::SpinLock::ScopedLockType sl (auditionLock);
+        retired = std::move (auditionRetired);
         displaced = std::move (auditionWaiting);
         auditionWaiting = std::move (sequence);
         auditionHasWaiting = true;
+        auditionActive.store (true);
     }
-
-    auditionActive.store (true);
 
     diagnostics.log (LogCategory::Engine, "audition started", samplePosition);
 }
 
 void LuthierAudioProcessor::stopAudition()
 {
-    if (! auditionActive.exchange (false))
-        return;
-
-    // Release anything the phrase left holding.
-    const juce::ScopedLock sl (previewLock);
-
-    for (int note = 0; note < 128; ++note)
-        PreviewMidiQueue::post (previewMidi, juce::MidiMessage::noteOff (1, note), midiOverflowDrops);
+    // The audio thread owns the admitted notes and closes exactly those pitches.
+    auditionActive.store (false);
 }
 
 void LuthierAudioProcessor::processAuditionMidi (juce::MidiBuffer& midi, int numSamples)
 {
-    if (! auditionActive.load() || numSamples <= 0)
+    if (numSamples <= 0)
         return;
 
-    // A new phrase comes in at the block boundary; the old one is retired for
-    // the timer to free, so nothing is freed here.
+    // startAudition is the sole creator of these type-erased sequence handles.
+    const auto* phrase = static_cast<const PreparedAudition*> (auditionSequence.get());
+    if (! auditionActive.load())
+    {
+        if (phrase != nullptr && auditionEventIndex >= 0 && phrase->releaseHeld (midi))
+            auditionEventIndex = -1;
+        return;
+    }
+
     {
         const juce::SpinLock::ScopedTryLockType sl (auditionLock);
-
-        if (sl.isLocked() && auditionHasWaiting && auditionRetired == nullptr)
+        if (sl.isLocked() && auditionHasWaiting)
         {
+            // Same-sample attacks and releases share the backend scheduler. End
+            // the old phrase in its own block before starting its replacement.
+            if (phrase != nullptr && phrase->hasHeldNotes())
+            {
+                phrase->releaseHeld (midi);
+                return;
+            }
+            auditionEventIndex = -1;
+            if (auditionRetired != nullptr)
+                return;
+
             auditionRetired = std::move (auditionSequence);
             auditionSequence = std::move (auditionWaiting);
             auditionHasWaiting = false;
+            phrase = static_cast<const PreparedAudition*> (auditionSequence.get());
             auditionEventIndex = 0;
             auditionPositionSeconds = 0.0;
-            auditionEndSeconds = auditionSequence != nullptr ? auditionSequence->getEndTime() + 0.25 : 0.0;
+            auditionEndSeconds = phrase != nullptr ? phrase->getEndTime() + 0.25 : 0.0;
         }
     }
 
-    if (auditionSequence == nullptr)
+    if (phrase == nullptr || auditionEventIndex < 0)
         return;
-
-    const auto& phrase = *auditionSequence;
 
     const double blockSeconds = (double) numSamples / currentSampleRate;
     const double blockStart = auditionPositionSeconds;
     const double blockEnd = blockStart + blockSeconds;
 
-    while (auditionEventIndex < phrase.getNumEvents())
+    while (auditionEventIndex < phrase->getNumEvents())
     {
-        const auto* event = phrase.getEventPointer (auditionEventIndex);
+        const auto* event = phrase->getEventPointer (auditionEventIndex);
 
         if (event == nullptr)
         {
@@ -2688,14 +2755,30 @@ void LuthierAudioProcessor::processAuditionMidi (juce::MidiBuffer& midi, int num
 
         const int offset = juce::jlimit (0, numSamples - 1,
                                          (int) ((timestamp - blockStart) * currentSampleRate));
-        BoundedMidi::add (midi, event->message.getRawData(), event->message.getRawDataSize(), offset);
+        const auto admission = phrase->emit (midi, event->message, offset);
+        if (admission == PreparedAudition::Admission::retryRelease)
+        {
+            // Keep this exact event at the cursor until the host buffer admits
+            // it. Resuming here preserves spacing to the following phrase events.
+            auditionPositionSeconds = juce::jmax (blockStart, timestamp);
+            return;
+        }
+        if (admission == PreparedAudition::Admission::dropped)
+            midiOverflowDrops.fetch_add (1, std::memory_order_relaxed);
         ++auditionEventIndex;
     }
 
     auditionPositionSeconds = blockEnd;
 
-    if (auditionPositionSeconds >= auditionEndSeconds)
-        auditionActive.store (false);
+    if (auditionPositionSeconds >= auditionEndSeconds && phrase->releaseHeld (midi))
+    {
+        const juce::SpinLock::ScopedTryLockType sl (auditionLock);
+        if (sl.isLocked() && ! auditionHasWaiting)
+        {
+            auditionEventIndex = -1;
+            auditionActive.store (false);
+        }
+    }
 }
 
 //==============================================================================

@@ -10,10 +10,10 @@ namespace
 struct PreviewRig
 {
     std::unique_ptr<LuthierAudioProcessor> processor = std::make_unique<LuthierAudioProcessor>();
-    juce::AudioBuffer<float> audio { 2, 64 };
+    juce::AudioBuffer<float> audio;
     juce::MidiBuffer midi;
 
-    PreviewRig()
+    explicit PreviewRig (int frames = 64) : audio (2, frames)
     {
         auto set = [this] (const char* id, float value)
         {
@@ -23,7 +23,7 @@ struct PreviewRig
         set (ParamIDs::macroHumanize, 0.0f);
         set (ParamIDs::playingMode, 2.0f); // Per-string MIDI puts channel 1 on string 0.
         processor->getParameterBridge().applyAllNow();
-        processor->prepareToPlay (48000.0, 64);
+        processor->prepareToPlay (48000.0, frames);
         processor->reserveMidiOutputBuffer (midi);
     }
 
@@ -34,6 +34,12 @@ struct PreviewRig
         audio.clear();
         processor->processBlock (audio, midi);
         midi.clear();
+    }
+
+    void fillHostWithReleases()
+    {
+        for (int i = 0; i < BoundedMidi::kReserveBytes / BoundedMidi::eventCost (3); ++i)
+            midi.addEvent (juce::MidiMessage::noteOff (3, 0), 0);
     }
 
     void render()
@@ -118,8 +124,7 @@ LUTHIER_TEST (PreviewLifecycle, saturatedHostBlocksRetryOnlyTheReleasedPreviewNo
     rig.processor->releaseKeyboardNote (72);
     for (int block = 0; block < 2; ++block)
     {
-        for (int i = 0; i < BoundedMidi::kReserveBytes / BoundedMidi::eventCost (3); ++i)
-            rig.midi.addEvent (juce::MidiMessage::noteOff (3, 0), 0);
+        rig.fillHostWithReleases();
         rig.block();
         CHECK (rig.note() == 72);
     }
@@ -167,8 +172,7 @@ LUTHIER_TEST (PreviewLifecycle, deferredReleaseLeavesAHostUnisonOnAnotherStringA
     CHECK (rig.processor->getEngine().getStringMidiNote (1) == 72);
 
     rig.processor->releaseKeyboardNote (72);
-    for (int i = 0; i < BoundedMidi::kReserveBytes / BoundedMidi::eventCost (3); ++i)
-        rig.midi.addEvent (juce::MidiMessage::noteOff (3, 0), 0);
+    rig.fillHostWithReleases();
     rig.block();
     rig.midi.addEvent (juce::MidiMessage::noteOn (1, 74, 0.7f), 0);
     rig.render();
@@ -179,4 +183,92 @@ LUTHIER_TEST (PreviewLifecycle, deferredReleaseLeavesAHostUnisonOnAnotherStringA
     rig.render();
     CHECK (rig.processor->getEngine().getStringMidiNote (1) < 0);
     CHECK (rig.note() == 74);
+}
+
+LUTHIER_TEST (AuditionPlayback, finalReleaseSurvivesSaturationPastTheEndOfThePhrase)
+{
+    PreviewRig rig (2048);
+    const auto type = AuditionPhrase::Type::SingleNote;
+    const auto phrase = AuditionPhrase::build (type, rig.processor->getHostTempo());
+    const int note = phrase.getEventPointer (0)->message.getNoteNumber();
+    const double releaseTime = phrase.getEventPointer (phrase.getNumEvents() - 1)->message.getTimeStamp();
+    const int blocksBeforeRelease = (int) (releaseTime * 48000 / rig.audio.getNumSamples());
+    rig.processor->startAudition (type);
+    for (int block = 0; block < blocksBeforeRelease; ++block)
+        rig.block();
+    CHECK (rig.note() == note);
+
+    for (int block = 0; block < 8; ++block)
+    {
+        rig.fillHostWithReleases();
+        rig.block();
+    }
+    CHECK (rig.note() == note);
+    rig.render();
+    CHECK (rig.note() < 0);
+    CHECK (! rig.processor->isAuditioning());
+}
+
+LUTHIER_TEST (AuditionPlayback, stoppingLeavesADifferentHostNoteOnTheSameStringAlone)
+{
+    PreviewRig rig;
+    rig.processor->startAudition (AuditionPhrase::Type::SingleNote);
+    rig.render();
+    CHECK (rig.note() >= 0 && rig.note() != 73);
+    rig.midi.addEvent (juce::MidiMessage::noteOn (1, 73, 0.7f), 0);
+    rig.render();
+    CHECK (rig.note() == 73);
+
+    rig.processor->stopAudition();
+    rig.render();
+    CHECK (rig.note() == 73);
+}
+
+LUTHIER_TEST (AuditionPlayback, replacementWaitsForOldReleases)
+{
+    PreviewRig rig;
+    const auto oldType = AuditionPhrase::Type::SingleNote;
+    const auto newType = AuditionPhrase::Type::BendAndVibrato;
+    const auto tempo = rig.processor->getHostTempo();
+    const int oldNote = AuditionPhrase::build (oldType, tempo).getEventPointer (0)->message.getNoteNumber();
+    const int newNote = AuditionPhrase::build (newType, tempo).getEventPointer (0)->message.getNoteNumber();
+    CHECK (oldNote != newNote);
+
+    rig.processor->startAudition (oldType);
+    rig.render();
+    CHECK (rig.note() == oldNote);
+    rig.processor->startAudition (newType);
+    rig.fillHostWithReleases();
+    rig.block();
+    CHECK (rig.note() == oldNote);
+    rig.render();
+    CHECK (rig.note() == newNote);
+
+    // A third selection can reclaim the retired phrase on the control thread
+    // without needing a GUI timer tick between changes.
+    rig.processor->startAudition (oldType);
+    rig.render();
+    CHECK (rig.note() == oldNote);
+    rig.processor->stopAudition();
+    rig.render();
+    CHECK (rig.note() < 0);
+}
+
+LUTHIER_TEST (AuditionPlayback, aRejectedAttackDoesNotOwnAHostNoteAtTheSameAddress)
+{
+    PreviewRig rig;
+    const auto type = AuditionPhrase::Type::SingleNote;
+    const int note = AuditionPhrase::build (type, rig.processor->getHostTempo())
+                         .getEventPointer (0)->message.getNoteNumber();
+    rig.midi.addEvent (juce::MidiMessage::noteOn (1, note, 0.7f), 0);
+    rig.render();
+    CHECK (rig.note() == note);
+    const int before = rig.processor->getMidiOverflowDropCount();
+    rig.processor->startAudition (type);
+    rig.fillHostWithReleases();
+    rig.block();
+    CHECK (rig.processor->getMidiOverflowDropCount() > before);
+    rig.processor->stopAudition();
+    rig.render();
+    CHECK (rig.note() == note);
 }
