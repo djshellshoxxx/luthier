@@ -1,8 +1,8 @@
 # Four-Stage Phaser qualification, December 2, 2026
 
-**The production phaser passed the five-rate offline numerical soak and missed the CPU target in all ten trials.** The tests used the Linux x86-64 source tree published at `65fec784f88bced963e65b56dc148d0b01a8acde`, JUCE 8.0.10, GCC 14.2.0 and an AMD EPYC 9V74 virtualized host. The local build commit `a303f986` and the public commit share Git tree `32e84f63d395c9cbfdca8f0c4c6e38ab5aadffa8`. The model and both probes were compiled with `-O3`, without fast-math, architecture-specific compiler flags or changes to the model. [Phaser implementation](../../Source/ReferencePedals/Models/mxr_phase90_script.cpp) · [Model acceptance criteria](../../spec/reference-pedalboard/specs/pedals/mxr-phase90-script.md)
+**The original phaser passed the five-rate offline numerical soak and missed the CPU target in both ten-trial campaigns. The revised source passed 29 of 30 CPU trials on the same virtualized host.** The tests used the Linux x86-64 source tree published at `65fec784f88bced963e65b56dc148d0b01a8acde`, JUCE 8.0.10, GCC 14.2.0 and an AMD EPYC 9V74 virtualized host. The local build commit `a303f986` and the public commit share Git tree `32e84f63d395c9cbfdca8f0c4c6e38ab5aadffa8`. The model and both probes were compiled with `-O3`, without fast-math, architecture-specific compiler flags or changes to the model. [Phaser implementation](../../Source/ReferencePedals/Models/mxr_phase90_script.cpp) · [Model acceptance criteria](../../spec/reference-pedalboard/specs/pedals/mxr-phase90-script.md)
 
-## CPU
+## Original CPU measurements
 
 Each trial processed ten seconds of 48 kHz stereo audio in blocks of 128. The probe times the rendering thread with `CLOCK_THREAD_CPUTIME_ID`, excluding setup and input generation. The target is strictly below **0.4% of one core**. All measurements below are percentages of one core on this machine. [Unchanged response, distortion and CPU probe](../coverage/probes/phase90-e58-actual.cpp)
 
@@ -42,6 +42,22 @@ Three local variants preserved all 16,817,280 bytes of stereo samples and oscill
 
 The third variant ranged from 0.412009% to 1.289858%. These experiments left the production implementation and its acceptance threshold unchanged.
 
+## Revised processor
+
+The four-stage circuit now processes up to 16 samples together. Script mode has no feedback loop, so each stage can process its whole group before handing the signal to the next stage. Block mode updates the feedback path for every sample. Direct callers with partially overlapping left and right buffers retain sample-by-sample read/write order. The unchanged direct and board entry points, bypass envelopes, seeded hiss and oscillator retain their existing behavior.
+
+For supported sample rates from 32 kHz to 1 MHz, the two alternating poles are interpolated on a logarithmic frequency axis. Other sample rates use the original circuit formula. The shared read-only lookup table costs 256 KiB per binary image and is initialized during preparation. Each instance has four additional double-precision offsets. The fixed render scratch arrays occupy 2,304 bytes on the measured platform. The per-instance admission tests continue to check the model's full owned size.
+
+| CPU campaign | Under 0.4% | Minimum | Maximum | Missed threshold |
+|---|---:|---:|---:|---|
+| 1 | 9/10 | 0.281448% | 0.451952% | 180° trial 2 (0.451952%) |
+| 2 | 10/10 | 0.252863% | 0.336960% | None |
+| 3 | 10/10 | 0.259296% | 0.366697% | None |
+
+The five-rate seed-73 soak passed on the revised source. It rendered 842,940,000 stereo frames, detected zero nonfinite samples and counted zero render-thread allocations. The maximum frequency-response error against the existing digital oracle was 5.46e−9 dB. Maximum measured THD was 0.028330842%. Comparing 2,102,160 output and oscillator-phase values with the original across 30 seeded configurations gave a largest absolute difference of 1.33e−10. The Linux Pro phaser and memory suites passed 19 tests and 55,063 checks, including live mismatch changes after preparation, sample-rate changes, 37-frame blocks and overlapping channel views. [Model tests](../../Source/Tests/ReferencePedals_mxr_phase90_scriptTests.cpp) · [Memory tests](../../Source/Tests/RefPedalPhase90MemoryTests.cpp)
+
+One CPU trial still exceeded the unchanged limit. Live host/interface soak, a defined 24-bit bypass-click measurement and hardware listening are also open. Beta 3 downloads precede the DSP revision.
+
 ## Reproduce the production measurements
 
 From the repository root on Linux, use the pinned JUCE checkout in `ThirdParty/JUCE`, Bash, Python 3 and GCC with C++17 support. If JUCE is missing, fetch the version used by the project.
@@ -54,6 +70,6 @@ git clone --depth 1 --branch 8.0.10 https://github.com/juce-framework/JUCE.git T
 CXX=g++ bash docs/coverage/probes/run-phase90-qualification.sh /tmp/luthier-phaser-qualification
 ```
 
-An independent clean build with this command reproduced all five frame counts, peaks and zero-allocation results. The ten CPU measurements ranged from 0.456141120% to 0.533140560%, so the combined checker correctly exited with status 1.
+On the original source, an independent clean build with this command reproduced all five frame counts, peaks and zero-allocation results. The ten CPU measurements ranged from 0.456141120% to 0.533140560%, so the combined checker correctly exited with status 1.
 
 The command builds the production phaser, the two original probes, JUCE core support and the native allocation hook. It writes `actual.log` and `soak.log` in the output directory, then returns failure if any CPU trial misses the original threshold. A timing failure and a passing numerical soak can therefore be inspected independently. [Build and measurement commands](../coverage/probes/run-phase90-qualification.sh)
