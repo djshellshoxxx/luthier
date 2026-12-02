@@ -603,19 +603,18 @@ LUTHIER_TEST (Onboarding, aFreshInstallStartsWhereSectionOneSays)
 }
 
 //==============================================================================
-/*  TODO 13 / INC-HLP-02: the support links are configured in one header, and
-    the placeholders are reserved names that can never reach a third party. */
+/*  Help uses the publisher links and offers email only with a configured mailbox. */
 LUTHIER_TEST (HelpLinks, theSupportLinksComeFromOneConfigurableHeader)
 {
     CHECK (juce::String (HelpContent::homepageUrl) == SupportLinks::homepageUrl);
     CHECK (juce::String (HelpContent::sourceUrl) == SupportLinks::sourceUrl);
     CHECK (juce::String (HelpContent::supportEmail) == SupportLinks::supportEmail);
-    CHECK (HelpContent::getSupportMailUrl().toString (false).contains (SupportLinks::supportEmail));
-
-    // Whatever they are set to, each is either configured or on the reserved .example name.
-    for (const char* link : { SupportLinks::homepageUrl, SupportLinks::sourceUrl, SupportLinks::supportEmail })
-        CHECK_MSG (SupportLinks::areConfigured() || juce::String (link).contains (".example"),
-                   juce::String (link) + " is neither configured nor a reserved placeholder");
+    CHECK (SupportLinks::isConfigured (HelpContent::homepageUrl));
+    CHECK (SupportLinks::isConfigured (HelpContent::sourceUrl));
+    CHECK (! SupportLinks::isConfigured (""));
+    CHECK (! SupportLinks::isConfigured ("https://luthieraudio.example/luthier"));
+    CHECK (! SupportLinks::isConfigured ("support@luthieraudio.example"));
+    CHECK (SupportLinks::isConfigured ("support@publisher.invalid"));
 
     // No other address is written into the help text.
     for (int i = 0; i < HelpContent::getNumTopics(); ++i)

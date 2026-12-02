@@ -372,8 +372,8 @@ juce::String Diagnostics::buildTroubleshootingReport (const juce::String& settin
       << "\n================================================================\n"
       << " End of report. If the plugin is crashing, please also enable\n"
       << " \"Create log file on crash\" in Help > Debug, reproduce the crash,\n"
-      << " and send BOTH files to support with a description of what you\n"
-      << " were doing.\n"
+      << " and keep both files with a description of what you\n"
+      << " were doing. Review the files before sharing.\n"
       << "================================================================\n";
 
     return r;

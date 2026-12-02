@@ -92,9 +92,13 @@ HelpTab::HelpTab (LuthierAudioProcessor& p)
     AccessibleSetup::configureButton (homepageButton, "Homepage", "Opens the Luthier homepage in your browser");
     addAndMakeVisible (homepageButton);
 
-    supportButton.setTooltip (HelpContent::supportEmail);
-    supportButton.onClick = [] { HelpContent::getSupportMailUrl().launchInDefaultBrowser(); };
-    AccessibleSetup::configureButton (supportButton, "Email Support", "Starts an email to support");
+    const bool hasMailbox = SupportLinks::isConfigured (HelpContent::supportEmail);
+    supportButton.setEnabled (hasMailbox);
+    supportButton.setTooltip (hasMailbox ? HelpContent::supportEmail : "Support email is unavailable in this build.");
+    if (hasMailbox)
+        supportButton.onClick = [] { HelpContent::getSupportMailUrl().launchInDefaultBrowser(); };
+    AccessibleSetup::configureButton (supportButton, "Email Support", hasMailbox ? "Starts an email to support"
+                                                                             : supportButton.getTooltip());
     addAndMakeVisible (supportButton);
 
     AccessibilitySettings::get().addChangeListener (this);
@@ -191,11 +195,8 @@ juce::String HelpTab::composeBody (int index) const
         text << "\n\nLINKS\n"
              << "- Homepage: " << HelpContent::homepageUrl << "\n"
              << "- Source: " << HelpContent::sourceUrl << "\n"
-             << "- Support: " << HelpContent::supportEmail;
-
-        // TUNE-HELP-ONBOARDING: say so while the build still carries the placeholders.
-        if (! SupportLinks::areConfigured())
-            text << "\n(These addresses are placeholders in this build; see Support/SupportLinks.h.)";
+             << "- Support email: " << (SupportLinks::isConfigured (HelpContent::supportEmail)
+                                            ? HelpContent::supportEmail : "Unavailable in this build.");
     }
 
     return text;

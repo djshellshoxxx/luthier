@@ -544,13 +544,12 @@ namespace
           "crash, and a log named with the date and time is written, with a copy of the troubleshooting file "
           "at the top.\n"
           "- Export troubleshooting file: a one-off snapshot of your settings, your audio and MIDI setup, your "
-          "host, the licence, the version and a short self-test. It is safe to share and contains no audio. "
-          "Send it first for anything that is merely not working as expected.\n"
+          "host, the licence, the version and a short self-test. It contains no recorded audio. "
+          "Review the file before sharing it.\n"
           "- Reset all settings and clear caches: the destructive reset, for when nothing else works. It asks "
           "first. It is much stronger than Reset All in the header, and it does not delete your saved "
           "presets.\n\n"
-          "If Luthier is hard-crashing, send BOTH the crash log and the troubleshooting file to support, with a "
-          "description of what you were doing when it happened." },
+          "For a crash report, keep the crash log and the troubleshooting file and record what you were doing." },
 
         // ==== BEGIN TUNE-HELP-ONBOARDING topics ====
         { "first-steps", "First Steps and the Tour", "tour|take the tour|first run|first-run|onboarding|"
@@ -705,7 +704,7 @@ namespace
           "right cannot be excluded by law. Presets you create are yours, and audio you render with it is "
           "yours, with no further obligation. The plugin is provided as-is, without warranty of any kind.\n\n"
           "Full third-party notices are in THIRD_PARTY_LICENCES.txt beside the plugin.\n\n"
-          "The buttons below open the homepage, the source and a support email. If a link does not open, the "
+          "The buttons below open the homepage, the source and, when configured, a support email. The "
           "addresses here can be copied by hand." }
     };
 
@@ -921,6 +920,9 @@ juce::String HelpContent::formatShortcutRows (const std::vector<ShortcutRow>& ro
 
 juce::URL HelpContent::getSupportMailUrl()
 {
+    if (! SupportLinks::isConfigured (supportEmail))
+        return {};
+
     return juce::URL (juce::String ("mailto:") + supportEmail + "?subject=Luthier%20" JucePlugin_VersionString);
 }
 

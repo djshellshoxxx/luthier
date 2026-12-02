@@ -263,8 +263,10 @@ If you hit something that is not on this list:
 1. **Help > Debug > Export troubleshooting file.**
 2. If it is a crash, also tick **Create log file on crash**, reproduce it, and
    collect that file too.
-3. Send both, from `Documents/Luthier/Diagnostics`, to
-   `support@luthieraudio.example`, with what you were doing.
+3. Describe what you were doing, the Luthier edition and version, your host
+   and the expected result in the [issue tracker](https://github.com/djshellshoxxx/luthier/issues).
+   Keep the files from `Documents/Luthier/Diagnostics` locally. Review their
+   contents before sharing them. Issue reports are public.
 
-The troubleshooting file contains your settings, your host and your audio
-configuration. It contains no audio and nothing personal.
+The troubleshooting file includes your settings, host and audio configuration.
+It contains no recorded audio.

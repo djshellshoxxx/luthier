@@ -212,12 +212,15 @@ LUTHIER_TEST (HelpTab, theContentCoversWhatIncludeMdAsksFor)
     // and on a button each.
     CHECK (about.contains (HelpContent::homepageUrl));
     CHECK (about.contains (HelpContent::sourceUrl));
-    CHECK (about.contains (HelpContent::supportEmail));
+    const bool hasMailbox = SupportLinks::isConfigured (HelpContent::supportEmail);
+    CHECK (about.contains (hasMailbox ? HelpContent::supportEmail : "Unavailable in this build."));
     CHECK (tab.getSourceButton().onClick != nullptr);
     CHECK (tab.getHomepageButton().onClick != nullptr);
-    CHECK (tab.getSupportButton().onClick != nullptr);
-    CHECK (HelpContent::getSupportMailUrl().toString (true).startsWith (juce::String ("mailto:")
-                                                                          + HelpContent::supportEmail));
+    CHECK (tab.getSupportButton().isEnabled() == hasMailbox);
+    CHECK ((tab.getSupportButton().onClick != nullptr) == hasMailbox);
+    const auto mailUrl = HelpContent::getSupportMailUrl().toString (true);
+    CHECK (hasMailbox ? mailUrl.startsWith (juce::String ("mailto:") + HelpContent::supportEmail)
+                      : mailUrl.isEmpty());
 
     // "troubleshooting guide if the installation is broken (explain how to
     // manually install and uninstall)".

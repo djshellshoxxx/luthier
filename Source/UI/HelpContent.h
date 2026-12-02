@@ -95,7 +95,7 @@ namespace HelpContent
     inline constexpr const char* supportEmail = SupportLinks::supportEmail;
 
     /** A mailto: with the version in the subject, so support knows what it is
-        looking at before the troubleshooting file arrives. */
+        looking at before the troubleshooting file arrives. Empty without a support mailbox. */
     juce::URL getSupportMailUrl();
 }
 
