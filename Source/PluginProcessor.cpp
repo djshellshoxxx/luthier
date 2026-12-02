@@ -4661,6 +4661,7 @@ void LuthierAudioProcessor::serviceReferencePedalParameters()
 
 void LuthierAudioProcessor::timerCallback()
 {
+    bridge.schedulePendingStructuralUpdate();
     engine.getReferencePedals().reclaim();
     engine.getPreEffects().reclaimRetired();
     engine.getPostEffects().reclaimRetired();

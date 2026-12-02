@@ -2361,10 +2361,7 @@ void ParameterBridge::applyToEngine() noexcept
     const bool structural = readStructuralValues() || ! structuralInitialised;
 
     if (structural)
-    {
-        structuralPending.store (true);
-        triggerAsyncUpdate();
-    }
+        structuralPending.store (true, std::memory_order_release);
 
     // ==== BEGIN REALISM-B params ====
     {

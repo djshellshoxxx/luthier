@@ -1260,3 +1260,42 @@ LUTHIER_TEST (ProcessorStress, thirtySecondFullProcessorMatrix)
         CHECK_MSG (false, f);
     CHECK (file.existsAsFile());
 }
+
+LUTHIER_TEST (ParameterBridgeThread, structuralAutomationReachesTheEngineWithoutAnAudioThreadLock)
+{
+    auto processor = std::make_unique<LuthierAudioProcessor>();
+    processor->prepareToPlay (48000.0, 128);
+    auto& rack = processor->getEngine().getPreEffects();
+    auto* type = processor->getState().getParameter (ParamIDs::slotType (false, 0));
+    CHECK (type != nullptr);
+    if (type == nullptr) return;
+
+    const auto original = rack.getSlotType (0);
+    const auto wanted = original == PedalType::Boost ? PedalType::Compressor : PedalType::Boost;
+    juce::AudioBuffer<float> block (processor->getTotalNumOutputChannels(), 128);
+    juce::MidiBuffer midi;
+    block.clear();
+    processor->processBlock (block, midi);
+    type->setValueNotifyingHost (type->convertTo0to1 ((float) (int) wanted));
+
+    const int before = ThreadProbe::audioThreadLocks.load();
+    std::thread audio ([&]
+    {
+        ThreadProbe::markAsAudioThread();
+        processor->processBlock (block, midi);
+        ThreadProbe::markAsAudioThread (false);
+    });
+    audio.join();
+    CHECK (ThreadProbe::audioThreadLocks.load() == before);
+    CHECK (rack.getSlotType (0) == original);
+    CHECK (processor->getParameterBridge().isStructuralChangePending());
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds (2);
+    while (rack.getSlotType (0) != wanted && std::chrono::steady_clock::now() < deadline)
+    {
+        pumpMessages();
+        std::this_thread::sleep_for (std::chrono::milliseconds (2));
+    }
+    CHECK (rack.getSlotType (0) == wanted);
+    CHECK (! processor->getParameterBridge().isStructuralChangePending());
+}

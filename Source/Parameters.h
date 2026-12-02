@@ -788,6 +788,15 @@ public:
         used after a preset load. */
     void applyAllNow();
 
+    /** Message-thread timer. Posting a JUCE message can block, so only the
+        message thread schedules the deferred rebuild. The audio thread publishes
+        selections under the engine lock and sets the pending flag. */
+    void schedulePendingStructuralUpdate()
+    {
+        if (structuralPending.load (std::memory_order_acquire))
+            triggerAsyncUpdate();
+    }
+
     /** True while a structural change is pending. */
     bool isStructuralChangePending() const noexcept { return structuralPending.load(); }
 
