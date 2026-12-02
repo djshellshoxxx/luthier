@@ -19,6 +19,10 @@ Open **Workshop**, move a pickup and play the same phrase again. Its position ch
 
 ![Workshop in the published Luthier Pro Beta 3 standalone](https://raw.githubusercontent.com/djshellshoxxx/luthier/master/docs/assets/instrument-workshop.png)
 
+## Use the keyboard in a source build
+
+On `master`, Tab through text buttons to see which one has focus. In a tall Advanced column, Tab to **Scroll up** or **Scroll down** and press Enter to page through the controls. When you preview a note from the keyboard or fretboard, a host callback with no audio samples preserves both the press and release for the next audio block. Restarting the audio engine clears old previews.
+
 ## Render a file from the command line
 
 Build the `LuthierRender` target and run the executable from its build-output directory. This example uses a built-in audition phrase and needs no input file.
@@ -27,6 +31,8 @@ Build the `LuthierRender` target and run the executable from its build-output di
 ./LuthierRender --audition "Major Scale" --out scale.wav
 ```
 
-For a MIDI file of your own, run `./LuthierRender --midi riff.mid --out riff.wav`. [Renderer reference](https://github.com/djshellshoxxx/luthier/blob/master/spec/cli-tools.md) · [Playing techniques and controller map](https://github.com/djshellshoxxx/luthier/blob/master/docs/PLAYING_TECHNIQUES.md)
+For your own MIDI file, run `./LuthierRender --midi riff.mid --out riff.wav`. Current source writes audio exports to a temporary file and replaces the destination after a successful write. A failed write preserves an earlier export at the same path.
+
+To identify a score, use `./LuthierRender --inspect score.gp`. The reported format comes from the reader that succeeded, even if the filename extension is misleading. Run `./LuthierRender --list-formats` to see which formats you can import and which you can export. [Renderer reference](https://github.com/djshellshoxxx/luthier/blob/master/spec/cli-tools.md)
 
 [Repository](https://github.com/djshellshoxxx/luthier) · [Circuit Drift Labs](https://djshellshoxxx.github.io/circuitdriftlabs/)
