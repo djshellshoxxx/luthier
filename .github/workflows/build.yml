@@ -241,6 +241,38 @@ jobs:
         shell: pwsh
         run: scripts/ci_build.ps1 -Step configure,build -Lto ${{ env.LTO }} -Edition ${{ matrix.edition }} -Jobs 4
 
+      - name: Processor stress qualification (PR 95)
+        id: processor_stress
+        if: >-
+          runner.os == 'Linux' && github.event_name == 'pull_request' &&
+          github.event.pull_request.number == 95 &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.head_ref == 'agents/luthier/testing/processor-stress'
+        shell: bash
+        env:
+          LUTHIER_SOAK: '1'
+          # Five edited rates receive 18% each, just over 30 seconds per rate.
+          LUTHIER_STRESS_SECONDS: '167'
+        run: |
+          set -euo pipefail
+          out="$PWD/$BUILD_DIR/processor-stress"
+          mkdir -p "$out"
+          export LUTHIER_STRESS_JSON="$out/report.json"
+          LUTHIER_GIT_SHA=$(git rev-parse HEAD)
+          export LUTHIER_GIT_SHA
+          timeout --kill-after=10s 15m xvfb-run -a "$BUILD_DIR/LuthierTests_artefacts/$CONFIG/LuthierTests" ProcessorStress \
+            2>&1 | tee "$out/test.log"
+          jq -e '.finished == true and .pass == true and (.passes | length) == 6' "$LUTHIER_STRESS_JSON" >/dev/null
+
+      - name: Upload processor stress report (PR 95)
+        if: ${{ always() && (steps.processor_stress.outcome == 'success' || steps.processor_stress.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: processor-stress-${{ matrix.edition }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.BUILD_DIR }}/processor-stress/
+          if-no-files-found: error
+          retention-days: 14
+
       # Run the known macOS release blockers first so their diagnostics are
       # available without waiting for the multi-hour complete suite. The full
       # suite below remains mandatory; this does not change release gates.
