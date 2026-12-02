@@ -451,7 +451,13 @@ void LuthierAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
     sliceMidiOut.ensureSize ((size_t) BoundedMidi::kReserveBytes);
     liveMidiKept.ensureSize ((size_t) BoundedMidi::kReserveBytes);
     controllerScratch.ensureSize ((size_t) BoundedMidi::kReserveBytes);   // SPEC-SWEEP CT-4
-    previewMidi.ensureSize (8192);
+    {
+        // A host may reprepare directly or after a stop. Commands already queued
+        // belong to the previous render session, including input posted while stopped.
+        const juce::ScopedLock lock (previewLock);
+        previewMidi.clear();
+        previewMidi.ensureSize (8192);
+    }
     clockTransport.prepare (sampleRate);   // SPEC-SWEEP IR-16
     captureStringCount = -1;   // re-sent at the next drain
     diagnostics.prepare (sampleRate);
@@ -1899,6 +1905,8 @@ void LuthierAudioProcessor::processSlice (juce::AudioBuffer<float>& buffer, juce
     // The audition player and the fretboard preview inject their own MIDI.
     processAuditionMidi (midiMessages, numSamples);
 
+    // A zero-frame callback has no sample on which to render a preview gesture.
+    if (numSamples > 0)
     {
         const juce::ScopedTryLock sl (previewLock);
 
@@ -1906,7 +1914,7 @@ void LuthierAudioProcessor::processSlice (juce::AudioBuffer<float>& buffer, juce
         {
             for (const auto metadata : previewMidi)
                 BoundedMidi::add (midiMessages, metadata.data, metadata.numBytes,
-                                       juce::jlimit (0, juce::jmax (0, numSamples - 1), metadata.samplePosition));
+                                       juce::jlimit (0, numSamples - 1, metadata.samplePosition));
 
             previewMidi.clear();
         }
