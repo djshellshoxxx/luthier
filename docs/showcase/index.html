@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111415">
+  <meta name="description" content="Build and play a physically modelled guitar in Luthier, a native instrument for Windows, macOS and Linux. Explore the editor and download Beta 3.">
+  <title>Luthier · Circuit Drift Labs</title>
+  <link rel="icon" href="media/icon_small.png">
+  <link rel="stylesheet" href="site.css">
+  <script src="gallery.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#instrument">Skip to instrument</a>
+  <header>
+    <nav class="wrap" aria-label="Main navigation">
+      <a class="brand" href="https://djshellshoxxx.github.io/circuitdriftlabs/"><span class="cdl" aria-hidden="true">CDL</span>Circuit Drift Labs</a>
+      <div class="nav-items"><a href="#engine">Signal path</a><a href="#downloads">Downloads</a><a class="repo" href="https://github.com/djshellshoxxx/luthier">GitHub <span aria-hidden="true">↗︎</span></a></div>
+    </nav>
+  </header>
+  <main id="instrument">
+    <section class="hero" aria-labelledby="product-name">
+      <div class="wrap hero-layout">
+        <div class="hero-copy">
+          <p class="eyebrow"><i aria-hidden="true"></i> Physically modelled guitar</p>
+          <h1 id="product-name">Luthier</h1>
+          <p class="lede">Shape the string. <br>Build the instrument.</p>
+          <p class="intro">Choose a body, move a pickup and hear the same note change. Luthier models each pluck from the vibrating string to the room around the amp.</p>
+          <div class="actions"><a class="button" href="#downloads">Get Beta 3 <span aria-hidden="true">↓</span></a><a class="manual" href="https://github.com/djshellshoxxx/luthier/blob/master/docs/USER_MANUAL.md">Read the manual <span aria-hidden="true">↗︎</span></a></div>
+        </div>
+        <figure class="editor" aria-labelledby="editor-caption">
+          <div class="chassis">
+            <div class="panel-label"><span><i aria-hidden="true"></i> Editor preview</span><span>Luthier Pro</span></div>
+            <a id="full-image" class="screen" href="media/easy.png" aria-label="Open full-size Easy mode screenshot">
+              <img id="editor-image" src="media/easy.png" width="1208" height="754" alt="Luthier Pro Easy mode with a guitar, pickup controls, performance macros and an amp rack.">
+            </a>
+            <div class="selector" aria-label="Editor screenshots">
+              <a href="media/easy.png" data-view="Easy mode" data-alt="Luthier Pro Easy mode with a guitar, pickup controls, performance macros and an amp rack." aria-current="true">Easy mode</a>
+              <a href="media/workshop.png" data-view="Workshop" data-alt="The Advanced editor with Workshop controls for changing the guitar's parts.">Workshop</a>
+              <a href="media/rhythm.png" data-view="Rhythm" data-alt="The Advanced editor with the Rhythm panel and its pattern controls.">Rhythm</a>
+            </div>
+          </div>
+          <figcaption id="editor-caption"><span class="small-line" aria-hidden="true"></span> Beta 3 Pro on Linux · Select image to enlarge</figcaption>
+        </figure>
+      </div>
+    </section>
+    <section class="engine wrap" id="engine" aria-labelledby="engine-title">
+      <div class="section-head"><div><p class="eyebrow">Instrument architecture</p><h2 id="engine-title">The signal path</h2></div><a class="text-link" href="https://github.com/djshellshoxxx/luthier/blob/master/docs/GUITAR_PHYSICS.md">Read the physics <span aria-hidden="true">↗︎</span></a></div>
+      <ol class="signal">
+        <li><span class="stage">Excitation</span><h3>String &amp; bridge</h3><p>Digital waveguides model the strings. Bends, slides and vibrato act on the same vibrating string as the note rings.</p></li>
+        <li><span class="stage">Resonance</span><h3>Body &amp; pickup</h3><p>The bridge couples strings to the body. Change parts in the Workshop or move a pickup to sample a different point on the string.</p></li>
+        <li><span class="stage">Amplification</span><h3>Amp &amp; room</h3><p>Shape the output with the amp, cabinet and room. Add the Four-Stage Phaser, the reference pedal available in Beta 3.</p></li>
+      </ol>
+    </section>
+    <section class="downloads" id="downloads" aria-labelledby="download-title">
+      <div class="wrap download-layout">
+        <div><p class="eyebrow">0.1.0-beta3</p><h2 id="download-title">Install Luthier</h2><p>Choose your platform and edition. Launch the standalone app, pick an instrument and press <strong>Audition</strong> to hear it. To play in a DAW, close the host before installing, then rescan its plug-ins.</p>
+          <a class="text-link" href="https://github.com/djshellshoxxx/luthier/releases/tag/v0.1.0-beta3">All packages &amp; checksums <span aria-hidden="true">↗︎</span></a></div>
+        <div class="platforms">
+          <table><caption class="visually-hidden">Beta 3 downloads by platform and edition</caption><thead><tr><th scope="col">Platform</th><th scope="col">Free</th><th scope="col">Pro</th></tr></thead><tbody>
+            <tr><th scope="row">Windows x64 <small>VST3 · CLAP · Standalone</small></th><td><a aria-label="Download Free Windows installer" href="https://github.com/djshellshoxxx/luthier/releases/download/v0.1.0-beta3/Luthier-Free-0.1.0-beta3-Setup-win64.exe">.exe ↓</a></td><td><a aria-label="Download Pro Windows installer" href="https://github.com/djshellshoxxx/luthier/releases/download/v0.1.0-beta3/Luthier-Pro-0.1.0-beta3-Setup-win64.exe">.exe ↓</a></td></tr>
+            <tr><th scope="row">macOS universal <small>VST3 · CLAP · AU · Standalone</small></th><td><a aria-label="Download Free macOS installer" href="https://github.com/djshellshoxxx/luthier/releases/download/v0.1.0-beta3/Luthier-Free-0.1.0-beta3-macOS.dmg">.dmg ↓</a></td><td><a aria-label="Download Pro macOS installer" href="https://github.com/djshellshoxxx/luthier/releases/download/v0.1.0-beta3/Luthier-Pro-0.1.0-beta3-macOS.dmg">.dmg ↓</a></td></tr>
+            <tr><th scope="row">Linux x64 <small>VST3 · CLAP · Standalone</small></th><td><a aria-label="Download Free Linux archive" href="https://github.com/djshellshoxxx/luthier/releases/download/v0.1.0-beta3/Luthier-Free-0.1.0-beta3-linux-x64.tar.gz">.tar.gz ↓</a></td><td><a aria-label="Download Pro Linux archive" href="https://github.com/djshellshoxxx/luthier/releases/download/v0.1.0-beta3/Luthier-Pro-0.1.0-beta3-linux-x64.tar.gz">.tar.gz ↓</a></td></tr>
+          </tbody></table>
+          <p class="note">Windows packages are unsigned. macOS bundles are ad-hoc signed and the installer is unsigned and unnotarized. Linux requires glibc 2.38 or later. <a href="https://github.com/djshellshoxxx/luthier/blob/master/docs/beta/PRO-V01-BETA3-RELEASE-NOTES.md">Release notes and known limits ↗︎</a></p>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap"><a class="brand" href="https://djshellshoxxx.github.io/circuitdriftlabs/"><span class="cdl" aria-hidden="true">CDL</span>Circuit Drift Labs <span aria-hidden="true">↗︎</span></a><a href="https://github.com/djshellshoxxx/luthier">Luthier source ↗︎</a></footer>
+</body>
+</html>
