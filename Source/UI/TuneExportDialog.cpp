@@ -271,16 +271,20 @@ juce::Array<juce::File> TuneExportDialog::exportNow (juce::String& message)
             break;
 
         case Destination::midi:
-            if (TuneExport::exportMidi (tune, target, getMidiOptions(), error))
+        {
+            const auto options = getMidiOptions();
+            juce::String omittedBandReason;
+            const bool saved = options.includeJamBand
+                ? TuneExport::exportMidiWithJam (tune, processor.captureStateBlock(), target, options, error, omittedBandReason)
+                : TuneExport::exportMidi (tune, target, options, error);
+            if (saved)
             {
                 files.add (target);
-
-                // FEAT-JAM (jam-mode 9): the band's two tracks.
-                if (getMidiOptions().includeJamBand)
-                    if (! TuneExport::appendJamTracks (processor.captureStateBlock(), target, error))
-                        jamNote = " (without the Jam band: " + error + ")";
+                if (omittedBandReason.isNotEmpty())
+                    jamNote = " (without the Jam band: " + omittedBandReason + ")";
             }
             break;
+        }
 
         case Destination::notation:
         {

@@ -946,6 +946,25 @@ LUTHIER_TEST (JamPlugin, JM09_tuneExportIncludesTheBand)
         tracksBefore = file.getNumTracks();
     }
 
+    juce::TemporaryFile combined (".mid");
+    juce::String omitted;
+    CHECK_MSG (TuneExport::exportMidiWithJam (b.p->getTuneSession().getTune(), state, combined.getFile(),
+                                              options, error, omitted), error);
+    {
+        juce::FileInputStream input (combined.getFile());
+        juce::MidiFile result;
+        CHECK (result.readFrom (input));
+        CHECK (result.getNumTracks() == tracksBefore + (JamEdition::kIsFree ? 0 : 2));
+        CHECK (omitted.isNotEmpty() == JamEdition::kIsFree);
+    }
+    b.set (ParamIDs::jamEnabled, 0.0f);
+    CHECK_MSG (TuneExport::exportMidiWithJam (b.p->getTuneSession().getTune(), b.p->captureStateBlock(),
+                                              combined.getFile(), options, error, omitted), error);
+    CHECK (omitted.isNotEmpty());
+    juce::MemoryBlock baseBytes, fallbackBytes;
+    CHECK (temp.getFile().loadFileAsData (baseBytes) && combined.getFile().loadFileAsData (fallbackBytes));
+    CHECK (baseBytes == fallbackBytes);
+
     // editions.md 2.3: Jam MIDI export is Pro. Free refuses with a reason and leaves the file as it was.
     if constexpr (JamEdition::kIsFree)
     {

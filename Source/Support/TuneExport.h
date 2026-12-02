@@ -102,6 +102,12 @@ namespace TuneExport
 
     bool exportMidi (const Tune& tune, const juce::File& destination, const MidiOptions& options, juce::String& error);
 
+    /** Saves the tune and its requested Jam tracks together. An unavailable
+        band leaves a playable base tune and a reason; an I/O failure preserves
+        the previous destination. */
+    bool exportMidiWithJam (const Tune&, const juce::MemoryBlock& pluginState, const juce::File& destination,
+                            const MidiOptions&, juce::String& error, juce::String& omittedBandReason);
+
     /** FEAT-JAM (jam-mode 9): plays the tune once through a fresh offline
         instance with the Jam band as `pluginState` has it, and appends the
         band's "Jam Drums" and "Jam Bass" tracks to the MIDI file already at
