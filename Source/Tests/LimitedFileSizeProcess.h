@@ -10,6 +10,9 @@
 #if JUCE_LINUX || JUCE_MAC
 #include <cerrno>
 #include <csignal>
+#include <cstdlib>
+#include <cstring>
+#include <string>
 #include <fcntl.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
@@ -24,9 +27,12 @@ inline LimitedFileProcess runWithFileSizeLimit (const char* selector, rlim_t max
     struct rlimit limit {};
     const bool haveLimit = getrlimit (RLIMIT_FSIZE, &limit) == 0;
     if (! haveLimit) return LimitedFileProcess::failed;
-    if (limit.rlim_cur == maxBytes) return LimitedFileProcess::runChecks;
+    if (const auto* childSelector = std::getenv ("LUTHIER_TEST_FILE_LIMIT_CHILD"))
+        return std::strcmp (childSelector, selector) == 0 && limit.rlim_cur == maxBytes
+            ? LimitedFileProcess::runChecks : LimitedFileProcess::failed;
     // Apply the small write limit to a fresh copy of this test only.
     const auto binary = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getFullPathName().toStdString();
+    const auto marker = std::string ("LUTHIER_TEST_FILE_LIMIT_CHILD=") + selector;
     const auto pid = fork();
     if (pid == 0)
     {
@@ -39,7 +45,7 @@ inline LimitedFileProcess runWithFileSizeLimit (const char* selector, rlim_t max
         const int sink = open ("/dev/null", O_WRONLY);
         if (sink < 0 || dup2 (sink, STDOUT_FILENO) < 0) _exit (126);
         if (sink != STDOUT_FILENO) close (sink);
-        execl ("/usr/bin/env", "env", "LUTHIER_TEST_MANIFEST=", binary.c_str(),
+        execl ("/usr/bin/env", "env", "LUTHIER_TEST_MANIFEST=", marker.c_str(), binary.c_str(),
                selector, (char*) nullptr);
         _exit (127);
     }

@@ -9,6 +9,11 @@
 #include "../Jam/JamEdition.h"
 #include "../Support/TuneExport.h"
 
+#if LUTHIER_PRO && ! LUTHIER_HEADLESS && (JUCE_LINUX || JUCE_MAC)
+#include "LimitedFileSizeProcess.h"
+#include "../UI/TuneExportDialog.h"
+#endif
+
 using namespace luthier;
 using namespace luthier::tests;
 
@@ -993,6 +998,52 @@ LUTHIER_TEST (JamPlugin, JM09_tuneExportIncludesTheBand)
 
     CHECK (drums > 10 && bass >= 4);
 }
+
+#if LUTHIER_PRO && ! LUTHIER_HEADLESS && (JUCE_LINUX || JUCE_MAC)
+LUTHIER_TEST (JamPlugin, aLateJamTrackWriteInTheExportDialogPreservesThePreviousTake)
+{
+    // Only the child lowers its file limit. First let the dialog write the base tune.
+    const auto process = runWithFileSizeLimit ("aLateJamTrackWriteInTheExportDialogPreservesThePreviousTake", 1024 * 1024);
+    CHECK (process != LimitedFileProcess::failed);
+    if (process != LimitedFileProcess::runChecks) return;
+
+    Plugin b (false);
+    b.set (ParamIDs::jamEnabled, 1.0f);
+    b.p->getTuneSession().newTune (jamTune (false, true));
+    b.p->serviceTune();
+
+    const juce::TemporaryFile folder;
+    TuneExportDialog dialog (*b.p);
+    dialog.setFolder (folder.getFile());
+    dialog.setDestination (TuneExportDialog::Destination::midi);
+    dialog.getJamToggle().setToggleState (false, juce::dontSendNotification);
+    const auto target = dialog.getTargetFile();
+    juce::String message;
+    const auto savedBase = dialog.exportNow (message).contains (target);
+    CHECK_MSG (savedBase, message);
+    if (! savedBase) return;
+    const auto baseSize = target.getSize();
+
+    const auto earlier = MidiProfiles::exportToMemory (MidiPerformance(), {});
+    CHECK (baseSize > (juce::int64) earlier.getSize());
+    CHECK (target.replaceWithData (earlier.getData(), earlier.getSize()));
+
+    // The complete guitar part fits. Only the requested additional tracks hit the limit.
+    struct rlimit limit {};
+    const bool readLimit = getrlimit (RLIMIT_FSIZE, &limit) == 0;
+    limit.rlim_cur = static_cast<rlim_t> (baseSize) + 1;
+    const bool appliedLimit = readLimit && setrlimit (RLIMIT_FSIZE, &limit) == 0;
+    CHECK (appliedLimit);
+    if (! appliedLimit) return;
+    dialog.getJamToggle().setToggleState (true, juce::dontSendNotification);
+    CHECK (dialog.exportNow (message).isEmpty());
+    CHECK (message.startsWithIgnoreCase ("Export failed"));
+    juce::MemoryBlock after;
+    CHECK (target.loadFileAsData (after));
+    CHECK (after == earlier);
+    CHECK (folder.getFile().getNumberOfChildFiles (juce::File::findFiles) == 1);
+}
+#endif
 
 //==============================================================================
 /*  12: knob moves are undo entries; START, STOP and FILL are transport and
