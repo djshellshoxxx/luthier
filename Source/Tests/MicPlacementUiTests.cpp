@@ -198,6 +198,29 @@ LUTHIER_TEST (MicPlacementUi, advancedCabSectionHasTheViewAndOneEntryDrags)
 }
 
 //==============================================================================
+LUTHIER_TEST (MicPlacementUi, horizontalWheelDoesNotChangeMicDistance)
+{
+    Rig rig;
+    auto& handle = rig.view().getFace().getHandle (0);
+    const auto centre = handle.getLocalBounds().toFloat().getCentre();
+    rig.set (ParamIDs::micDist, 40.0f);
+    const int before = rig.p().getNumUndoSteps();
+
+    juce::MouseWheelDetails wheel {};
+    wheel.deltaX = 1.0f;
+    handle.mouseWheelMove (event (handle, centre), wheel);
+    CHECK_NEAR (rig.get (ParamIDs::micDist), 40.0, 1.0e-4);
+    CHECK (rig.p().getNumUndoSteps() == before);
+
+    wheel.deltaX = 0.0f;
+    wheel.deltaY = 1.0f;
+    handle.mouseWheelMove (event (handle, centre), wheel);
+    CHECK_NEAR (rig.get (ParamIDs::micDist), 41.0, 1.0e-4);
+    wheel.deltaY = -1.0f;
+    handle.mouseWheelMove (event (handle, centre, juce::ModifierKeys::shiftModifier), wheel);
+    CHECK_NEAR (rig.get (ParamIDs::micDist), 40.9, 1.0e-4);
+}
+
 // MP-27
 LUTHIER_TEST (MicPlacementUi, keyboardMovesTheFocusedHandle)
 {

@@ -558,6 +558,12 @@ void MicHandle::mouseDoubleClick (const juce::MouseEvent&)
 
 void MicHandle::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
 {
+    if (juce::approximatelyEqual (wheel.deltaY, 0.0f))
+    {
+        juce::Component::mouseWheelMove (e, wheel);
+        return;
+    }
+
     // The wheel over a handle is distance; Shift for fine (6.2).
     const bool acoustic = MicUi::isAcoustic (face.getProcessor());
     const char* id = acoustic ? (mic == 0 ? ParamIDs::acMicDist : ParamIDs::acMicDist2)
