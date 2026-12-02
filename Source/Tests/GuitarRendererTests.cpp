@@ -137,7 +137,7 @@ LUTHIER_TEST (GuitarIllustration, everyFactoryGuitarHasItsParts)
 
 LUTHIER_TEST (GuitarIllustration, contactSheetForReview)
 {
-    // Not an assertion: the sheet a person looks at (TODO item G). Written to the temp folder.
+    // Not an assertion: the sheet a person looks at (worklist item G). Written to the temp folder.
     const auto files = factoryGuitarFiles();
     const int cellW = 760, cellH = 300, cols = 3;
     const int rows = (files.size() + cols - 1) / cols;

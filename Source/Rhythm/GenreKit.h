@@ -11,7 +11,7 @@
     because the spec is explicit that the rig reference is a soft one the user is
     free to ignore. Loading is the caller's decision.
 
-    Kits are built in code and may be overridden from `Resources/Genres/*.json`
+    Kits are built in code and may be overridden by JSON files in `Resources/Genres`
     by name, the same arrangement PatternLibrary uses for patterns: the built-in
     table is what guarantees the plugin has kits at all, and the directory is
     what lets someone edit them.

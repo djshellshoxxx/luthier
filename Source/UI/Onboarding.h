@@ -80,7 +80,7 @@ namespace Onboarding
     inline constexpr int kNewDotDays = 7;
 
     /** onboarding 1's first-run preset ("Single-Cut Crunch", Electric) on the single-cut
-        guitar: after the trademark sweep (TODO 2g) the factory bank's rock
+        guitar: after the trademark sweep (worklist item 2g) the factory bank's rock
         overdrive on the single-cut is "Single-Cut Crunch". */
     inline constexpr const char* kFirstRunPreset = "Single-Cut Crunch";
 

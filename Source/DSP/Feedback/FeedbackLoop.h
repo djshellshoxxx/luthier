@@ -97,7 +97,7 @@ public:
     /*  part-acoustics.md 2.1: the body's chambering feeds the loop's gain. A
         hollow body is moved by the air far more than a solid one; 1 is the
         solid body (and any compiled guitar), the reference the rest of this
-        loop was tuned on. Multiplies k_couple. MODEL-GAPS (TODO 2k). */
+        loop was tuned on. Multiplies k_couple. MODEL-GAPS (worklist item 2k). */
     void setBodyCoupling (double factor) noexcept;
     double getBodyCoupling() const noexcept { return bodyCoupling; }
 

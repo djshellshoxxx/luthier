@@ -2846,7 +2846,7 @@ void GuitarRenderer::paintOverlay (juce::Graphics& g, const GuitarScene& scene,
     juce::Graphics::ScopedSaveState save (g);
     g.addTransform (mmToPx);
 
-    // The capo (TODO G): clamped over the strings behind its fret, rubber over a
+    // The capo (worklist item G): clamped over the strings behind its fret, rubber over a
     // metal bar, before the played notes so a note above it glows over it.
     if (overlay.capoFret > 0)
     {

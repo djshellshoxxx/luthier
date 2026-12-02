@@ -86,7 +86,7 @@ ModSourceCard::ModSourceCard (LuthierAudioProcessor& p)
     phaseSlider.setTooltip ("LFO start phase: where a retrigger restarts it");
     seqRateSlider.setTooltip ("The sequencer's own step rate, used when Sync is off");
 
-    // Every slider row says what it is (TODO V screenshots: seven unlabelled bars).
+    // Every slider row says what it is (worklist item V screenshots: seven unlabelled bars).
     for (auto [s, name] : { std::pair<juce::Slider*, const char*> { &rateSlider, "Rate" }, { &depthSlider, "Depth" },
                             { &symmetrySlider, "Symmetry" }, { &smoothingSlider, "Smoothing" }, { &delaySlider, "Delay" },
                             { &attackSlider, "Attack" }, { &holdSlider, "Hold" }, { &decaySlider, "Decay" },

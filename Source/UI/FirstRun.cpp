@@ -153,7 +153,7 @@ void FirstRun::setStateForTesting (bool isChecked, bool isFirstSession) noexcept
 void FirstRun::restoreFirstRunExperience()
 {
     /*  UiPreferences first. Emptying it is what re-arms every one-time thing
-        kept there - onboarding 7's range explainer (TODO 14c), the TUNE and
+        kept there - onboarding 7's range explainer (worklist item 14c), the TUNE and
         Workshop hints - and the pending flag is what makes the next launch a
         first run even though the file now exists. */
     auto& preferences = UiPreferences::get();

@@ -185,7 +185,7 @@ private:
     juce::Colour barColour;
 
 public:
-    /*  notation-export 3 (MODEL-GAPS, TODO 9): the current bar of the capture
+    /*  notation-export 3 (MODEL-GAPS, worklist item 9): the current bar of the capture
         as tablature dots - each note of the bar at its string and fret,
         numbered, the newest brightest. Shown while the NOTATION tab's switch
         is on. */

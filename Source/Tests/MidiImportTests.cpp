@@ -1,4 +1,4 @@
-/*  midi-export.md 5, the import UI (MODEL-GAPS, TODO 10): File -> Import ->
+/*  midi-export.md 5, the import UI (MODEL-GAPS, worklist item 10): File -> Import ->
     MIDI or a .mid dropped on the window, into the session, the Tune Builder
     or the looper, in either profile. */
 

@@ -211,7 +211,7 @@ public:
         and termination with what the parts say. */
     void applyWorkshopGuitar (const DerivedAcoustics& derived, GuitarType standsFor = GuitarType::Custom);
 
-    /*  TODO 6e / DECISIONS C-09, ui-wiring.md 6.2 (MODEL-GAPS): a part swap that
+    /*  worklist item 6e / DECISIONS C-09, ui-wiring.md 6.2 (MODEL-GAPS): a part swap that
         keeps the instrument's structure - string count, tuning, family, frets,
         bridge, pickup count and selector, rig defaults and the body's IR -
         is built here on the message thread and swapped in by the audio
@@ -266,7 +266,7 @@ public:
     void setSlideSettings (const SlideSettings& settings) noexcept { slide.setSettings (settings); }
     SlideEngine& getSlideEngine() noexcept { return slide; }
 
-    /*  guitar-workshop.md 2 / TODO 5b (VISUAL-WORKSHOP-QA): the fitted slide
+    /*  guitar-workshop.md 2 / worklist item 5b (VISUAL-WORKSHOP-QA): the fitted slide
         part's bar - material, mass, length, diameter. Message thread; parks the
         audio thread for the swap like any structural change. */
     void setSlideBar (const SlideBar& bar)
@@ -477,7 +477,7 @@ public:
     /** The grid the rhythm engine strums on this block (FEAT-JAM, JM-46). */
     double getTransportPpq() const noexcept { return hostPpq; }
 
-    /*  notation-export 6.1 / TODO 9 (MODEL-GAPS): the capture the engine reports
+    /*  notation-export 6.1 / worklist item 9 (MODEL-GAPS): the capture the engine reports
         to from triggerNote and applyNoteOff - string, fret and technique as
         played - plus the detector's chord in Poly mode (4), BASS_TECH strikes
         and the slide bar. Null (the default) reports nothing. The capture must
@@ -1142,7 +1142,7 @@ private:
     std::atomic<juce::Thread::ThreadID> audioThreadId { nullptr };
     std::atomic<juce::uint32> lastProcessMs { 0 };
     double swapPhase = 1.0;          ///< audio thread; 1 = full level, 0 = silent
-    // TODO 6e (MODEL-GAPS): the block-boundary part swap. The message thread
+    // worklist item 6e (MODEL-GAPS): the block-boundary part swap. The message thread
     // allocates and frees; the audio thread only takes and hands back.
     struct PendingPartSwap
     {

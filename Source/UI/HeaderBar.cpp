@@ -582,7 +582,7 @@ void HeaderBar::paint (juce::Graphics& g)
         g.fillRect (bounds.removeFromBottom (1));
 
         // ---- logo: the brass headstock mark and the name in the display face ---------
-        // (visual-polish.md 6.2 and 6.4, TODO V). The window's own notch sits under
+        // (visual-polish.md 6.2 and 6.4, worklist item V). The window's own notch sits under
         // this strip, so the mark is drawn here, beside the name.
         auto logoArea = getLocalBounds().withTrimmedLeft (22).withWidth (102);
 
@@ -618,7 +618,7 @@ void HeaderBar::resized()
     /*  gui-integration.md 2: the header collapses gracefully below 1280. Every
         control keeps its place; below 1280 each takes a little less room so the
         preset name keeps at least a readable width (at 1200 it was 24 points and
-        read "INIT" in a box barely wider than the word - TODO V screenshots). */
+        read "INIT" in a box barely wider than the word - worklist item V screenshots). */
     const bool compact = getWidth() < 1280;
     auto w = [compact] (int full, int small) { return compact ? small : full; };
 

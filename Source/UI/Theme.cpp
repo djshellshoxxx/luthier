@@ -255,7 +255,7 @@ void Fonts::drawTrackedText (juce::Graphics& g, const juce::String& text,
 
     /*  Text that does not fit loses its tracking first, then shrinks (to 7.5 pt
         at the least), rather than running into its neighbours ("ACTION TACTION
-        B") or being clipped (TODO V, screenshots of every panel). */
+        B") or being clipped (worklist item V, screenshots of every panel). */
     const float room = (float) area.getWidth();
 
     if (total > room && room > 0.0f)
@@ -334,7 +334,7 @@ void LuthierLookAndFeel::refreshColours()
     setColour (juce::Label::backgroundWhenEditingColourId, Palette::panelSunken);
     setColour (juce::Label::outlineWhenEditingColourId,   Palette::accent);
 
-    // Table headers (the mod matrix's routes) were JUCE's light grey on every palette (TODO V).
+    // Table headers (the mod matrix's routes) were JUCE's light grey on every palette (worklist item V).
     setColour (juce::TableHeaderComponent::backgroundColourId, Palette::panelRaised);
     setColour (juce::TableHeaderComponent::textColourId,       Palette::textMuted);
     setColour (juce::TableHeaderComponent::outlineColourId,    Palette::edge);
@@ -948,7 +948,7 @@ void LuthierLookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& bu
 
     g.setColour (colour);
 
-    // drawTrackedText fits a label that is too long for the button (TODO V).
+    // drawTrackedText fits a label that is too long for the button (worklist item V).
     g.setFont (getTextButtonFont (button, button.getHeight()));
     Fonts::drawTrackedText (g, button.getButtonText().toUpperCase(),
                             button.getLocalBounds().reduced (3, 0), juce::Justification::centred);
@@ -1024,7 +1024,7 @@ juce::Font LuthierLookAndFeel::getLabelFont (juce::Label& label)
 {
     // A label left at JUCE's default font takes the theme's; one given its own
     // (the Workshop's display-face title) keeps it. Returning the theme's font
-    // for every label hid each setFont in the plugin (TODO V screenshots).
+    // for every label hid each setFont in the plugin (worklist item V screenshots).
     const auto f = label.getFont();
 
     if (std::abs (f.getHeight() - 15.0f) < 0.01f && f.getTypefaceName() == juce::Font::getDefaultSansSerifFontName())

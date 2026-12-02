@@ -371,7 +371,7 @@ LUTHIER_TEST (Editor, theLocalizationPageSwitchesLocaleAndFallback)
 }
 
 //==============================================================================
-/*  A11Y-24: the six palettes ship as Resources/Themes/*.json (copied beside
+/*  A11Y-24: the six palettes ship as JSON in Resources/Themes (copied beside
     every binary with the rest of Resources), and they are exactly the built-in
     ones. */
 LUTHIER_TEST (Accessibility, theShippedThemeFilesMatchTheBuiltIns)

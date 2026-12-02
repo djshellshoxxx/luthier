@@ -51,10 +51,10 @@ struct PracticeDefaults
 
     /** Loads the defaults into the tools, through their own setters: the
         metronome's tempo, signature, subdivision, sound and accents; the
-        active loop layer's mode; the scale trainer's key and first scale; the
-        backing track's level. Starts nothing. Returns what could not be
-        applied (see the TODO hooks in the .cpp for the settings no tool takes
-        yet). */
+        active loop layer's mode and the looper's default length; the scale
+        trainer's key and first scale; trainer ranges and question count; and
+        the backing track level. Starts nothing. Count-in, folder and shuffle
+        are owned by the practice UI. Returns any reported problems. */
     juce::StringArray applyTo (const PracticeTargets& targets) const;
 
     juce::var toVar() const;

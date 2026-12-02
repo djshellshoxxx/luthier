@@ -1,6 +1,6 @@
 #pragma once
 
-/*  Performance capture (notation-export.md 6; TODO 9).
+/*  Performance capture (notation-export.md 6; worklist item 9).
 
     What fills a PerformanceScore from what the player just played. Until this,
     PerformanceScore was only ever filled by NotationImporter reading a file, so
@@ -151,13 +151,13 @@ struct CaptureScoreOptions
     /** Only the last this-many seconds of the take; 0 = all of it (section 1's
         "capture the last N minutes"). */
     double lastSeconds = 0.0;
-    /** midi-export 4.1's "marked region" (MODEL-GAPS, TODO 9/10): only notes
+    /** midi-export 4.1's "marked region" (MODEL-GAPS, worklist item 9/10): only notes
         starting in these capture samples; empty = no limit. */
     juce::Range<juce::int64> sampleRange;
     /** 4.1's "current section (tune only)": only notes played in time with the
         host that start in these quarter-note positions; empty = no limit. */
     juce::Range<double> ppqRange;
-    /** notation-export 4 (MODEL-GAPS, TODO 9): "In Mono mode, chord extraction
+    /** notation-export 4 (MODEL-GAPS, worklist item 9): "In Mono mode, chord extraction
         runs offline on the captured PerformanceScore using a template match
         against detected pitch classes per beat." Applied when the take has no
         chord track of its own (Mono mode records none). */

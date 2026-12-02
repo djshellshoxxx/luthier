@@ -80,7 +80,7 @@ juce::StringArray PracticeDefaults::applyTo (const PracticeTargets& targets) con
     if (auto* l = targets.looper)
         l->getLayer (l->getActiveLayer()).setMode (overdubMode);
 
-    // MODEL-GAPS (TODO 11): the first recording closes itself at the default
+    // MODEL-GAPS (worklist item 11): the first recording closes itself at the default
     // length; 0 leaves it to the player. loopCountInBars is the drawer's count-in.
     if (auto* l = targets.looper)
         l->setDefaultLengthSamples ((int) std::round (juce::jmax (0.0, loopLengthSeconds) * l->getSampleRate()));
@@ -93,7 +93,7 @@ juce::StringArray PracticeDefaults::applyTo (const PracticeTargets& targets) con
             s->setScale (scaleSet.front());
     }
 
-    // MODEL-GAPS (TODO 11): the trainers' note range and session length.
+    // MODEL-GAPS (worklist item 11): the trainers' note range and session length.
     if (auto* s = targets.scaleTrainer)
     {
         s->setNoteRange (rangeLowNote, rangeHighNote);
@@ -310,7 +310,7 @@ juce::String SessionRecorderSetup::getSizeWarning (double sampleRate) const
 
 bool SessionRecorderSetup::applyTo (SessionRecorder& recorder, double sampleRate) const
 {
-    // MODEL-GAPS (TODO 11): what the take records, and whether stopping saves it
+    // MODEL-GAPS (worklist item 11): what the take records, and whether stopping saves it
     // (the drawer's SESSION stop calls SessionRecorder::stop).
     recorder.setRecordAudio (recordAudio);
     recorder.setRecordMidi (recordMidi);

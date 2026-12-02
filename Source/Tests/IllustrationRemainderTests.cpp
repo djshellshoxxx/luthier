@@ -1,4 +1,4 @@
-/*  The guitar illustration's remainder (TODO G, VISUAL-WORKSHOP-QA):
+/*  The guitar illustration's remainder (worklist item G, VISUAL-WORKSHOP-QA):
     guitar-illustration.md 12.3 (amp defaults per family), 1 (zoom and pan),
     15 (preset-browser thumbnails on a worker with a 200-entry cache), 16
     (reduced-motion rules), 19 (the played-note dot's 60 ms timing), and 6

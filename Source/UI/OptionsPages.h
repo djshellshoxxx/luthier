@@ -515,7 +515,7 @@ public:
     std::function<void()> onShowDebugWindow;
 
     /** onboarding.md 12 (TUNE-HELP-ONBOARDING): what the confirmation's OK does -
-        clears the user-global settings (TODO 14c: ranges_first_unlock_explained
+        clears the user-global settings (worklist item 14c: ranges_first_unlock_explained
         too) and tells the processor the restored range preference. */
     void restoreFirstRun();
     juce::TextButton& getRestoreFirstRunButton() noexcept { return restoreFirstRunButton; }

@@ -1,4 +1,4 @@
-/*  The Workshop bench's remainder (TODO 7, VISUAL-WORKSHOP-QA): per-string
+/*  The Workshop bench's remainder (worklist item 7, VISUAL-WORKSHOP-QA): per-string
     overrides (workshop-ui.md 3.3, guitar-illustration.md 10 and 13.2), the nut
     slot drag and the pick / slide / capo on the bench (workshop-ui.md 4),
     the WORKSHOP tab padlock (gui-integration.md 21), the spectrum summary for
@@ -340,7 +340,7 @@ LUTHIER_TEST (WorkshopAccessories, thePickIsDraggedAndTurnedOnTheBench)
     CHECK_NEAR (b.plain (ParamIDs::pluckPosition) * scale, before + 1.0, 0.02);
 }
 
-/*  The capo (TODO G / workshop-ui.md 4): drawn at its fret on the illustration
+/*  The capo (worklist item G / workshop-ui.md 4): drawn at its fret on the illustration
     and on the bench, dragged along the neck a fret at a time (0 - 12), and
     taken off by dragging it past the nut. */
 LUTHIER_TEST (WorkshopAccessories, theCapoIsDrawnAndDraggedByFrets)
@@ -415,7 +415,7 @@ LUTHIER_TEST (WorkshopAccessories, theSlideTurnsOnTheBenchAndItsMaterialIsPlayed
     CHECK (b.processor.getNumUndoSteps() == steps + 1);
     CHECK (ill.describeAccessory (GuitarRegion::slideBar).startsWith ("Slide: "));
 
-    // The fitted slide is the engine's bar (TODO 5b): brass, 150 g.
+    // The fitted slide is the engine's bar (worklist item 5b): brass, 150 g.
     PartPtr brass;
     for (const auto& p : b.processor.getPartLibrary().getParts (PartType::slide))
         if (p->text ("material") == "brass")

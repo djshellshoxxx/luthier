@@ -1,7 +1,7 @@
 #pragma once
 
 /*  midi-export.md 4.1's range, shared by the MIDI OUT and NOTATION tabs
-    (MODEL-GAPS, TODO 9 / 10): "entire capture, current section (tune only),
+    (MODEL-GAPS, worklist item 9 / 10): "entire capture, current section (tune only),
     last N seconds, marked region".
 
     The marked region is the performance capture's (mark in, play, mark out);

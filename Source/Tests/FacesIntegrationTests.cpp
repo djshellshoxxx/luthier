@@ -488,7 +488,7 @@ LUTHIER_TEST (FacesIntegration, theAdvancedAmpSectionHasItsControlsOnTheFace)
 
 /*  gui-integration.md 3.2: the Easy card keeps the model choice and its six
     knobs (no switches, as before), and at 1200x720 they are big enough to use
-    (TODO 2h). */
+    (worklist item 2h). */
 LUTHIER_TEST (FacesIntegration, theEasyAmpCardHasItsKnobsOnTheFace)
 {
     LuthierAudioProcessor processor;

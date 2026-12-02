@@ -535,7 +535,7 @@ public:
     /** What the timer does, for the tests. */
     void refresh();
 
-    /** gui-engine-dataflow.md 22: the LED drains at 30 Hz (MODEL-GAPS, TODO 2k). */
+    /** gui-engine-dataflow.md 22: the LED drains at 30 Hz (MODEL-GAPS, worklist item 2k). */
     static constexpr int kRefreshHz = 30;
     int getRefreshIntervalMs() const noexcept { return getTimerInterval(); }
 

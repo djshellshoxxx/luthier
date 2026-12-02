@@ -203,7 +203,7 @@ public:
     }
 
     /*  The PRACTICE tab's default loop length (practice-tools 11.2, MODEL-GAPS
-        TODO 11): the first recording closes itself at this many samples, on
+        worklist item 11): the first recording closes itself at this many samples, on
         the sample. 0 lets the player close it. */
     void setDefaultLengthSamples (int samples) noexcept
     {
@@ -265,7 +265,7 @@ public:
     bool exportMixdown (const juce::File& file) const;
     bool exportStems (const juce::File& directory) const;
 
-    /*  midi-export 5 (MODEL-GAPS, TODO 10): an imported MIDI file, rendered,
+    /*  midi-export 5 (MODEL-GAPS, worklist item 10): an imported MIDI file, rendered,
         loaded as a layer. Replaces `layer`'s audio; on an empty looper the
         audio sets the loop length (capped at the capacity), otherwise it is
         fitted to the loop. The looper must be stopped. Message thread. */
@@ -403,7 +403,7 @@ public:
     /** Writes the block into the ring. Audio thread; never allocates. */
     void processBlock (const juce::AudioBuffer<float>& buffer, int numSamples) noexcept;
 
-    /*  Audio thread; never allocates (MODEL-GAPS, TODO 11): the events go into
+    /*  Audio thread; never allocates (MODEL-GAPS, worklist item 11): the events go into
         a fixed FIFO that the message thread moves into the take (drainMidi,
         and saveLastTake itself). SysEx and anything longer than three bytes
         is not kept. */
@@ -412,7 +412,7 @@ public:
     /** Message thread: moves what captureMidi queued into the take. */
     void drainMidi();
 
-    /*  midi-export 5 (MODEL-GAPS, TODO 10): an imported MIDI file added to the
+    /*  midi-export 5 (MODEL-GAPS, worklist item 10): an imported MIDI file added to the
         session, after what it already holds. Timestamps in samples. Message
         thread. Returns the number of events added. */
     int importMidi (const juce::MidiMessageSequence& sequence);
@@ -420,7 +420,7 @@ public:
     int getNumMidiEvents() const;
 
     //==========================================================================
-    /*  practice-tools 8 / the PRACTICE tab's session setup (MODEL-GAPS, TODO 11):
+    /*  practice-tools 8 / the PRACTICE tab's session setup (MODEL-GAPS, worklist item 11):
         whether the take records audio, MIDI, or both, and whether stopping the
         recorder saves the take. */
     void setRecordAudio (bool shouldRecord) noexcept { recordAudio.store (shouldRecord, std::memory_order_relaxed); }

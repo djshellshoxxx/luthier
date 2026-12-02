@@ -1,4 +1,4 @@
-/*  TODO 7's known issue: "the first note after a body/cab IR load renders
+/*  worklist item 7's known issue: "the first note after a body/cab IR load renders
     slightly differently (~0.02 peak at the onset)". The response now finishes
     installing - and juce::dsp::Convolution's crossfade from the old response is
     pumped through and cleared - before a load returns (ConvolutionInstaller),

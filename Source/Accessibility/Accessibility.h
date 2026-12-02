@@ -119,7 +119,7 @@ public:
 
     const PaletteColours& getColours() const noexcept { return colours; }
 
-    /** accessibility 3: palettes ship as `Resources/Themes/*.json`, so one can
+    /** accessibility 3: palettes ship as JSON in `Resources/Themes`, so one can
         be edited or added without a rebuild. */
     bool loadPaletteFromFile (const juce::File& file);
 

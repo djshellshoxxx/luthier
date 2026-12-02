@@ -38,7 +38,7 @@ namespace NotationTakeExport
     /** The format a file name asks for, by its extension. */
     NotationFormat formatForFile (const juce::File& file) noexcept;
 
-    /*  notation-export 0.1 (MODEL-GAPS, TODO 2k): "Notation export is offline.
+    /*  notation-export 0.1 (MODEL-GAPS, worklist item 2k): "Notation export is offline.
         It runs on a worker thread." The take is drained and copied here, on
         the message thread; the conversion and the file are written on the
         export worker; `done` is called back on the message thread with the

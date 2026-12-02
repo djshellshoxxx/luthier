@@ -43,7 +43,7 @@ namespace
     }
 }
 
-/*  notation-export 7.1 (MODEL-GAPS, TODO 2k): the counter the other suites'
+/*  notation-export 7.1 (MODEL-GAPS, worklist item 2k): the counter the other suites'
     no-allocation checks read; CMake defines LUTHIER_ALLOCATION_COUNTER for the
     test target so those checks compile in. */
 namespace luthier::tests

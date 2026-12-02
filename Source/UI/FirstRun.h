@@ -18,7 +18,7 @@
       RESTORE (12) - clears the user-global settings, so the next launch
           behaves as if freshly installed: UiPreferences (every one-time flag
           in it, including onboarding 7's `ranges_first_unlock_explained`,
-          which TODO 14c names; the last workspace tab; the range preferences;
+          which worklist item 14c names; the last workspace tab; the range preferences;
           the MIDI export defaults) and AccessibilitySettings (palette, scale,
           motion, verbosity, font, locale, every rebound shortcut). The preset,
           guitar, tune and part libraries are files the person made and are not

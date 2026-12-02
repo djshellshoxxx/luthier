@@ -1793,14 +1793,14 @@ void AdvancedPanel::resized()
     /*  Panels that size themselves (a preferred height from their content) keep
         it; the rest fill the viewport. They used to keep "whatever height they
         had", which for panels that never set one was the 80-point floor, so they
-        rendered as a sliver (TODO V screenshots). */
+        rendered as a sliver (worklist item V screenshots). */
     if (auto* panel = workspaceViewport.getViewedComponent())
     {
         const int visible = workspaceViewport.getMaximumVisibleHeight();
         int height = juce::jmax (80, visible);
 
         if (workshop)
-            height = juce::jmax (440, visible);   // the bench fits a 1280x800 window without scrolling (TODO V)
+            height = juce::jmax (440, visible);   // the bench fits a 1280x800 window without scrolling (worklist item V)
         else if (panel == helpTab.get() || panel == techniquesPanel.get())   // TECHNIQUES: scrolls inside
             height = juce::jmax (360, visible);
         else if (panel == riffsPanel.get())

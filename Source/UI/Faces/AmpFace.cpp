@@ -347,7 +347,7 @@ AmpFaceLayout layoutAmpFace (juce::Rectangle<float> bounds, AmpModel model, bool
     l.hasSwitches = withSwitches;
 
     l.cabinet = bounds.reduced (1.0f);
-    // The cabinet's border scales with the face, but a taller card does not widen it (TODO 2h).
+    // The cabinet's border scales with the face, but a taller card does not widen it (worklist item 2h).
     const float border = juce::jlimit (3.0f, 14.0f, juce::jmin (l.cabinet.getWidth() * 0.045f, l.cabinet.getHeight() * 0.07f));
     auto inner = l.cabinet.reduced (border);
 
@@ -404,7 +404,7 @@ AmpFaceLayout layoutAmpFace (juce::Rectangle<float> bounds, AmpModel model, bool
         }
     }
 
-    // A wide single-row face keeps a thin margin, so the knobs keep their width (TODO 2h).
+    // A wide single-row face keeps a thin margin, so the knobs keep their width (worklist item 2h).
     const float pad = juce::jmin (l.faceplate.getHeight() * 0.06f, tall ? 1.0e9f : 4.0f);
     auto area = l.faceplate.reduced (pad);
 

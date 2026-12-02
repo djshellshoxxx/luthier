@@ -1,6 +1,6 @@
-/*  TODO 11 remainder (MODEL-GAPS): the session recorder's record-audio /
+/*  worklist item 11 remainder (MODEL-GAPS): the session recorder's record-audio /
     record-MIDI switches and auto-save, its MIDI captured without allocating,
-    the drag from its own Save button (midi-export 4.2, TODO 10), the looper's
+    the drag from its own Save button (midi-export 4.2, worklist item 10), the looper's
     default length, the trainers' note range and question count, and the tab
     reader's recent list, all through the tools practice-tools 11.2 sets up. */
 
@@ -131,7 +131,7 @@ LUTHIER_TEST (PracticeGaps, stoppingTheRecorderSavesWhenAutoSaveIsOn)
     }
 }
 
-/*  midi-export 4.2 / TODO 10: the session recorder's own Save button is a drag source. */
+/*  midi-export 4.2 / worklist item 10: the session recorder's own Save button is a drag source. */
 LUTHIER_TEST (PracticeGaps, theSaveButtonDragsTheSavedTakeOut)
 {
     LuthierAudioProcessor processor;
@@ -292,7 +292,7 @@ LUTHIER_TEST (PracticeGaps, theTrainersKeepToTheirRangeAndSessionLength)
 }
 
 //==============================================================================
-/*  TODO 11: "a test through the tab reader's recent list". Opening a tab in the
+/*  worklist item 11: "a test through the tab reader's recent list". Opening a tab in the
     drawer's TAB reader puts it at the top of the PRACTICE tab's recent list. */
 LUTHIER_TEST (PracticeGaps, openingATabInTheReaderListsItAsRecent)
 {

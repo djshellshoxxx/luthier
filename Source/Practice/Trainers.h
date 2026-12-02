@@ -131,7 +131,7 @@ public:
     bool isQuestionOpen() const noexcept { return expectedPitchClass >= 0; }
 
     //==========================================================================
-    /*  The PRACTICE tab's trainer setup (practice-tools 11.2, MODEL-GAPS TODO
+    /*  The PRACTICE tab's trainer setup (practice-tools 11.2, MODEL-GAPS worklist item
         11): the notes that count as answers, and how many questions a session
         is. A note outside the range is not an answer - it is not scored either
         way. 0 questions is an open-ended session. */
@@ -222,7 +222,7 @@ public:
 
     void resetScore() noexcept;
 
-    /*  The PRACTICE tab's trainer setup (MODEL-GAPS TODO 11): every note a
+    /*  The PRACTICE tab's trainer setup (MODEL-GAPS worklist item 11): every note a
         question plays is moved by octaves into this range where it fits; a
         session is this many questions (0 is open-ended). */
     void setNoteRange (int lowNote, int highNote) noexcept;

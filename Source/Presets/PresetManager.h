@@ -127,7 +127,7 @@ public:
         (BETA_TEST_REPORT B-06). */
     std::function<void()> onBeforeLoad, onAfterLoad;
 
-    /*  file-formats.md 2 (MODEL-GAPS, TODO 2k): a preset the load had to migrate
+    /*  file-formats.md 2 (MODEL-GAPS, worklist item 2k): a preset the load had to migrate
         - the legacy `format` magic, no `ranges` block (schema 1, pre-M42), a
         pre-Workshop `guitar.name`, or the retired pickup-placement parameters -
         has its original kept as Backup/<yyyy-mm-dd>/<name>-v<schema>.luthierpreset

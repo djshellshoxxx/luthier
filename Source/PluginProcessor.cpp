@@ -1216,7 +1216,7 @@ void LuthierAudioProcessor::applyGuitar (const WorkshopGuitar& guitar, GuitarTyp
 
     const auto derived = mapSpec (guitar);
 
-    // TODO 6e / DECISIONS C-09 (MODEL-GAPS): a swap that keeps the structure is
+    // worklist item 6e / DECISIONS C-09 (MODEL-GAPS): a swap that keeps the structure is
     // built here and taken at the audio thread's next block boundary, with the
     // strings still sounding; anything else parks the engine as before.
     if (! deferGuitarEngineBuild)

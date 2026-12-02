@@ -1,5 +1,5 @@
 /*  midi-export 4.1's ranges beyond "entire" and "last N seconds" (MODEL-GAPS,
-    TODO 9 / 10): the marked region and the current section, on the NOTATION
+    worklist item 9 / 10): the marked region and the current section, on the NOTATION
     and MIDI OUT tabs. */
 
 #include "TestFramework.h"

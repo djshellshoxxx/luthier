@@ -1,4 +1,4 @@
-/*  MODEL-GAPS workstream (TODO 2k, 2d): the gaps the coverage refresh found.
+/*  MODEL-GAPS workstream (worklist item 2k, 2d): the gaps the coverage refresh found.
 
     part-acoustics 2.1's chambering into the feedback loop, the capture's
     chord / BASS_TECH / slide calls from the engine, the FeedbackLed's rate,

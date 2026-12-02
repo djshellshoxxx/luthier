@@ -1,4 +1,4 @@
-/*  Screenshots of every panel in every palette (TODO V, qa-polish.md 4).
+/*  Screenshots of every panel in every palette (worklist item V, qa-polish.md 4).
 
     Renders the Easy window at 1200x720 (the default) and 1280x800, the Advanced
     window at 1600x900 and 1280x800 with each column-4 tab, the Workshop overlay,

@@ -367,7 +367,7 @@ void GuitarBodyComponent::updateLiveOverlay (double nowMs)
         stripChanged = true;
     }
 
-    // The capo on the neck (TODO G) and the slide's slant and material
+    // The capo on the neck (worklist item G) and the slide's slant and material
     // (gui-integration.md 21), as the bench draws them.
     const int capoFret = engine.getTuningEngine().getCapoFret();
     const auto capoMask = engine.getTuningEngine().getCapoStringMask();

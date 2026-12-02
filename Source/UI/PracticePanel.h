@@ -292,7 +292,7 @@ public:
 
     /*  Opens a tab file as the Open button's chooser does, and notes it in the
         library's recent list (practice-tools 11.2). `libraryFile` is the
-        library it is noted in. True when the file was read. MODEL-GAPS (TODO
+        library it is noted in. True when the file was read. MODEL-GAPS (worklist item
         11: tested through here rather than the chooser). */
     bool openTab (const juce::File& file, const juce::File& libraryFile = PracticeLibrary::getLibraryFile());
 
@@ -425,7 +425,7 @@ private:
 
     std::unique_ptr<LuthierToggle> enableToggle;
 
-    /*  midi-export 4.2 / TODO 10 (MODEL-GAPS): the Save button is also a drag
+    /*  midi-export 4.2 / worklist item 10 (MODEL-GAPS): the Save button is also a drag
         source. Dragging it saves the take if it has not been, then drags the
         saved MIDI (and the WAV) out to the host or the desktop. */
     class SaveButton final : public juce::TextButton

@@ -185,7 +185,7 @@ LUTHIER_TEST (FirstRun, appliesOnceOnAFreshInstallAndNeverAgain)
 }
 
 //==============================================================================
-/*  onboarding 12 and TODO 14c: Restore clears every user-global setting,
+/*  onboarding 12 and worklist item 14c: Restore clears every user-global setting,
     including the range explainer's flag (onboarding 7), makes the next launch a
     first run, and leaves the libraries alone. */
 LUTHIER_TEST (FirstRun, restoreClearsTheSettingsAndTheOneTimeFlagsAndKeepsTheLibraries)
@@ -216,7 +216,7 @@ LUTHIER_TEST (FirstRun, restoreClearsTheSettingsAndTheOneTimeFlagsAndKeepsTheLib
 
     FirstRun::restoreFirstRunExperience();
 
-    // TODO 14c.
+    // worklist item 14c.
     CHECK_MSG (! preferences.getBool (RangesUi::kExplainerShownKey, false),
                "Restore left ranges_first_unlock_explained set, so the explainer will never show again");
 

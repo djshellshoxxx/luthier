@@ -1,4 +1,4 @@
-/*  TODO 6e / DECISIONS C-09 / ui-wiring.md 6.2 (MODEL-GAPS): a part swap that
+/*  worklist item 6e / DECISIONS C-09 / ui-wiring.md 6.2 (MODEL-GAPS): a part swap that
     keeps the string count is built on the message thread and swapped in at
     the audio thread's next block boundary - no park, no silence, no click. */
 

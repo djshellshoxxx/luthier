@@ -1,4 +1,4 @@
-/*  MODEL-GAPS workstream, the parts that need the plugin or its panels (TODO
+/*  MODEL-GAPS workstream, the parts that need the plugin or its panels (worklist item
     2k, 2d): the FeedbackLed's drain rate, VP-7-04 through the real panels, the
     doubler's defaults, notation export on a worker thread, the migration
     backup on load, the Aux 1 pre/post-circuit toggle, the sustain controls
@@ -410,7 +410,7 @@ LUTHIER_TEST (ModelGapsUi, theSustainControlsAreModulationDestinations)
 }
 
 //==============================================================================
-/*  notation-export 6.1 / TODO 9: the engine reports techniques and the
+/*  notation-export 6.1 / worklist item 9: the engine reports techniques and the
     detector's chords to the capture itself, so the NOTATION tab's chord
     history fills in use. */
 LUTHIER_TEST (ModelGapsUi, theCaptureHearsTechniquesAndChordsFromTheEngine)
@@ -467,7 +467,7 @@ LUTHIER_TEST (ModelGapsUi, theCaptureHearsTechniquesAndChordsFromTheEngine)
 }
 
 //==============================================================================
-/*  midi-export 2.1 / 6 (TODO 10): CHARACTER - "seed changes, environment
+/*  midi-export 2.1 / 6 (worklist item 10): CHARACTER - "seed changes, environment
     changes (temperature, humidity) as they occur" - on the EVENTS source. */
 LUTHIER_TEST (ModelGapsUi, characterSeedAndEnvironmentGoOutAsTheyChange)
 {
@@ -542,7 +542,7 @@ LUTHIER_TEST (ModelGapsUi, characterSeedAndEnvironmentGoOutAsTheyChange)
 }
 
 //==============================================================================
-/*  notation-export 3 (TODO 9): "The plugin can also render the current bar to
+/*  notation-export 3 (worklist item 9): "The plugin can also render the current bar to
     the on-plugin fretboard as tablature dots." */
 LUTHIER_TEST (ModelGapsUi, theCurrentBarIsDrawnOnTheFretboardAsTabDots)
 {

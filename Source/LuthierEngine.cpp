@@ -34,7 +34,7 @@ LuthierEngine::LuthierEngine()
 
 LuthierEngine::~LuthierEngine()
 {
-    // TODO 6e: anything still in the hand-over belongs to no one else now.
+    // worklist item 6e: anything still in the hand-over belongs to no one else now.
     delete pendingPartSwap.exchange (nullptr);
     delete retiredPartSwap.exchange (nullptr);
 }
@@ -492,7 +492,7 @@ void LuthierEngine::applyWorkshopGuitar (const DerivedAcoustics& d, GuitarType s
 }
 
 //==============================================================================
-// TODO 6e / DECISIONS C-09 (MODEL-GAPS): the block-boundary part swap.
+// worklist item 6e / DECISIONS C-09 (MODEL-GAPS): the block-boundary part swap.
 bool LuthierEngine::isAudioRunningElsewhere() const noexcept
 {
     const auto last = lastProcessMs.load (std::memory_order_relaxed);
@@ -2002,7 +2002,7 @@ void LuthierEngine::playSlapStrike (const SlapStrike& strike, double pitchHz, do
 }
 
 //==============================================================================
-// MODEL-GAPS (TODO 2k / 9): what the capture hears besides notes.
+// MODEL-GAPS (worklist item 2k / 9): what the capture hears besides notes.
 void LuthierEngine::captureBassTechnique (const SlapStrike& strike) noexcept
 {
     if (perfCapture == nullptr)
@@ -2582,7 +2582,7 @@ void LuthierEngine::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
         parkedMidi.clear();
     }
 
-    // TODO 6e (MODEL-GAPS): a part swap built on the message thread lands here,
+    // worklist item 6e (MODEL-GAPS): a part swap built on the message thread lands here,
     // at the block boundary, and is handed back for the message thread to free.
     if (auto* swap = pendingPartSwap.exchange (nullptr, std::memory_order_acq_rel))
     {

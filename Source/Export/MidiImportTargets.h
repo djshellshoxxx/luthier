@@ -1,6 +1,6 @@
 #pragma once
 
-/*  midi-export.md 5, the import UI's model (MODEL-GAPS, TODO 10).
+/*  midi-export.md 5, the import UI's model (MODEL-GAPS, worklist item 10).
 
         File -> Import -> MIDI, or drag a .mid file onto the plugin window.
         - Auto-detects Luthier profile by header chunk.
