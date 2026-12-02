@@ -4,8 +4,6 @@
 
 [Explore Circuit Drift Labs](https://djshellshoxxx.github.io/circuitdriftlabs/) · [Project index](https://djshellshoxxx.github.io/circuitdriftlabs/#projects)
 
-[![Circuit Drift Labs](docs/assets/circuit-drift-labs.svg)](https://djshellshoxxx.github.io/circuitdriftlabs/)
-
 Luthier is a physically modelled guitar you can play from a MIDI keyboard. A note excites a simulated string, sets neighbouring strings ringing through the bridge and travels through the body, pickups, amp, cabinet and room. Change the pickup position or palm-mute a ringing string and you hear the same instrument respond to that change.
 
 [Download Beta 3](https://github.com/djshellshoxxx/luthier/releases/tag/v0.1.0-beta3) · [Product showcase](https://djshellshoxxx.github.io/luthier/) · [User manual](docs/USER_MANUAL.md) · [GitHub Wiki](https://github.com/djshellshoxxx/luthier/wiki) · [Wiki in this repository](docs/wiki-draft/Home.md)
@@ -40,6 +38,8 @@ Windows portable ZIPs, Linux DEBs, standalone Linux archives, checksums and buil
 | ![Luthier Pro Workshop with parts and pickup selection](docs/assets/instrument-workshop.png) | ![Luthier Pro Rhythm workspace with tempo and pattern controls](docs/assets/instrument-rhythm.png) |
 
 [Earlier gallery of Modulation, Tune and Techniques views](docs/screenshots)
+
+The [native capture script](scripts/capture_native.sh) records the published Linux Pro editor. The [showcase capture script](scripts/capture_showcase.py) renders the gallery for this README.
 
 ## Inside the instrument
 
