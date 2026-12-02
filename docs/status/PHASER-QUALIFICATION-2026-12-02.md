@@ -81,3 +81,41 @@ CXX=g++ bash docs/coverage/probes/run-phase90-qualification.sh /tmp/luthier-phas
 On the original source, an independent clean build with this command reproduced all five frame counts, peaks and zero-allocation results. The ten CPU measurements ranged from 0.456141120% to 0.533140560%, so the combined checker correctly exited with status 1.
 
 The command builds the production phaser, the two original probes, JUCE core support and the native allocation hook. It writes `actual.log` and `soak.log` in the output directory, then returns failure if any CPU trial misses the original threshold. A timing failure and a passing numerical soak can therefore be inspected independently. [Build and measurement commands](../coverage/probes/run-phase90-qualification.sh)
+
+### Compare two source revisions
+
+The optional [stream probe](../coverage/probes/phase90-render-stream.cpp) writes the left channel, right channel and one oscillator phase per block. It runs 30 seeded cases across five rates, both render entry points and three starting stereo phase settings. Each case uses 96 blocks, including 1-frame and 37-frame blocks, with parameter, tempo, playhead and bypass changes. The result is 2,102,160 finite native-endian doubles (16,817,280 bytes).
+
+From a checkout containing the [capture script](../coverage/probes/capture-phase90-stream.sh) and pinned JUCE, run both builds on the same Linux machine. The script compiles the same probe with the same JUCE headers, Release flags and Pro edition against each checkout’s phaser. Set `CXX` to the same compiler for both. This example compares the original and vectorized revisions.
+
+```bash
+(
+  set -e
+  work=$(mktemp -d)
+  git worktree add --detach "$work/before" 65fec784
+  git worktree add --detach "$work/after" 61507e07
+  for rev in before after; do
+    CXX=g++ bash docs/coverage/probes/capture-phase90-stream.sh "$work/$rev" > "$work/$rev.f64"
+  done
+  python3 - "$work/before.f64" "$work/after.f64" <<'PY'
+from array import array
+from pathlib import Path
+import sys
+
+streams = []
+for filename in sys.argv[1:]:
+    payload = Path(filename).read_bytes()
+    if len(payload) != 16_817_280:
+        raise SystemExit(f"Incomplete stream: {filename}")
+    values = array("d")
+    values.frombytes(payload)
+    streams.append(values)
+print("Maximum absolute difference:", max(abs(a - b) for a, b in zip(*streams)))
+PY
+  git worktree remove "$work/before"
+  git worktree remove "$work/after"
+  echo "Streams retained in $work"
+)
+```
+
+With GCC 14.2.0 on the measured Linux x86-64 system, the original and vectorized streams differed by at most 1.33e−10. To reproduce the byte-for-byte comparison, replace `65fec784` with `a866e763` and use `cmp` on the two files. The optimized revisions produced SHA-256 `e8a6c7ae740858fcb9f16a2fe4c86f25a2ebe63f63ea6b933e858a97ba862825`. The CPU gate and offline soak still use the qualification command above.
