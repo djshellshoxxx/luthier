@@ -174,14 +174,18 @@ LUTHIER_TEST (EffectsChainRetire, presetLoadsWhileAudioRunsNeverTouchAFreedPedal
     CHECK_MSG (started, "the audio reader did not start");
 
     int loads = 0, refused = 0;
-    while (started && loads < kLoads)
+    const auto minimumRun = std::chrono::steady_clock::now() + std::chrono::seconds (3);
+    while (started && (loads < kLoads || std::chrono::steady_clock::now() < minimumRun))
     {
         if (! processor.getPresetManager().fromVar ((loads % 2) == 0 ? presetB : presetA))
             ++refused;
 
         ++loads;
-        if (loads % 4 == 0 && ! waitForBlocks (shared, 8 + loads * 5))
+        if (loads <= kLoads && loads % 4 == 0 && ! waitForBlocks (shared, 8 + loads * 5))
+        {
+            CHECK_MSG (false, "audio stopped progressing during preset loads");
             break;
+        }
     }
 
     shared.stop.store (true, std::memory_order_release);
@@ -268,7 +272,8 @@ LUTHIER_TEST (EffectsChainRetire, directSlotSwapsWhileAudioRunsNeverTouchAFreedP
     CHECK_MSG (started, "the audio reader did not start");
 
     int swaps = 0;
-    for (int round = 0; started && round < kRounds; ++round)
+    const auto minimumRun = std::chrono::steady_clock::now() + std::chrono::seconds (2);
+    for (int round = 0; started && (round < kRounds || std::chrono::steady_clock::now() < minimumRun); ++round)
     {
         const auto& rack = (round % 2) == 0 ? rackB : rackA;
 
@@ -283,8 +288,11 @@ LUTHIER_TEST (EffectsChainRetire, directSlotSwapsWhileAudioRunsNeverTouchAFreedP
             }
         }
 
-        if (! waitForBlocks (shared, 8 + ((round + 1) * 100) / kRounds))
+        if (round < kRounds && ! waitForBlocks (shared, 8 + ((round + 1) * 100) / kRounds))
+        {
+            CHECK_MSG (false, "audio stopped progressing during rack swaps");
             break;
+        }
     }
 
     shared.stop.store (true, std::memory_order_release);
