@@ -1,5 +1,9 @@
 # Luthier
 
+<a href="https://djshellshoxxx.github.io/circuitdriftlabs/"><img src="docs/assets/cdl-mark.svg" alt="Circuit Drift Labs" width="48" height="48"></a>
+
+[Explore Circuit Drift Labs](https://djshellshoxxx.github.io/circuitdriftlabs/) · [Project index](https://djshellshoxxx.github.io/circuitdriftlabs/#projects)
+
 [![Circuit Drift Labs](docs/assets/circuit-drift-labs.svg)](https://djshellshoxxx.github.io/circuitdriftlabs/)
 
 Luthier is a physically modelled guitar you can play from a MIDI keyboard. A note excites a simulated string, sets neighbouring strings ringing through the bridge and travels through the body, pickups, amp, cabinet and room. Change the pickup position or palm-mute a ringing string and you hear the same instrument respond to that change.
