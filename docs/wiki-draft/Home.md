@@ -9,7 +9,7 @@ Luthier turns MIDI into a physically modelled guitar performance. Each string vi
 | [Features and architecture](Features-and-Architecture.md) | How the instrument produces sound, where the source lives and what each edition offers |
 | [Troubleshooting and FAQ](Troubleshooting-and-FAQ.md) | Missing plug-ins, audio problems, beta limitations and what to include in a report |
 
-**Beta 3** ships Windows x64, Linux x64 and universal macOS packages. Its build and plug-in validation records apply to the published binaries. Manual host and hardware checks and the phaser's performance and listening gates remain open. [Release notes](https://github.com/djshellshoxxx/luthier/blob/master/docs/beta/PRO-V01-BETA3-RELEASE-NOTES.md)
+**Beta 3** ships Windows x64, Linux x64 and universal macOS packages. Its build and plug-in validation records apply to the published binaries. The November 19 candidate passed 30-minute component soaks and a four-rate offline phaser render. A live host and device soak, hardware listening, and the phaser CPU and bypass-click gates remain open. [Qualification report](https://github.com/djshellshoxxx/luthier/blob/master/docs/status/QUALIFICATION-2026-11-19.md) [Release notes](https://github.com/djshellshoxxx/luthier/blob/master/docs/beta/PRO-V01-BETA3-RELEASE-NOTES.md)
 
 [![Luthier product showcase with the native editor preview](https://raw.githubusercontent.com/djshellshoxxx/luthier/master/docs/assets/showcase-desktop.png)](https://djshellshoxxx.github.io/luthier/)
 

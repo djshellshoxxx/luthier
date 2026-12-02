@@ -50,7 +50,7 @@ The [native capture script](scripts/capture_native.sh) records the published Lin
 | Rig and output | Pre/post effects racks, amp, cabinet and room. The reference pedalboard has its own routing and bypass controls | [Engine](Source/LuthierEngine.cpp), [pedalboard](docs/PEDALBOARD.md), [effect controls](docs/EFFECTS_REFERENCE.md) |
 | Host, editor and offline rendering | JUCE wraps the shared engine for native plug-ins and standalone use. The source build also includes a MIDI-to-audio rendering tool | [Processor](Source/PluginProcessor.cpp), [editor](Source/UI), [renderer](Tools/RenderCli.cpp) |
 
-The phaser's CPU target, bypass-click criterion, 30-minute soak and hardware listening comparison remain open. [Pedalboard acceptance](docs/coverage/PEDALBOARD-ACCEPTANCE.md) · [Known issues](docs/KNOWN_ISSUES.md)
+On the November 19 candidate, the generic board and the phaser board each passed a 30-minute Linux component stress run. The phaser also rendered 30 minutes offline at each of 44.1, 48, 96 and 192 kHz. A live DAW and audio-interface soak, a hardware listening comparison, the CPU target and an agreed bypass-click measurement remain open. [Qualification results](docs/status/QUALIFICATION-2026-11-19.md) [Pedalboard acceptance](docs/coverage/PEDALBOARD-ACCEPTANCE.md) · [Known issues](docs/KNOWN_ISSUES.md)
 
 ## Build and test
 

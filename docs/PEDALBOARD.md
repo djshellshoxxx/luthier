@@ -2,7 +2,7 @@
 
 Beta 3 ships the **Four-Stage Phaser** in both editions. The browser, Add menu and drag-and-drop path offer this one model. The board retains earlier registered models for existing sessions. [Phaser controls](EFFECTS_REFERENCE.md#four-stage-phaser) · [Release catalogue](../Source/ReferencePedals/ReleaseCatalogue.h)
 
-The model's CPU target, bypass-click criterion, 30-minute soak and hardware listening comparison remain open. [Release notes](beta/PRO-V01-BETA3-RELEASE-NOTES.md) · [Acceptance ledger](coverage/PEDALBOARD-ACCEPTANCE.md)
+On the November 19 candidate, the generic board and phaser board each passed 1,800 seconds of concurrent edits and processing on Linux. The phaser also passed a 30-minute offline render at each of four sample rates. A live host and device soak, hardware listening comparison, CPU target and agreed bypass-click measurement remain open. [Qualification report](status/QUALIFICATION-2026-11-19.md) [Release notes](beta/PRO-V01-BETA3-RELEASE-NOTES.md) · [Acceptance ledger](coverage/PEDALBOARD-ACCEPTANCE.md)
 
 ## What the pedalboard is
 
