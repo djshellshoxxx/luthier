@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 #include "PluginEditor.h"
+#include "UI/ReferencePedals/BoardLayout.h"
 #include "UI/NewFeatureDots.h"
 #include "UI/FirstRun.h"
 #include "UI/RangesUi.h"
@@ -637,7 +638,14 @@ void LuthierAudioProcessorEditor::resized()
                                 .withRight (chordButton.getX() - Metrics::grid));
 
     // practice-tools 9: the drawer sits above the footer.
-    practicePanel.setBounds (bounds.removeFromBottom (practicePanel.preferredHeight()));
+    int practiceHeight = practicePanel.preferredHeight();
+    if (referencePedalDrawer.isOpen())
+    {
+        const int notice = inlineNotice.isVisible() ? InlineNotice::preferredHeight : 0;
+        const int space = bounds.getHeight() - notice - reference::BoardLayout::minimumDrawerHeight;
+        practiceHeight = juce::jmin (practiceHeight, juce::jmax (PracticePanel::collapsedHeight, space));
+    }
+    practicePanel.setBounds (bounds.removeFromBottom (practiceHeight));
 
     // The notice takes space from the panel rather than floating over it, so it
     // never covers a control the user is reaching for.
@@ -645,14 +653,11 @@ void LuthierAudioProcessorEditor::resized()
         inlineNotice.setBounds (bounds.removeFromBottom (InlineNotice::preferredHeight)
                                   .reduced (Metrics::windowPadding, 2));
 
-    // Reserve a dock region before laying out the main controls. Small editors
-    // use the popout; they never cover controls with an overlay.
-    if (referencePedalDrawer.isOpen() && getHeight() < 840)
-        referencePedalDrawer.setOpen (false);
-    referencePedalDrawer.setBounds (bounds.removeFromBottom (referencePedalDrawer.getPreferredHeight()));
-    easyPanel.setBounds (bounds);
-    advancedPanel.setBounds (bounds);
-
+    const auto dock = reference::BoardLayout::dock (bounds, referencePedalDrawer.getPreferredHeight(),
+                                                 getHeight(), minimumHeight);
+    referencePedalDrawer.setBounds (dock.drawer);
+    easyPanel.setBounds (dock.instrument);
+    advancedPanel.setBounds (dock.instrument);
 
     overlayHost.setBounds (getLocalBounds());
     midiLearnArmLayer.setBounds (getLocalBounds());
@@ -1795,7 +1800,7 @@ void LuthierAudioProcessorEditor::toggleReferenceBoard()
     if (boardWindow && boardWindow->isShowing()) { boardWindow->hideWindow(); return; }
     if (referencePedalDrawer.isOpen()) { referencePedalDrawer.setOpen(false); referencePedalsButton.setToggleState(false,juce::dontSendNotification); return; }
     const auto ui=reference::BoardUiState::read(processor.getEngine().getReferencePedals().model().getBoardSettings().ui);
-    if(ui.windowMode=="drawer" && getHeight()>=840)dockReferenceBoard();else popoutReferenceBoard();
+    if(ui.windowMode=="drawer")dockReferenceBoard();else popoutReferenceBoard();
 }
 void LuthierAudioProcessorEditor::popoutReferenceBoard()
 {
@@ -1810,15 +1815,13 @@ void LuthierAudioProcessorEditor::popoutReferenceBoard()
     if (!boardWindow->isOnDesktop() || boardWindow->getPeer()==nullptr)
     {
         boardWindow->hideWindow();boardWindow->clearContentComponent();
-        referencePedalDrawer.attachBoard();referencePedalDrawer.setOpen(getHeight()>=840);
-        inlineNotice.show(getHeight()>=840 ? "Pedalboard docked: host does not allow floating windows" : "Floating windows unavailable. Enlarge the editor to use the docked pedalboard.",InlineNotice::Level::warning);
+        referencePedalDrawer.attachBoard();referencePedalDrawer.setOpen(true);
+        inlineNotice.show("Pedalboard docked: host does not allow floating windows",InlineNotice::Level::warning);
     }
     resized();
 }
 void LuthierAudioProcessorEditor::dockReferenceBoard()
 {
-    if (getHeight()<840)
-    { inlineNotice.show("A taller editor is needed for the docked pedalboard. The pop-out remains available.",InlineNotice::Level::warning); return; }
     if (boardWindow) { boardWindow->hideWindow();boardWindow->clearContentComponent(); }
     referencePedalDrawer.attachBoard();referencePedalDrawer.setOpen(true);
     referencePedalsButton.setToggleState(true,juce::dontSendNotification);resized();
