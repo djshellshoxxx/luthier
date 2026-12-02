@@ -31,6 +31,10 @@ In the practice drawer’s **SESSION** tab, turn on **SESSION RECORDER**, play a
 
 In a source build, each save gets a timestamp and a UUID. When you capture both audio and MIDI, the `.wav` and `.mid` files share the same name before the extension. Use the UUID to match the files if you save several takes in the same second.
 
+## Export a tune with the Jam band
+
+In a Pro source build, enable the band in the **JAM** tab, then select MIDI and **Include Jam band** in Tune Builder’s export dialog. If storage fills up while writing the drum or bass tracks, the previous MIDI file stays intact. If the band is unavailable, the dialog saves the base tune and explains why it omitted the band tracks.
+
 ## Render a file from the command line
 
 Build the `LuthierRender` target and run the executable from its build-output directory. This example uses a built-in audition phrase and needs no input file.
