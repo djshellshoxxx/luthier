@@ -6,6 +6,7 @@
 #pragma once
 
 #include <juce_audio_formats/juce_audio_formats.h>
+#include <array>
 
 namespace luthier
 {
@@ -23,16 +24,40 @@ inline AudioFileWriteResult writeAudioFile (const juce::File& target, juce::Audi
         return AudioFileWriteResult::writeFailed;
 
     // The writer owns the stream and may write its final bytes in its destructor.
-    // Flush before closing so a buffered write error reaches the caller as well.
+    // JUCE's buffered flush cannot report a positive short write. Format encoders
+    // already supply blocks; check each write and retain failures from finalizers.
     struct CheckedOutput final : juce::FileOutputStream
     {
-        CheckedOutput (const juce::File& file, bool& result) : FileOutputStream (file), flushed (result) {}
+        CheckedOutput (const juce::File& file, bool& result) : FileOutputStream (file, 0), flushed (result) {}
+        bool write (const void* bytes, size_t count) override
+        {
+            complete = complete && FileOutputStream::write (bytes, count);
+            return complete;
+        }
+        bool writeRepeatedByte (juce::uint8 byte, size_t count) override
+        {
+            std::array<juce::uint8, 256> padding;
+            padding.fill (byte);
+            while (count > 0)
+            {
+                const auto n = juce::jmin (count, padding.size());
+                if (! write (padding.data(), n)) return false;
+                count -= n;
+            }
+            return complete;
+        }
+        bool setPosition (juce::int64 position) override
+        {
+            complete = complete && position >= 0 && FileOutputStream::setPosition (position);
+            return complete;
+        }
         ~CheckedOutput() override
         {
             flush();
-            flushed = getStatus().wasOk();
+            flushed = complete && getStatus().wasOk();
         }
         bool& flushed;
+        bool complete = true;
     };
 
     bool flushed = false;
