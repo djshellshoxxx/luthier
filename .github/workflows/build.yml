@@ -241,6 +241,41 @@ jobs:
         shell: pwsh
         run: scripts/ci_build.ps1 -Step configure,build -Lto ${{ env.LTO }} -Edition ${{ matrix.edition }} -Jobs 4
 
+      - name: Capture the native editor workflows for PR 93
+        id: ui_review
+        if: >-
+          runner.os == 'Linux' && matrix.edition == 'PAID' && github.event_name == 'pull_request' &&
+          github.event.pull_request.number == 93 && github.event.pull_request.head.repo.full_name == github.repository
+        shell: bash
+        run: |
+          set -euo pipefail
+          runner="$BUILD_DIR/LuthierTests_artefacts/$CONFIG/LuthierTests"
+          export LUTHIER_SCREENSHOTS="$PWD/$BUILD_DIR/ui-review"
+          mkdir -p "$LUTHIER_SCREENSHOTS"
+          xvfb-run -a -s '-screen 0 1920x1080x24' "$runner" sizingSweep ColumnShots GuiControlsShots | tee "$LUTHIER_SCREENSHOTS/tests.log"
+          python3 - <<'PYTHON'
+          import os, struct
+          from pathlib import Path
+          images = Path(os.environ['LUTHIER_SCREENSHOTS'])
+          for width, height in ((940, 564), (1200, 720), (1666, 1000)):
+              size = f'{width}x{height}'
+              required = [f'sizes_easy_{size}']
+              if width >= 1200:
+                  required.extend(f'advanced_{size}_{v}' for v in ('columns_top', 'columns_folded', 'columns_middle', 'workshop'))
+              if width <= 1200:
+                  required.extend((f'easy_{size}', f'workshop_easy_overlay_{size}'))
+              for name in required:
+                  data = (images / (name + '.png')).read_bytes()
+                  if data[:8] != bytes.fromhex('89504e470d0a1a0a') or struct.unpack('>II', data[16:24]) != (width, height):
+                      raise ValueError(f'Invalid editor image or dimensions for {name}')
+          PYTHON
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.ui_review.outcome != 'skipped' && steps.ui_review.outcome != ''
+        with:
+          name: editor-review-pro-linux-${{ github.run_id }}
+          path: ${{ env.BUILD_DIR }}/ui-review/
+          if-no-files-found: error
+
       # Run the known macOS release blockers first so their diagnostics are
       # available without waiting for the multi-hour complete suite. The full
       # suite below remains mandatory; this does not change release gates.
