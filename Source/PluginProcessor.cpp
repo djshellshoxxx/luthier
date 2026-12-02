@@ -2858,7 +2858,7 @@ void LuthierAudioProcessor::releaseKeyboardNote (int midiNote)
         return;
 
     const juce::ScopedLock sl (previewLock);
-    PreviewMidiQueue::post (previewMidi, juce::MidiMessage::noteOff (1, midiNote), midiOverflowDrops);
+    PreviewMidiQueue::postKeyboardRelease (previewMidi, performancePreview->frets, midiNote, midiOverflowDrops);
 }
 
 void LuthierAudioProcessor::playKeyboardChord (const juce::Array<int>& midiNotes, float velocity)
@@ -2876,7 +2876,7 @@ void LuthierAudioProcessor::releaseKeyboardChord (const juce::Array<int>& midiNo
 
     for (int note : midiNotes)
         if (juce::isPositiveAndBelow (note, 128))
-            PreviewMidiQueue::post (previewMidi, juce::MidiMessage::noteOff (1, note), midiOverflowDrops);
+            PreviewMidiQueue::postKeyboardRelease (previewMidi, performancePreview->frets, note, midiOverflowDrops);
 }
 
 //==============================================================================

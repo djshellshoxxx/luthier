@@ -5,7 +5,8 @@
 namespace luthier::PreviewMidiQueue
 {
 /** Called under the producer lock. */
-void post (juce::MidiBuffer& queue, const juce::MidiMessage& message, std::atomic<int>& drops)
+static void postImpl (juce::MidiBuffer& queue, const juce::MidiMessage& message,
+                      std::atomic<int>& drops, const FretOwners* frets)
 {
     jassert (message.isNoteOnOrOff() && message.getRawDataSize() == 3);
 
@@ -26,10 +27,21 @@ void post (juce::MidiBuffer& queue, const juce::MidiMessage& message, std::atomi
         {
             // An earlier release before a retrigger cannot discharge this release.
             bool endsWithRelease = false;
+            size_t index = 0;
             for (const auto event : queue)
-                if ((event.data[0] & 0x0f) == message.getChannel() - 1
-                    && event.data[1] == message.getNoteNumber())
-                    endsWithRelease = BoundedMidi::isRelease (event.data, event.numBytes);
+            {
+                const bool tagged = frets != nullptr && frets->fretEvents.test (index);
+                ++index;
+                if ((event.data[0] & 0x0f) != message.getChannel() - 1
+                    || event.data[1] != message.getNoteNumber())
+                    continue;
+
+                const bool release = BoundedMidi::isRelease (event.data, event.numBytes);
+                // A fret release can resolve to another pitch or to silence if
+                // its attack is refused. Only an exact off can discharge a key.
+                if (! tagged || ! release)
+                    endsWithRelease = release;
+            }
 
             if (endsWithRelease)
                 return;
@@ -37,6 +49,17 @@ void post (juce::MidiBuffer& queue, const juce::MidiMessage& message, std::atomi
     }
 
     queue.addEvent (message, 0);
+}
+
+void post (juce::MidiBuffer& queue, const juce::MidiMessage& message, std::atomic<int>& drops)
+{
+    postImpl (queue, message, drops, nullptr);
+}
+
+void postKeyboardRelease (juce::MidiBuffer& queue, const FretOwners& frets,
+                          int note, std::atomic<int>& drops)
+{
+    postImpl (queue, juce::MidiMessage::noteOff (1, note), drops, &frets);
 }
 
 void pressFret (juce::MidiBuffer& queue, FretOwners& frets,
@@ -82,12 +105,25 @@ int merge (juce::MidiBuffer& queue, juce::MidiBuffer& destination, juce::MidiBuf
     // in case this address was sounding before the UI flood.
     if (overloaded)
     {
+        std::bitset<16 * 128> mostRecentAttackWasFret;
         unsigned short index = 0;
         for (const auto event : queue)
         {
-            const int address = (event.data[0] & 0x0f) * 128 + event.data[1];
+            const auto address = (size_t) ((event.data[0] & 0x0f) * 128 + event.data[1]);
+            const bool fret = frets != nullptr && frets->fretEvents.test (index);
             ++index;
-            lastAttack[(size_t) address] = BoundedMidi::isRelease (event.data, event.numBytes) ? 0 : index;
+            if (BoundedMidi::isRelease (event.data, event.numBytes))
+            {
+                // A provisional fret off may belong to a refused attack from
+                // an earlier callback. It cannot retire a later keyboard attack.
+                if (! fret || mostRecentAttackWasFret.test (address))
+                    lastAttack[address] = 0;
+            }
+            else
+            {
+                lastAttack[address] = index;
+                mostRecentAttackWasFret.set (address, fret);
+            }
         }
     }
 

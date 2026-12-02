@@ -26,6 +26,7 @@ struct FretOwners
     std::array<juce::uint8, 16> pressed {}, admitted {}; // MIDI pitch + 1, zero when up
     std::bitset<maxQueuedBytes / BoundedMidi::eventCost (3)> fretEvents;
 };
+void postKeyboardRelease (juce::MidiBuffer&, const FretOwners&, int note, std::atomic<int>& drops);
 void pressFret (juce::MidiBuffer&, FretOwners&, const juce::MidiMessage&, std::atomic<int>& drops);
 void releaseFret (juce::MidiBuffer&, FretOwners&, int channel);
 
