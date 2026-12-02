@@ -109,7 +109,7 @@ LUTHIER_TEST (ReferencePedalPrimitives, diodeClipperSymmetricAndAsymmetric)
 {
     const double fs = 48000.0;
 
-    auto run = [&] (const ckt::DiodeParams& p, double amp, double& pk, double& tr)
+    auto run = [&] (const ckt::DiodeParams& p, double frequency, double amp, double& pk, double& tr)
     {
         ckt::DiodeClipperPair d;
         d.prepare (fs);
@@ -120,7 +120,7 @@ LUTHIER_TEST (ReferencePedalPrimitives, diodeClipperSymmetricAndAsymmetric)
 
         for (int i = 0; i < 9600; ++i)
         {
-            const double y = d.process (amp * std::sin (2.0 * kPiD * 1000.0 * i / fs));
+            const double y = d.process (amp * std::sin (2.0 * kPiD * frequency * i / fs));
 
             if (i >= 4800)
             {
@@ -131,12 +131,21 @@ LUTHIER_TEST (ReferencePedalPrimitives, diodeClipperSymmetricAndAsymmetric)
     };
 
     double pk = 0, tr = 0;
-    run (ckt::DiodeParams::d1N914(), 10.0, pk, tr);
+    // At 1 kHz the 4.7 kOhm / 1 uF shunt filters 10 V down to about 0.34 V.
+    // The diodes conduct very little here, so check the loaded RC response.
+    run (ckt::DiodeParams::d1N914(), 1000.0, 10.0, pk, tr);
+    const double omega = 2.0 * fs * std::tan (kPiD * 1000.0 / fs);
+    const double passivePeak = 10.0 / std::hypot (1.0, omega * 4700.0 * 1.0e-6);
+    CHECK_NEAR (pk, passivePeak, 0.002);
+    CHECK_NEAR (tr, -passivePeak, 0.002);
+
+    // At 100 Hz the same drive and components reach both diode thresholds.
+    run (ckt::DiodeParams::d1N914(), 100.0, 10.0, pk, tr);
     CHECK_NEAR (pk + tr, 0.0, 2.0e-3);                 // symmetric
     CHECK (pk > 0.55 && pk < 0.70);                    // 1N914 clipping level
     CHECK (tr < -0.55 && tr > -0.70);
 
-    run (ckt::DiodeParams::d1N914 (2, 1), 10.0, pk, tr);
+    run (ckt::DiodeParams::d1N914 (2, 1), 100.0, 10.0, pk, tr);
     CHECK (pk > 1.5 * std::abs (tr));                  // 2-diode side clips higher
     CHECK (std::abs (tr) > 0.5 && pk < 1.5);
 
