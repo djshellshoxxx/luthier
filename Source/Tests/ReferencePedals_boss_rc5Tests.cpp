@@ -116,6 +116,7 @@ LUTHIER_TEST(RefPedalBossRc5, immediatePressOnUnpreparedCoresRemainsSafe)
 #include "../ReferencePedals/Models/boss_rc5.h"
 #include "../ReferencePedals/Board.h"
 #include "../ReferencePedals/BoardModel.h"
+#include "../ReferencePedals/BoardState.h"
 #include "../ReferencePedals/PedalRegistry.h"
 #include <memory>
 #include <vector>
@@ -444,6 +445,83 @@ LUTHIER_TEST(RefPedalBossRc5, boardHostTempoWriteBeforeFirstBlockOverridesRestor
     double left[512]{},right[512]{};juce::MidiBuffer in,out;
     board.beginBlock(in,{},512);board.processStereo(left,right,512,Placement::beforeExistingPre);board.endBlock(out);
     const auto meter=board.readPedalMeters(0);CHECK(meter.present);CHECK_NEAR(meter.model.bpm,90,.5);
+}
+
+LUTHIER_TEST (RefPedalBossRc5, savedBoardKeepsTheTempoThatSupersededARestoredTap)
+{
+    PedalRegistry::TestScope registry;
+    CHECK (PedalRegistry::add (BossRc5::descriptor(), +[] () -> std::unique_ptr<IPedal>
+        { return std::make_unique<BossRc5>(); }, &BossRc5::prepareMemory));
+
+    const auto& desc = BossRc5::descriptor();
+    const int lane = PedalRegistry::buildLaneMap (desc).paramToLane[BossRc5::Tempo];
+    CHECK (lane >= 0);
+    if (lane < 0) return;
+    const auto renderTempo = [] (Board& board)
+    {
+        std::array<double, 128> left {}, right {};
+        juce::MidiBuffer in, out;
+        for (int i = 0; i < 32; ++i)
+        {
+            board.beginBlock (in, {}, 128);
+            board.processStereo (left.data(), right.data(), 128, Placement::beforeExistingPre);
+            board.endBlock (out);
+        }
+        return board.readPedalMeters (0).model.bpm;
+    };
+
+    for (const bool fromHost : { false, true })
+    {
+        PedalInstance instance;
+        instance.modelId = desc.modelId;
+        instance.slot = 0;
+        for (int i = 0; i < desc.numParams; ++i)
+            instance.params[static_cast<size_t> (i)] = static_cast<float> (desc.params[i].defaultNormalised());
+        instance.params[BossRc5::SyncClock] = 1;
+        instance.params[BossRc5::Tempo] = norm (BossRc5::Tempo, 90);
+        instance.extras = new juce::DynamicObject();
+        instance.extras.getDynamicObject()->setProperty ("rc5TapTempoBpm", 130.0);
+        instance.extras.getDynamicObject()->setProperty ("vendorExtension", "keep this field");
+
+        Board board;
+        CHECK (board.setAssetStore (nullptr));
+        board.prepare (48000, 128);
+        BoardSettings settings;
+        settings.enabled = true;
+        juce::String error;
+        CHECK_MSG (board.model().replaceAll ({ instance }, settings, &error), error);
+        CHECK_NEAR (renderTempo (board), 130., 0.01);
+
+        const float value = norm (BossRc5::Tempo, 82);
+        const cmd::SetParam edit { instance.instanceId, BossRc5::Tempo, value };
+        if (fromHost)
+        {
+            HostAutomationSnapshot host;
+            host.values[static_cast<size_t> (4 + lane)] = value;
+            host.serials[static_cast<size_t> (4 + lane)] = 1;
+            board.setHostAutomation (host);
+            CHECK (board.model().applyHostEcho (edit));
+        }
+        else
+            CHECK (board.model().apply (edit));
+        CHECK_NEAR (renderTempo (board), 82., 0.01);
+
+        std::vector<PedalInstance> saved;
+        board.model().snapshot (saved, settings);
+        juce::var encoded;
+        CHECK_MSG (BoardState::encode (saved, settings, encoded, &error), error);
+        saved.clear();
+        CHECK_MSG (BoardState::decode (juce::JSON::parse (juce::JSON::toString (encoded)), saved, settings, &error), error);
+        CHECK (saved.size() == 1);
+        if (saved.size() != 1) continue;
+        CHECK (! saved.front().extras.hasProperty ("rc5TapTempoBpm"));
+        CHECK (saved.front().extras["vendorExtension"].toString() == "keep this field");
+        Board recalled;
+        CHECK (recalled.setAssetStore (nullptr));
+        recalled.prepare (48000, 128);
+        CHECK_MSG (recalled.model().replaceAll (saved, settings, &error), error);
+        CHECK_NEAR (renderTempo (recalled), 82., 0.01);
+    }
 }
 
 LUTHIER_TEST(RefPedalBossRc5, wrapperStateRoundTripRestoresTheLoopInEitherLoadOrder)

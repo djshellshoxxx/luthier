@@ -39,8 +39,13 @@ BoardEngine::BoardEngine (BoardModel& source) : model (source)
             for (const auto& runtime : pinned)
                 if (runtime && runtime->identity == instance.instanceId && runtime->model == instance.modelId)
                 {
-                    auto extra = instance.extras.clone(); runtime->pedal->saveExtra (extra);
-                    if (auto* target = instance.extras.getDynamicObject(); target && extra.getDynamicObject())
+                    const auto original = instance.extras.clone();
+                    auto extra = original;
+                    runtime->pedal->saveExtra (extra);
+                    // Edits to the supplied clone include deliberate removals. A pedal
+                    // returning a fresh object may report only the fields it owns.
+                    if (auto* target = instance.extras.getDynamicObject();
+                        target && extra.getDynamicObject() && extra.getDynamicObject() != original.getDynamicObject())
                         for (const auto& property : extra.getDynamicObject()->getProperties()) setExactExtraProperty (*target, property.name, property.value);
                     else instance.extras = extra.clone();
                     break;
