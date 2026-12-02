@@ -1,13 +1,8 @@
 # Pedalboard user guide
 
-This guide describes the reference pedalboard as the code at commit `ca14934e` behaves.
-Statements are taken from the source; the comment after each paragraph names the file
-and line it comes from. Anything not checked against a running build is marked
-"not verified".
+Beta 3 ships the **Four-Stage Phaser** in both editions. The browser, Add menu and drag-and-drop path offer this one model. The board retains earlier registered models for existing sessions. [Phaser controls](EFFECTS_REFERENCE.md#four-stage-phaser) · [Release catalogue](../Source/ReferencePedals/ReleaseCatalogue.h)
 
-**Status.** The pedalboard is not release-qualified. See
-[KNOWN_ISSUES.md](KNOWN_ISSUES.md), sections "Pedalboard" and "Platform qualification".
-For the controls of each model see [EFFECTS_REFERENCE.md](EFFECTS_REFERENCE.md).
+The model's CPU target, bypass-click criterion, 30-minute soak and hardware listening comparison remain open. [Release notes](beta/PRO-V01-BETA3-RELEASE-NOTES.md) · [Acceptance ledger](coverage/PEDALBOARD-ACCEPTANCE.md)
 
 ## What the pedalboard is
 
@@ -76,7 +71,7 @@ placement and lane 0 unless you change those afterwards:
 2. Press **+ Add** in the toolbar and choose a model from the menu.
 3. Drag a model from the browser onto the board canvas and drop it where you want it.
 
-The browser and the menu list only the registered models: 13 today. The Add button is
+In Beta 3 these controls offer **Four-Stage Phaser**. The Add button is
 disabled at 16 pedals with the tooltip "Board capacity is 16 pedals. Remove a pedal
 first."
 
@@ -227,14 +222,10 @@ identical channels.
 
 <!-- Source/ReferencePedals/BoardTypes.h:22-31 (kMaxSlots, kMaxBranches, kMaxLatencySamp); BoardState.cpp:327; BoardModel.cpp:259 -->
 
-## What is not available yet
+## Release scope
 
-- The six named models planned for the first pedalboard release (a phaser, two
-  bucket-brigade choruses, a digital delay, a compressor and a looper) are unregistered
-  prototypes. They do not appear in the browser.
-- No on-screen or MIDI way to store and recall snapshots (above).
-- Native macOS and Windows qualification of the board has not been done.
-- Whether the Free edition differs from Pro on the board is not verified; no edition
-  check was found in the board code.
-
-<!-- Source/ReferencePedals/Models/RegisterModDelay.cpp:11, RegisterDriveB.cpp:11, RegisterRc5.cpp:11 (empty register functions); Source/ReferencePedals/PedalRegistry.cpp:240-252 -->
+The choruses, digital delay, compressor and loopers remain deferred from the new-slot
+catalogue. The existing preset and session loader can recall older registered models.
+Beta 3 received native automated qualification on Linux, Windows and macOS.
+Hardware listening and DAW-by-DAW acceptance remain separate open checks.
+[Release qualification](beta/PRO-V01-BETA3-RELEASE-NOTES.md) · [Known issues](KNOWN_ISSUES.md)

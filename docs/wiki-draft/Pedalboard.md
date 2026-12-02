@@ -1,8 +1,6 @@
 # Pedalboard
 
-The reference pedalboard is a separate effects subsystem from the two eight-slot pedal racks in the Advanced panel. It holds up to 16 pedals, is off until you switch it on, and offers 13 registered models (10 generic effects and 3 prototypes).
-
-The six named models planned for the first pedalboard release (a phaser, two bucket-brigade choruses, a digital delay, a compressor and a looper) exist as unregistered prototypes and are **not available**. The pedalboard is not release-qualified.
+Beta 3 offers the **Four-Stage Phaser** for new slots. Earlier registered board models remain available when an old session recalls them. The reference board holds up to 16 pedals and has its own on/off, mix and routing controls. The pre/post amp effects racks have a different catalogue.
 
 - Open it with the header button or Ctrl+Shift+B (Cmd+Shift+B on macOS). It pops out by default; it docks only when the editor is at least 840 pixels tall.
 - Full guide, with keyboard operation, MIDI learn and signal-chain placement: [PEDALBOARD.md](https://github.com/djshellshoxxx/luthier/blob/master/docs/PEDALBOARD.md).

@@ -1,27 +1,31 @@
 # Effects reference
 
-This page lists effect controls in two separate places. They are different subsystems
-with different controls.
+The Beta 3 **reference pedalboard** offers the Four-Stage Phaser. The **legacy effects racks** in the Advanced panel sit before and after the amp and use a separate collection of pedal types. Existing sessions can also recall older reference-board models. Their controls remain documented below for editing those sessions. [Opening and routing the board](PEDALBOARD.md)
 
-1. **Pedalboard models** (the reference pedalboard, see [PEDALBOARD.md](PEDALBOARD.md)):
-   13 registered models, 10 generic effects and 3 prototypes. These are the models you
-   can add from the board's browser.
-2. **Legacy rack pedals**: the 23 pedal types in the two eight-slot racks of the
-   Advanced panel (one before the amp, one after).
-
-Ranges, units and defaults were read from the descriptors in the source at commit
-`ca14934e`: `Source/ReferencePedals/Generic/*.cpp` and
-`Source/ReferencePedals/Models/PrototypePedals.cpp` for the board, and
-`Source/DSP/Effects/PedalsDrive.cpp` and `PedalsMod.cpp` for the racks. Nothing here is
-a measured sound or performance result.
-
-The six named models planned for the first pedalboard release (a phaser, two
-bucket-brigade choruses, a digital delay, a compressor and a looper) are **not**
-registered, so they are not listed in section 1 and cannot be added.
-
----
+The following phaser settings come from its [model descriptor](../Source/ReferencePedals/Models/mxr_phase90_script.cpp). The legacy-board and rack tables were originally transcribed at commit `ca14934e` from the generic and prototype model descriptors and the rack DSP.
 
 ## 1. Pedalboard models
+
+### Four-Stage Phaser
+
+Choose **+ Add → Four-Stage Phaser**. The pedal's stable state identifier is `mxr-phase90-script`. With the board on, use its footswitch to hear the difference between engaged and bypassed.
+
+| Control | Range or choices | Default |
+|---|---|---|
+| Speed | 0–1 | 0.5 |
+| Variant | Script, Block (estimated) | Script |
+| Sweep depth | 0–1 | 1 |
+| Wet trim | 0–1 | 1 |
+| Mismatch | 0–0.1 | 0.02 |
+| Sync | Off, Clock | Off |
+| Division | 1/1, 1/2, 1/4, 1/8, 1/8T, 1/16 | 1/4 |
+| R phase | 0–180° | 0° |
+| Ext speed | 0–127 MIDI CC value | 64 |
+| Reset on stomp | Off, On | Off |
+| Hiss | Off, On | Off |
+| Stereo mode | Dual mono, Mono sum | Dual mono |
+
+**Earlier board models.** The following generic and prototype sections apply when loading an existing board that used one of those models. See the [release catalogue](../Source/ReferencePedals/ReleaseCatalogue.h) for the model offered in new slots.
 
 ### Reading the tables
 
@@ -207,7 +211,7 @@ Family: Time. Channels: mono in, stereo out; bypass: DSP bypass.
 
 ### Overdrive prototype
 
-Family: prototype. Channels: mono; bypass: true bypass. It is registered and appears in the browser (with a name that refers to the design it approximates). It is a simple three-control approximation, not a detailed model.
+Family: prototype. Channels: mono; bypass: true bypass. Saved sessions can recall this three-control approximation.
 
 | Control | Id | Type | Range | Unit | Default | Scale | Notes |
 |---|---|---|---|---|---|---|---|
@@ -217,7 +221,7 @@ Family: prototype. Channels: mono; bypass: true bypass. It is registered and app
 
 ### Distortion prototype
 
-Family: prototype. Channels: mono; bypass: true bypass. It is registered and appears in the browser (with a name that refers to the design it approximates). It is a simple three-control approximation, not a detailed model.
+Family: prototype. Channels: mono; bypass: true bypass. Saved sessions can recall this three-control approximation.
 
 | Control | Id | Type | Range | Unit | Default | Scale | Notes |
 |---|---|---|---|---|---|---|---|
@@ -227,7 +231,7 @@ Family: prototype. Channels: mono; bypass: true bypass. It is registered and app
 
 ### Phaser prototype
 
-Family: prototype. Channels: mono; bypass: true bypass. It is registered and appears in the browser (with a name that refers to the design it approximates). It is a simple three-control approximation, not a detailed model.
+Family: prototype. Channels: mono; bypass: true bypass. Saved sessions can recall this three-control approximation.
 
 Two of its three controls are labelled "Reserved" in the descriptor.
 

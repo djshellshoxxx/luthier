@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="170" height="27" viewBox="0 0 170 27" role="img" aria-label="Circuit Drift Labs">
+  <rect x=".5" y=".5" width="169" height="26" rx="4" fill="#101820" stroke="#4a6275"/>
+  <path d="M8 16h5l3-8 5 13 3-8h5" fill="none" stroke="#f5be70" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="36" y="17.7" fill="#f5f0e6" font-family="system-ui, sans-serif" font-weight="650" font-size="11" letter-spacing="1">CIRCUIT DRIFT LABS</text>
+</svg>

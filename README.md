@@ -1,128 +1,82 @@
 # Luthier
 
-Luthier is a software artwork and a physically modelled guitar instrument,
-built with JUCE 8 for VST3, AU, CLAP and standalone use. Every note is a digital waveguide string coupled through a bridge to a
-body, a pickup, a guitar circuit, an amp, a cabinet and a room. There are no
-samples in it.
+[![Circuit Drift Labs](docs/assets/circuit-drift-labs.svg)](https://djshellshoxxx.github.io/circuitdriftlabs/)
 
-The full front page, with the content counts, architecture, DSP rules and the
-deliberate deviations from the brief, is [spec/README.md](spec/README.md).
+Luthier is a physically modelled guitar you can play from a MIDI keyboard. A note excites a simulated string, sets neighbouring strings ringing through the bridge and travels through the body, pickups, amp, cabinet and room. Change the pickup position or palm-mute a ringing string and you hear the same instrument respond to that change.
 
-## Download Beta 3
+[Download Beta 3](https://github.com/djshellshoxxx/luthier/releases/tag/v0.1.0-beta3) · [Product showcase](https://djshellshoxxx.github.io/luthier/) · [User manual](docs/USER_MANUAL.md) · [GitHub Wiki](https://github.com/djshellshoxxx/luthier/wiki) · [Wiki in this repository](docs/wiki-draft/Home.md)
 
-[Luthier 0.1.0-beta3](https://github.com/djshellshoxxx/luthier/releases/tag/v0.1.0-beta3)
-was published on November 25, 2026. Choose an edition and platform:
+![Luthier Pro Beta 3 in Easy mode, with the guitar, amplifier and instrument controls visible](docs/assets/instrument-easy.png)
 
-| Platform | Free installer | Pro installer |
+*Captured from the published Linux x64 Pro standalone.*
+
+## Install Beta 3
+
+Choose **Free** for six guitar models, seven amps and four effects slots on each side of the amp. **Pro** adds the Guitar Workshop, Tune builder, more rack slots and deeper editing and routing. Both editions include the standalone instrument, VST3 and CLAP. macOS also includes Audio Units.
+
+| Platform | Free | Pro |
 |---|---|---|
-| Windows x64 | [Download .exe](https://github.com/djshellshoxxx/luthier/releases/download/v0.1.0-beta3/Luthier-Free-0.1.0-beta3-Setup-win64.exe) | [Download .exe](https://github.com/djshellshoxxx/luthier/releases/download/v0.1.0-beta3/Luthier-Pro-0.1.0-beta3-Setup-win64.exe) |
-| macOS Intel and Apple Silicon (universal) | [Download .dmg](https://github.com/djshellshoxxx/luthier/releases/download/v0.1.0-beta3/Luthier-Free-0.1.0-beta3-macOS.dmg) | [Download .dmg](https://github.com/djshellshoxxx/luthier/releases/download/v0.1.0-beta3/Luthier-Pro-0.1.0-beta3-macOS.dmg) |
+| Windows x64 | [Setup .exe](https://github.com/djshellshoxxx/luthier/releases/download/v0.1.0-beta3/Luthier-Free-0.1.0-beta3-Setup-win64.exe) | [Setup .exe](https://github.com/djshellshoxxx/luthier/releases/download/v0.1.0-beta3/Luthier-Pro-0.1.0-beta3-Setup-win64.exe) |
+| macOS, Intel and Apple Silicon | [Universal .dmg](https://github.com/djshellshoxxx/luthier/releases/download/v0.1.0-beta3/Luthier-Free-0.1.0-beta3-macOS.dmg) | [Universal .dmg](https://github.com/djshellshoxxx/luthier/releases/download/v0.1.0-beta3/Luthier-Pro-0.1.0-beta3-macOS.dmg) |
+| Linux x64, glibc 2.38+ | [Archive with installer](https://github.com/djshellshoxxx/luthier/releases/download/v0.1.0-beta3/Luthier-Free-0.1.0-beta3-linux-x64.tar.gz) | [Archive with installer](https://github.com/djshellshoxxx/luthier/releases/download/v0.1.0-beta3/Luthier-Pro-0.1.0-beta3-linux-x64.tar.gz) |
 
-Both platforms include the standalone application, VST3 and CLAP; macOS also
-includes AU. Windows portable ZIPs, the Pro macOS bundle ZIP, Linux packages,
-`SHA256SUMS.txt` and `BUILD-PROVENANCE.json` are on the release page. Close your
-DAW before installation, then rescan its plug-ins.
+Close your DAW before running the installer. On Linux, extract the archive and run its `install.sh` for the current user. The Linux editions share install paths, so installing one replaces the other. Reopen your host, rescan its plug-ins and add **Luthier Free** or **Luthier Pro** to an instrument track. For a first listen without a DAW, launch the standalone app.
 
-These are beta builds: Windows packages are unsigned; macOS bundles are ad-hoc
-signed, the installer is unsigned, and the release is not notarized. See the
-[Beta 3 release notes](docs/beta/PRO-V01-BETA3-RELEASE-NOTES.md) for installation,
-qualification evidence and remaining limitations.
+Windows portable ZIPs, Linux DEBs, standalone Linux archives, checksums and build provenance are on the release page. Windows packages are unsigned. On macOS the bundles are ad-hoc signed, the installer is unsigned and the release is unnotarized. The November 25, 2026 release passed automated tests and plug-in validation on the three platforms. Manual DAW and hardware coverage remains open. [Release notes and qualification](docs/beta/PRO-V01-BETA3-RELEASE-NOTES.md)
 
-The beta's reference pedalboard offers the **Four-Stage Phaser**. Other planned
-models remain deferred; saved sessions can still load their earlier pedals.
-The phaser's remaining acceptance limits are documented in the
-[pedalboard guide](docs/PEDALBOARD.md), the [effects reference](docs/EFFECTS_REFERENCE.md),
-[known issues](docs/KNOWN_ISSUES.md) and the
-[pedalboard acceptance ledger](docs/coverage/PEDALBOARD-ACCEPTANCE.md).
+## Play your first phrase
 
-## Feature screenshots
+1. In **Easy** mode, choose an instrument and style. Press **Audition** to hear the setup before connecting a keyboard.
+2. Play a sustained note from a MIDI track. Turn **Drive** up to hear the amp break up, then turn **Space** up to hear the room around it.
+3. Open the pedalboard from the header, switch the board on and choose **+ Add → Four-Stage Phaser**. Engage the footswitch and adjust **Speed** while a chord rings. This is the single model offered for new board slots in Beta 3. Saved sessions retain earlier board models.
+4. In **Pro**, open **Workshop**, move a pickup and play the same notes. Save the result from **File** as a preset to bring it into another session.
 
-These images were rendered from the Luthier Pro JUCE editor, not drawn as concept mockups. They were not regenerated for the current source, so details may differ.
-
-### Easy mode: instrument and macro controls
-
-![Luthier Pro Easy mode](docs/screenshots/easy_1200x720.png)
-
-### Guitar Workshop
-
-![Luthier Pro Workshop](docs/screenshots/advanced_1600x900_workshop.png)
-
-### Modulation matrix
-
-![Luthier Pro modulation](docs/screenshots/advanced_1600x900_mod.png)
-
-### Rhythm tools
-
-![Luthier Pro Rhythm](docs/screenshots/advanced_1600x900_rhythm.png)
-
-### Tune arrangement
-
-![Luthier Pro Tune](docs/screenshots/advanced_1600x900_tune.png)
-
-### Playing techniques
-
-![Luthier Pro Techniques](docs/screenshots/advanced_1600x900_techniques.png)
-
-See the [user manual](docs/USER_MANUAL.md) for more features and controls.
-
-## Build
-
-Requirements: CMake 3.22+, a C++17 compiler (MSVC 2022, Xcode 14, GCC 11 or
-Clang 14) and JUCE 8.0.10 in `ThirdParty/JUCE`:
-
-```bash
-git clone --depth 1 --branch 8.0.10 https://github.com/juce-framework/JUCE.git ThirdParty/JUCE
-cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --config Release --parallel 2
-```
-
-On Windows use `-G "Visual Studio 17 2022" -A x64`. On Linux,
-`scripts/setup_linux.sh` installs the system packages JUCE needs. The targets
-are `Luthier_VST3`, `Luthier_Standalone`, `Luthier_AU` (macOS), `Luthier_CLAP`
-(when `ThirdParty/clap-juce-extensions` is present), `LuthierTests` and
-`LuthierRender` (the `luthier-render` offline renderer).
-
-## Test
-
-```bash
-./build/LuthierTests_artefacts/Release/LuthierTests            # everything
-./build/LuthierTests_artefacts/Release/LuthierTests Presets    # a suite, or any name fragment
-./build/LuthierTests_artefacts/Release/LuthierTests --list
-ctest --test-dir build -C Release -R LuthierRenderCli          # luthier-render smoke test
-```
-
-On a headless Linux machine, run the test binary under `xvfb-run -a`. CI
-(`.github/workflows/build.yml`, driven by `scripts/ci_build.sh` and
-`scripts/ci_build.ps1`) builds on Windows, macOS and Linux, runs the tests and
-validates the plugin with pluginval (strictness 5 on push and pull request, up to
-10 on manual dispatch) and clap-validator. See [docs/TESTING.md](docs/TESTING.md);
-the test state of the current source is in
-[docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md), "Platform qualification". To run
-pluginval by hand:
-
-```bash
-pluginval --strictness-level 10 --validate build/Luthier_artefacts/Release/VST3/Luthier.vst3
-```
-
-## Documentation
-
-| | |
+| Guitar Workshop | Rhythm workspace |
 |---|---|
-| [spec/README.md](spec/README.md) | product overview, architecture, source layout, runtime folders |
-| [docs/USER_MANUAL.md](docs/USER_MANUAL.md) | every screen and control |
-| [docs/PEDALBOARD.md](docs/PEDALBOARD.md) | the reference pedalboard: opening, editing, MIDI learn, limits |
-| [docs/EFFECTS_REFERENCE.md](docs/EFFECTS_REFERENCE.md) | every effect control, for the pedalboard models and the legacy racks |
-| [docs/PLAYING_TECHNIQUES.md](docs/PLAYING_TECHNIQUES.md) | how MIDI becomes technique, and the controller map |
-| [docs/GUITAR_PHYSICS.md](docs/GUITAR_PHYSICS.md) | the physics behind the model |
-| [docs/PRESET_FORMAT.md](docs/PRESET_FORMAT.md) | the `.luthierpreset` file format |
-| [docs/MIDI_EXPORT_LUTHIER_PROFILE.md](docs/MIDI_EXPORT_LUTHIER_PROFILE.md) | the Luthier MIDI export profile |
-| [docs/KEYBOARD_SHORTCUTS.md](docs/KEYBOARD_SHORTCUTS.md) | keyboard shortcuts |
-| [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | install, presets, CPU, crashes |
-| [docs/HOST_COMPATIBILITY.md](docs/HOST_COMPATIBILITY.md) | intended per-host handling (no host has been tested manually) |
-| [docs/TESTING.md](docs/TESTING.md) | running the tests, sanitizers, validators |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | build, rules, commits, adding a test or a board model |
-| [spec/cli-tools.md](spec/cli-tools.md) | notation commands and every `luthier-render` flag |
-| [docs/wiki-draft/Home.md](docs/wiki-draft/Home.md) | wiki drafts: users and developers |
-| [docs/RELEASING.md](docs/RELEASING.md) | the release checklist |
-| [docs/CHANGELOG.md](docs/CHANGELOG.md), [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md) | history and open issues |
-| [spec/](spec/) | the specifications the code is built to; `spec/INDEX.md` lists them |
+| ![Luthier Pro Workshop with parts and pickup selection](docs/assets/instrument-workshop.png) | ![Luthier Pro Rhythm workspace with tempo and pattern controls](docs/assets/instrument-rhythm.png) |
+
+[Earlier gallery of Modulation, Tune and Techniques views](docs/screenshots)
+
+## Inside the instrument
+
+| Stage | What changes the sound | Source |
+|---|---|---|
+| Playing model and strings | MIDI interpretation, articulation, string excitation and sympathetic resonance through the bridge | [Playing model](Source/Model/Playing), [string DSP](Source/DSP/String), [coupling](Source/DSP/Coupling) |
+| Body and electronics | Body resonances, pickup position and guitar circuit shape the ringing strings | [Body](Source/DSP/Body), [pickups](Source/DSP/Pickup), [circuit](Source/DSP/Circuit) |
+| Rig and output | Pre/post effects racks, amp, cabinet and room. The reference pedalboard has its own routing and bypass controls | [Engine](Source/LuthierEngine.cpp), [pedalboard](docs/PEDALBOARD.md), [effect controls](docs/EFFECTS_REFERENCE.md) |
+| Host, editor and offline rendering | JUCE wraps the shared engine for native plug-ins and standalone use. The source build also includes a MIDI-to-audio rendering tool | [Processor](Source/PluginProcessor.cpp), [editor](Source/UI), [renderer](Tools/RenderCli.cpp) |
+
+The phaser's CPU target, bypass-click criterion, 30-minute soak and hardware listening comparison remain open. [Pedalboard acceptance](docs/coverage/PEDALBOARD-ACCEPTANCE.md) · [Known issues](docs/KNOWN_ISSUES.md)
+
+## Build and test
+
+Start with CMake 3.22+, a C++17 compiler and JUCE 8.0.10. On apt-based Linux, `scripts/setup_linux.sh` expects permission to install system packages, fetches JUCE and the pinned CLAP extension, and configures a Release Ninja build. From the repository root:
+
+```bash
+bash scripts/setup_linux.sh
+cmake --build build --config Release --parallel 2 --target Luthier_Standalone Luthier_VST3 Luthier_CLAP LuthierTests LuthierRender
+xvfb-run -a ctest --test-dir build -C Release -R '^LuthierUnitTests$' --output-on-failure
+xvfb-run -a ctest --test-dir build -C Release -R LuthierRenderCli --output-on-failure
+```
+
+For Windows or macOS, use the [platform build guide](docs/wiki-draft/Build-System.md). The default configuration builds Pro. Set `-DLUTHIER_EDITION=FREE` in a separate build directory to compile Free. `LUTHIER_BUILD_TESTS` and `LUTHIER_BUILD_CLI` control the test and renderer targets. The renderer accepts MIDI or a built-in audition phrase. A source build writes `LuthierRender` under `build/LuthierRender_artefacts/`. From the directory containing the executable, run
+
+```bash
+./LuthierRender --audition "Major Scale" --out scale.wav
+```
+
+For a repeatable stress campaign against an already-built native runner, see the [SoundGrind instructions](docs/TESTING.md). A seed and suite filter let you repeat the selected tests and keep the failure logs.
+
+## Guides
+
+| If you want to… | Read |
+|---|---|
+| Shape a performance or control it from a keyboard | [User manual](docs/USER_MANUAL.md) · [Playing techniques](docs/PLAYING_TECHNIQUES.md) · [Keyboard shortcuts](docs/KEYBOARD_SHORTCUTS.md) |
+| Save a sound, export a performance or render from the terminal | [Preset format](docs/PRESET_FORMAT.md) · [MIDI export](docs/MIDI_EXPORT_LUTHIER_PROFILE.md) · [Renderer options](spec/cli-tools.md) |
+| Track down a missing plug-in, audio issue or host limitation | [Troubleshooting](docs/TROUBLESHOOTING.md) · [Host compatibility](docs/HOST_COMPATIBILITY.md) |
+| Follow the implementation or verify a change | [Guitar physics](docs/GUITAR_PHYSICS.md) · [Architecture and source map](docs/wiki-draft/Architecture.md) · [Testing](docs/TESTING.md) · [Contributing](CONTRIBUTING.md) |
+| Trace a build or design decision | [Release procedure](docs/RELEASING.md) · [Changelog](docs/CHANGELOG.md) · [Design specifications](spec/INDEX.md) |
+
+[![Desktop preview of the Luthier product showcase and its illustrated signal path](docs/assets/showcase-desktop.png)](https://djshellshoxxx.github.io/luthier/)
+
+Luthier is proprietary Circuit Drift Labs software. [Project license](LICENSE) · [Third-party licenses](THIRD_PARTY_LICENCES.txt)

@@ -15,17 +15,19 @@ flowchart TD
 
 The reference pedalboard is a separate subsystem from the two legacy pedal racks. Each board pedal has a placement: before the legacy pre-effects rack, after the legacy post-effects rack (before the cabinet), or after the cabinet (before the room). See `Source/LuthierEngine.cpp` (the three `referencePedals.processStereo` calls) and [Pedalboard](https://github.com/djshellshoxxx/luthier/blob/master/docs/PEDALBOARD.md).
 
-## Source map
+## What to follow in the source
 
-- `Source/DSP/`: signal processing (String, Coupling, Body, Pickup, Circuit, Effects, Amp, Master, Common and others).
-- `Source/Model/`: guitar, playing and workshop models.
-- `Source/ReferencePedals/`: the pedalboard engine and models. `Source/UI/ReferencePedals/`: its interface.
-- `Source/UI/`: the editor, panels and illustration. (Earlier drafts of this page named `Source/GUI/`; that folder does not exist.)
-- `Source/Presets/`, `Source/Support/`, `Source/Notation/`, `Source/Tune/`, `Source/Rhythm/`: feature areas.
-- `Source/Tests/`: the test runner and every test.
-- `Tools/RenderCli.cpp`: the offline renderer. `Resources/`: factory content. `packaging/`: installers.
+| For a change to… | Start here |
+|---|---|
+| Host parameters and processor state | [PluginProcessor.cpp](https://github.com/djshellshoxxx/luthier/blob/master/Source/PluginProcessor.cpp) and [parameter management](Parameter-Management.md) |
+| MIDI interpretation, string excitation or resonance | [Playing model](https://github.com/djshellshoxxx/luthier/tree/master/Source/Model/Playing), [string DSP](https://github.com/djshellshoxxx/luthier/tree/master/Source/DSP/String) and [coupling](https://github.com/djshellshoxxx/luthier/tree/master/Source/DSP/Coupling) |
+| Body, pickups or electronics | [Body](https://github.com/djshellshoxxx/luthier/tree/master/Source/DSP/Body), [pickups](https://github.com/djshellshoxxx/luthier/tree/master/Source/DSP/Pickup) and [circuit](https://github.com/djshellshoxxx/luthier/tree/master/Source/DSP/Circuit) |
+| Amplifier, effects racks or board | [Amp](https://github.com/djshellshoxxx/luthier/tree/master/Source/DSP/Amp), [rack effects](https://github.com/djshellshoxxx/luthier/tree/master/Source/DSP/Effects) and [reference pedals](https://github.com/djshellshoxxx/luthier/tree/master/Source/ReferencePedals) |
+| Interface, performance controls and arrangements | [Editor and panels](https://github.com/djshellshoxxx/luthier/tree/master/Source/UI), [tunes](https://github.com/djshellshoxxx/luthier/tree/master/Source/Tune) and [rhythm](https://github.com/djshellshoxxx/luthier/tree/master/Source/Rhythm) |
+| Factory sounds, files and offline rendering | [Presets](https://github.com/djshellshoxxx/luthier/tree/master/Source/Presets), [resources](https://github.com/djshellshoxxx/luthier/tree/master/Resources), [notation](https://github.com/djshellshoxxx/luthier/tree/master/Source/Notation) and [render CLI](https://github.com/djshellshoxxx/luthier/blob/master/Tools/RenderCli.cpp) |
+| Validation and distribution | [Native tests](https://github.com/djshellshoxxx/luthier/tree/master/Source/Tests), [workflow definitions](https://github.com/djshellshoxxx/luthier/tree/master/.github/workflows) and [packaging](https://github.com/djshellshoxxx/luthier/tree/master/packaging) |
 
-CMake still contains a rule that excludes `Source/WIP/`, but no such folder exists at this commit.
+The waveguide uses fifth-order Lagrange interpolation so its delay can follow rapid pitch changes. Bridge coupling runs for each sample to avoid a discontinuity at block boundaries. The pickup-position response is applied per string before the strings are summed. [Design decisions and DSP rules](https://github.com/djshellshoxxx/luthier/blob/master/spec/README.md)
 
 ## Entry points
 
