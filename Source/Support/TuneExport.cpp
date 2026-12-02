@@ -1,4 +1,5 @@
 #include "TuneExport.h"
+#include "AudioFileWriter.h"
 #include "../PluginProcessor.h"
 #include "../Routing/TapBuffers.h"
 #include "../Tune/TuneFile.h"
@@ -159,13 +160,11 @@ juce::Array<juce::File> TuneExport::exportAudio (const juce::MemoryBlock& plugin
     }
 
     const auto folder = options.folder != juce::File() ? options.folder : PresetManager::getRenderFolder();
-    folder.createDirectory();
 
     const auto extension = AudioExporter::getExtension (options.format);
     auto write = [&] (const juce::AudioBuffer<float>& buffer, const juce::String& name) -> bool
     {
         const auto file = folder.getChildFile (juce::File::createLegalFileName (name) + extension);
-        file.deleteFile();
 
         std::unique_ptr<juce::AudioFormat> format;
 
@@ -181,27 +180,19 @@ juce::Array<juce::File> TuneExport::exportAudio (const juce::MemoryBlock& plugin
         if (! format->getPossibleBitDepths().contains (bits))
             bits = format->getPossibleBitDepths().contains (24) ? 24 : format->getPossibleBitDepths().getLast();
 
-        auto stream = std::make_unique<juce::FileOutputStream> (file);
-
-        if (! stream->openedOk())
-        {
-            error = "Could not write " + file.getFullPathName();
-            return false;
-        }
-
-        std::unique_ptr<juce::AudioFormatWriter> writer (format->createWriterFor (stream.get(), options.sampleRate,
-                                                                                  2, bits, {}, 0));
-
-        if (writer == nullptr)
+        const auto settings = juce::AudioFormatWriterOptions {}
+                                  .withSampleRate (options.sampleRate)
+                                  .withNumChannels (2)
+                                  .withBitsPerSample (bits);
+        const auto result = writeAudioFile (file, *format, settings, buffer, buffer.getNumSamples());
+        if (result == AudioFileWriteResult::unsupportedFormat)
         {
             error = "The " + AudioExporter::getFormatName (options.format) + " writer refused "
                       + juce::String (bits) + "-bit audio.";
             return false;
         }
 
-        stream.release();   // the writer owns it now
-
-        if (! writer->writeFromAudioSampleBuffer (buffer, 0, buffer.getNumSamples()))
+        if (result != AudioFileWriteResult::success)
         {
             error = "Could not write " + file.getFullPathName();
             return false;

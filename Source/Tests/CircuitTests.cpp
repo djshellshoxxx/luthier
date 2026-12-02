@@ -136,34 +136,6 @@ namespace
         return std::abs (GuitarCircuit::response (p, hz));
     }
 
-    /*  The -3 dB corner: the first frequency above the resonant peak where the
-        response has fallen 3 dB below its 100 Hz level. For a response with no
-        peak above 100 Hz it is simply the first -3 dB point. */
-    double cornerHz (const CircuitComponents& p)
-    {
-        const double reference = level (p, 100.0);
-        const double target = reference * std::pow (10.0, -3.0 / 20.0);
-
-        double hz = 100.0;
-        bool pastPeak = false;
-        double previous = reference;
-
-        for (; hz < 40000.0; hz *= std::pow (2.0, 1.0 / 192.0))
-        {
-            const double now = level (p, hz);
-
-            if (now < previous)
-                pastPeak = true;
-
-            if (pastPeak && now < target)
-                return hz;
-
-            previous = now;
-        }
-
-        return hz;
-    }
-
     /*  How much top the guitar has: the 4 kHz level against the 100 Hz level,
         in dB. 4 kHz is where the loaded coil's resonance sits on the spec's
         reference guitar, and losing that peak is what "darker" means here.

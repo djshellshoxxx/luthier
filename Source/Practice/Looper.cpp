@@ -1,4 +1,5 @@
 #include "Looper.h"
+#include "../Support/AudioFileWriter.h"
 #include "../Support/UntrustedText.h"
 #include "../Export/MidiProfiles.h"   // SPEC-SWEEP MX-25
 
@@ -761,28 +762,12 @@ namespace
         if (numSamples <= 0)
             return false;
 
-        file.getParentDirectory().createDirectory();
-        file.deleteFile();
-
         juce::WavAudioFormat format;
-
-        std::unique_ptr<juce::FileOutputStream> stream (file.createOutputStream());
-
-        if (stream == nullptr)
-            return false;
-
-        // practice-tools 2: 24-bit float in the temp area; a bounce is written at
-        // 24-bit, which is what anyone would import.
-        std::unique_ptr<juce::AudioFormatWriter> writer (
-            format.createWriterFor (stream.get(), sampleRate,
-                                    (unsigned int) buffer.getNumChannels(), 24, {}, 0));
-
-        if (writer == nullptr)
-            return false;
-
-        stream.release();
-
-        return writer->writeFromAudioSampleBuffer (buffer, 0, numSamples);
+        const auto options = juce::AudioFormatWriterOptions {}
+                                 .withSampleRate (sampleRate)
+                                 .withNumChannels (buffer.getNumChannels())
+                                 .withBitsPerSample (24);
+        return writeAudioFile (file, format, options, buffer, numSamples) == AudioFileWriteResult::success;
     }
 }
 
