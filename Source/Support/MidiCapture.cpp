@@ -1,4 +1,5 @@
 #include "MidiCapture.h"
+#include "../Export/MidiFileWriter.h"
 
 namespace luthier
 {
@@ -163,24 +164,7 @@ bool MidiCapture::writeToFile (const juce::File& file, double tempoBpm) const
     if (juce::jmin (written.load(), (int64_t) capacity) <= 0)
         return false;
 
-    file.getParentDirectory().createDirectory();
-
-    juce::TemporaryFile temp (file);
-
-    if (auto stream = temp.getFile().createOutputStream())
-    {
-        const auto midiFile = buildMidiFile (tempoBpm);
-
-        if (! midiFile.writeTo (*stream))
-            return false;
-
-        stream->flush();
-        stream.reset();
-
-        return temp.overwriteTargetFileWithTemporary();
-    }
-
-    return false;
+    return MidiFileWriter::write (file, buildMidiFile (tempoBpm));
 }
 
 juce::String MidiCapture::makeDefaultFileName()

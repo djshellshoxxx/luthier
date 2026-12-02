@@ -1,4 +1,6 @@
 #include "Looper.h"
+#include "../Support/AudioFileWriter.h"
+#include "../Export/MidiFileWriter.h"
 #include "../Support/UntrustedText.h"
 #include "../Export/MidiProfiles.h"   // SPEC-SWEEP MX-25
 
@@ -761,28 +763,12 @@ namespace
         if (numSamples <= 0)
             return false;
 
-        file.getParentDirectory().createDirectory();
-        file.deleteFile();
-
         juce::WavAudioFormat format;
-
-        std::unique_ptr<juce::FileOutputStream> stream (file.createOutputStream());
-
-        if (stream == nullptr)
-            return false;
-
-        // practice-tools 2: 24-bit float in the temp area; a bounce is written at
-        // 24-bit, which is what anyone would import.
-        std::unique_ptr<juce::AudioFormatWriter> writer (
-            format.createWriterFor (stream.get(), sampleRate,
-                                    (unsigned int) buffer.getNumChannels(), 24, {}, 0));
-
-        if (writer == nullptr)
-            return false;
-
-        stream.release();
-
-        return writer->writeFromAudioSampleBuffer (buffer, 0, numSamples);
+        const auto options = juce::AudioFormatWriterOptions {}
+                                 .withSampleRate (sampleRate)
+                                 .withNumChannels (buffer.getNumChannels())
+                                 .withBitsPerSample (24);
+        return writeAudioFile (file, format, options, buffer, numSamples) == AudioFileWriteResult::success;
     }
 }
 
@@ -1394,10 +1380,14 @@ bool SessionRecorder::saveLastTake (const juce::File& directory, double seconds,
     const bool haveMidi = midiTake.getNumEvents() > 0;
     if (! haveAudio && ! haveMidi)
         return false;
-    directory.createDirectory();
+    if (directory.createDirectory().failed())
+        return false;
     const auto stamp = juce::Time::getCurrentTime().formatted ("%Y%m%d-%H%M%S");
 
-    const auto wavTarget = directory.getChildFile ("session-" + stamp + ".wav");
+    // Each instance can save into the same folder during the same clock tick.
+    const auto stem = "session-" + stamp + "-" + juce::Uuid().toString();
+    const auto wavTarget = directory.getChildFile (stem + ".wav");
+    const auto midiTarget = directory.getChildFile (stem + ".mid");
     const bool wroteAudio = haveAudio && writeWav (wavTarget, take, wanted, takeRate);
 
     if (wroteAudio)
@@ -1417,9 +1407,6 @@ bool SessionRecorder::saveLastTake (const juce::File& directory, double seconds,
             for (int i = 0; i < midiTake.getNumEvents(); ++i)
                 if (const auto* event = midiTake.getEventPointer (i))
                     performance.addMessage ((juce::int64) event->message.getTimeStamp(), event->message);
-
-            const auto midiTarget = directory.getChildFile ("session-" + stamp + ".mid");
-            midiTarget.deleteFile();
 
             juce::String error;
             wroteMidi = MidiProfiles::exportToFile (performance, *midiOptions, midiTarget, &error);
@@ -1444,17 +1431,12 @@ bool SessionRecorder::saveLastTake (const juce::File& directory, double seconds,
             midiFile.setTicksPerQuarterNote (ticksPerQuarter);
             midiFile.addTrack (scaled);
 
-            const auto midiTarget = directory.getChildFile ("session-" + stamp + ".mid");
-            midiTarget.deleteFile();
-
-            if (std::unique_ptr<juce::FileOutputStream> stream (midiTarget.createOutputStream());
-                stream != nullptr)
-                wroteMidi = midiFile.writeTo (*stream);
+            wroteMidi = MidiFileWriter::write (midiTarget, midiFile);
         }
     }
 
     if (wroteMidi)
-        lastSaved.add (directory.getChildFile ("session-" + stamp + ".mid"));
+        lastSaved.add (midiTarget);
 
     return wroteAudio || wroteMidi;
 }

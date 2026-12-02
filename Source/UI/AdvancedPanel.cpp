@@ -16,22 +16,20 @@ namespace luthier
 //==============================================================================
 //  ScrollHintViewport
 //==============================================================================
-class ScrollHintViewport::OverflowChevron : public juce::Component,
-                                            public juce::SettableTooltipClient
+class ScrollHintViewport::OverflowChevron : public juce::Button
 {
 public:
     OverflowChevron (ScrollHintViewport& v, bool isTop)
-        : viewport (v), top (isTop)
+        : juce::Button (isTop ? "Scroll up" : "Scroll down"), top (isTop)
     {
-        setTooltip ((top ? "More controls above: scroll up, or click here" : "More controls below: scroll down, or click here"));
+        setTooltip (top ? "More controls above. Press to scroll up." : "More controls below. Press to scroll down.");
+        AccessibleSetup::configureButton (*this, getName(), getTooltip());
         setMouseCursor (juce::MouseCursor::PointingHandCursor);
-
-        AccessibleSetup::configureDescriptive (*this,
-                                               (top ? "More above" : "More below"),
-                                               getTooltip());
+        setTriggeredOnMouseDown (true);
+        onClick = [&v, isTop] { v.pageBy (isTop ? -1 : 1); };
     }
 
-    void paint (juce::Graphics& g) override
+    void paintButton (juce::Graphics& g, bool highlighted, bool down) override
     {
         auto bounds = getLocalBounds().toFloat();
 
@@ -46,12 +44,16 @@ public:
                                                  bounds.getX(), clear, false));
         g.fillRect (bounds);
 
+        const bool focused = hasKeyboardFocus (false);
         LuthierLookAndFeel::drawChevron (g, bounds.getCentre(), 5.0f, top ? 0 : 2,
-                                         hovering ? Palette::accentBright : Palette::accent, 1.6f);
+                                         highlighted || down || focused ? Palette::accentBright : Palette::accent, 1.6f);
+        if (focused)
+        {
+            g.setColour (Palette::accentBright);
+            g.drawRoundedRectangle (bounds.withSizeKeepingCentre (2.0f * hintGlyphHalfWidth, bounds.getHeight())
+                                          .reduced (1.0f), 3.0f, 1.5f);
+        }
     }
-
-    void mouseEnter (const juce::MouseEvent&) override { hovering = true;  repaint(); }
-    void mouseExit  (const juce::MouseEvent&) override { hovering = false; repaint(); }
 
     /** Only the glyph takes the mouse; a control scrolled under the fade
         either side of it still gets its click. */
@@ -61,18 +63,18 @@ public:
             && std::abs (x - getWidth() / 2) <= ScrollHintViewport::hintGlyphHalfWidth;
     }
 
-    void mouseDown (const juce::MouseEvent&) override
+    bool keyPressed (const juce::KeyPress& key) override
     {
-        viewport.pageBy (top ? -1 : 1);
+        if (isEnabled() && key == juce::KeyPress (juce::KeyPress::spaceKey))
+        {
+            triggerClick();
+            return true;
+        }
+        return juce::Button::keyPressed (key);
     }
 
-    // mouseWheelMove is deliberately not overridden: Component's default hands
-    // the wheel to the parent, which is the Viewport, which scrolls.
-
 private:
-    ScrollHintViewport& viewport;
     const bool top;
-    bool hovering = false;
 };
 
 ScrollHintViewport::ScrollHintViewport (const juce::String& componentName)
@@ -85,6 +87,22 @@ ScrollHintViewport::ScrollHintViewport (const juce::String& componentName)
     // on top of both.
     addChildComponent (*topHint);
     addChildComponent (*bottomHint);
+    // The base constructor builds plain scrollbars before virtual dispatch is active.
+    recreateScrollbars();
+    setScrollBarThickness (12);
+}
+
+juce::ScrollBar* ScrollHintViewport::createScrollBarComponent (bool isVertical)
+{
+    struct ColumnScrollBar final : juce::ScrollBar, juce::SettableTooltipClient
+    {
+        explicit ColumnScrollBar (bool vertical) : juce::ScrollBar (vertical)
+        {
+            setTooltip (vertical ? "Scroll up or down to see more controls." : "Scroll left or right to see more controls.");
+            setHelpText (getTooltip());
+        }
+    };
+    return new ColumnScrollBar (isVertical);
 }
 
 ScrollHintViewport::~ScrollHintViewport()
@@ -137,8 +155,16 @@ void ScrollHintViewport::updateHints()
     const int contentHeight = content != nullptr ? content->getHeight() : 0;
     const int viewY = getViewPositionY();
 
-    topHint->setVisible (viewY > 0);
-    bottomHint->setVisible (contentHeight > viewY + height);
+    const bool moreAbove = viewY > 0;
+    const bool moreBelow = contentHeight > viewY + height;
+    const bool moveFocusDown = ! moreAbove && topHint->hasKeyboardFocus (false);
+    const bool moveFocusUp = ! moreBelow && bottomHint->hasKeyboardFocus (false);
+    topHint->setVisible (moreAbove);
+    bottomHint->setVisible (moreBelow);
+    if (moveFocusDown && moreBelow && bottomHint->isShowing())
+        bottomHint->grabKeyboardFocus();
+    if (moveFocusUp && moreAbove && topHint->isShowing())
+        topHint->grabKeyboardFocus();
 
     topHint->toFront (false);
     bottomHint->toFront (false);
@@ -487,7 +513,6 @@ AdvancedPanel::AdvancedPanel (LuthierAudioProcessor& p)
 
         viewports[i].setViewedComponent (columns[i].get(), false);
         viewports[i].setScrollBarsShown (true, false);
-        viewports[i].setScrollBarThickness (8);
         addAndMakeVisible (viewports[i]);
 
         // global-search.md 3.2 (FEAT-SEARCH): the column is a place; opening
@@ -505,7 +530,6 @@ AdvancedPanel::AdvancedPanel (LuthierAudioProcessor& p)
     }
 
     workspaceViewport.setScrollBarsShown (true, false);
-    workspaceViewport.setScrollBarThickness (8);
     addAndMakeVisible (workspaceViewport);
 
     // gui-integration 20 (TUNE-HELP-ONBOARDING): the workspace panel's ?.

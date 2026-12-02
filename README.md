@@ -50,7 +50,17 @@ The [native capture script](scripts/capture_native.sh) records the published Lin
 | Rig and output | Pre/post effects racks, amp, cabinet and room. The reference pedalboard has its own routing and bypass controls | [Engine](Source/LuthierEngine.cpp), [pedalboard](docs/PEDALBOARD.md), [effect controls](docs/EFFECTS_REFERENCE.md) |
 | Host, editor and offline rendering | JUCE wraps the shared engine for native plug-ins and standalone use. The source build also includes a MIDI-to-audio rendering tool | [Processor](Source/PluginProcessor.cpp), [editor](Source/UI), [renderer](Tools/RenderCli.cpp) |
 
-The phaser's CPU target, bypass-click criterion, 30-minute soak and hardware listening comparison remain open. [Pedalboard acceptance](docs/coverage/PEDALBOARD-ACCEPTANCE.md) · [Known issues](docs/KNOWN_ISSUES.md)
+## Changes since Beta 3
+
+Beta 3 is the current download. Building `master` also gives you these changes.
+
+- If you reopen the editor on a smaller monitor, it fits the available space and remembers your preferred size. You can Tab to the paging arrows in Advanced columns and see keyboard focus on text buttons.
+- Keyboard and fret previews preserve queued note presses and releases across empty audio buffers. Restarting the audio engine clears previews from the previous session.
+- The session recorder keeps takes saved in the same second. Each take’s WAV and MIDI files share a timestamp and a unique ID. [Save a session take](docs/wiki-draft/Usage-Guide.md#save-a-session-take)
+- If storage fills up during a WAV, AIFF or FLAC export, the previous file stays intact. The session recorder, Jam and Tune Builder also discard incomplete MIDI writes. [Export a tune with the Jam band](docs/wiki-draft/Usage-Guide.md#export-a-tune-with-the-jam-band)
+- `LuthierRender --inspect` identifies the format it actually reads, and `--list-formats` lists supported notation imports and exports. The editor’s Help links open the project and its README. [Usage guide](docs/wiki-draft/Usage-Guide.md) · [Reporting a problem](docs/wiki-draft/Troubleshooting-and-FAQ.md)
+
+The revised phaser passed a five-rate offline soak. Its median CPU use on the test machine was 0.213% of one core. Two of 30 qualification trials exceeded the 0.4% limit, so the CPU gate remains open. The release ledger also tracks outstanding host and device checks. [Release ledger](docs/status/BRANCH-RECONCILIATION-2026-12-02.md) · [Phaser qualification](docs/status/PHASER-QUALIFICATION-2026-12-02.md) · [Known issues](docs/KNOWN_ISSUES.md)
 
 ## Build and test
 

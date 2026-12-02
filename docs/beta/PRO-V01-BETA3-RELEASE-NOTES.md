@@ -37,6 +37,8 @@ core) is not yet met on every reference machine, the "under 1 LSB at 24 bits"
 bypass-click wording has not been ruled on, and the 30-minute soak and hardware
 listening comparison have not been run. See docs/KNOWN_ISSUES.md.
 
+**Evidence clarification, December 2, 2026.** The outstanding soak above is a live DAW and audio-interface run. On the November 19 candidate (`51fd4de6`), the Linux generic-board and phaser-board component tests each passed 30 minutes of wall-clock processing with concurrent edits. The separate offline phaser test rendered 30 minutes at each of four sample rates. The physical listening comparison remains open. [Original qualification report and logs](../status/QUALIFICATION-2026-11-19.md)
+
 ## Changes since beta 2
 
 - Linux x64 packages for both editions.

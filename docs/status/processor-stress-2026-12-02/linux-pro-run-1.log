@@ -1,0 +1,23 @@
+
+================================================================
+ LUTHIER TEST SUITE
+================================================================
+
+
+ProcessorStress
+----------------------------------------------------------------
+  [pass]  selfTestDetectsInjectedFaults               35 checks     6.577 ms
+    control@48000: blocks=10828 audio_s=102.98 wall_s=16.70 cpu_s=16.70 ms(mean/p50/p99/max)=1.5384/0.7841/7.0693/13.206 rtf(mean/p99)=0.851/8.354 rtf>=64(mean/p99)=0.172/0.304 overruns=0 allocs=0/0blk locks=0 files=0 nonfinite=0 oor=0 clicks(steady/edit/note)=0/0/0 rss(start/warm/end)=29.1719/177.988/177.969 edits=0 rejected=0
+    stress@44100: blocks=911510 audio_s=9439.61 wall_s=30.42 cpu_s=30.41 ms(mean/p50/p99/max)=0.0286/0.0037/0.3234/181.053 rtf(mean/p99)=0.055/0.162 rtf>=64(mean/p99)=0.003/0.107 overruns=23 allocs=0/0blk locks=0 files=0 nonfinite=0 oor=0 clicks(steady/edit/note)=0/0/0 rss(start/warm/end)=178.023/73.293/82.5039 edits=3628 rejected=51
+    stress@48000: blocks=897750 audio_s=8541.72 wall_s=30.10 cpu_s=30.06 ms(mean/p50/p99/max)=0.0286/0.0036/0.3365/139.837 rtf(mean/p99)=0.057/0.187 rtf>=64(mean/p99)=0.003/0.122 overruns=23 allocs=0/0blk locks=0 files=0 nonfinite=0 oor=0 clicks(steady/edit/note)=0/0/0 rss(start/warm/end)=82.5039/184.953/185 edits=3744 rejected=50
+    stress@88200: blocks=1029621 audio_s=5331.38 wall_s=30.08 cpu_s=29.93 ms(mean/p50/p99/max)=0.0249/0.0037/0.1947/82.919 rtf(mean/p99)=0.071/0.329 rtf>=64(mean/p99)=0.006/0.210 overruns=65 allocs=0/0blk locks=0 files=0 nonfinite=0 oor=0 clicks(steady/edit/note)=0/0/0 rss(start/warm/end)=185/194.273/194.281 edits=3633 rejected=32
+    stress@96000: blocks=1063700 audio_s=5060.33 wall_s=30.20 cpu_s=30.20 ms(mean/p50/p99/max)=0.0242/0.0036/0.2067/49.890 rtf(mean/p99)=0.066/0.336 rtf>=64(mean/p99)=0.006/0.237 overruns=28 allocs=0/0blk locks=0 files=0 nonfinite=0 oor=0 clicks(steady/edit/note)=0/0/0 rss(start/warm/end)=194.281/279.984/294.688 edits=3846 rejected=53
+    stress@192000: blocks=1189150 audio_s=2828.57 wall_s=30.07 cpu_s=30.02 ms(mean/p50/p99/max)=0.0218/0.0036/0.2376/71.432 rtf(mean/p99)=0.112/0.622 rtf>=64(mean/p99)=0.011/0.382 overruns=292 allocs=0/0blk locks=0 files=0 nonfinite=0 oor=0 clicks(steady/edit/note)=0/0/0 rss(start/warm/end)=294.688/294.73/316.016 edits=3802 rejected=24
+    ProcessorStress PASS seconds=167 passes=6 blocks=5102559 samples=2330336081 worst_rtf_p99_ge64=0.382 overruns_ge64=431 allocs=0 locks=0 nonfinite=0 oor=0 steady_clicks=0 max_rss_growth_mb=21.3 edits=18653 rejected=210 timing_gates=off json=linux-pro-run-1.json
+  [pass]  thirtySecondFullProcessorMatrix             5 checks      169852 ms
+
+================================================================
+ ALL PASSED
+ 2 tests, 40 checks, 169.9 s
+================================================================
+

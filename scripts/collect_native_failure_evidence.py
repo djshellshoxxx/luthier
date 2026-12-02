@@ -302,7 +302,9 @@ def collect(marker, output, report_dirs, logs, now_ns=None):
                                     candidates.append((info.st_mtime_ns, fd, entry.name))
             summary['candidates'] = len(candidates)
             summary['omittedByLimit'] = max(0, len(candidates)-MAX_REPORTS)
-            for mtime, fd, name in sorted(candidates, key=lambda item:item[0], reverse=True)[:MAX_REPORTS]:
+            # Files on the same clock tick must compete for the limit in a stable order.
+            selected = sorted(candidates, key=lambda item: (-item[0], item[2]))[:MAX_REPORTS]
+            for mtime, fd, name in selected:
                 try:
                     text = read_regular(name, start, now_ns, fd).decode('utf-8')
                     report = sanitize_ips(text) if name.endswith('.ips') else sanitize_classic(text)

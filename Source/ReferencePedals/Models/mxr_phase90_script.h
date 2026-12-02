@@ -29,6 +29,8 @@ public:
 private:
     void render(double*,double*,int,bool internalBypass) noexcept;
     void onParamChanged(int,float) noexcept override;
+    void updateSweepOffsets() noexcept;
+    std::array<double,4> sweepOffsets{};
     common::Lfo oscillator;
     common::OnePole highpass[2];
     common::NoiseGen noise;

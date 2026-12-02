@@ -305,10 +305,10 @@ LUTHIER_TEST (ValidatorNotices, aCorrectedTensionRaisesOneInfoNotice)
 LUTHIER_TEST (Fonts, numericReadoutsAreTabular)
 {
     const auto mono = Fonts::mono (12.0f);
-    const float one = mono.getStringWidthFloat ("1");
+    const float one = juce::GlyphArrangement::getStringWidth (mono, "1");
 
     for (const char* digit : { "0", "2", "3", "4", "5", "6", "7", "8", "9", "." })
-        CHECK_NEAR (mono.getStringWidthFloat (digit), one, 0.01f);
+        CHECK_NEAR (juce::GlyphArrangement::getStringWidth (mono, digit), one, 0.01f);
 }
 
 /*  A11Y-46: Options > Localization - the language and its fallback are chosen

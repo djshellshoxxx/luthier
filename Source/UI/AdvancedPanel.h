@@ -88,6 +88,7 @@ public:
 
 private:
     class OverflowChevron;
+    juce::ScrollBar* createScrollBarComponent (bool isVertical) override;
 
     void updateHints();
 

@@ -87,6 +87,52 @@ namespace
 }
 
 //==============================================================================
+LUTHIER_TEST (Theme, tabMovesTheVisibleFocusRingBetweenTextButtons)
+{
+    PaletteGuard restorePalette;
+    LuthierLookAndFeel theme;
+    juce::Component window;
+    juce::TextButton previous { "<" }, next { ">" };
+    window.setLookAndFeel (&theme);
+    window.setFocusContainerType (juce::Component::FocusContainerType::keyboardFocusContainer);
+    window.addAndMakeVisible (previous);
+    window.addAndMakeVisible (next);
+    previous.setExplicitFocusOrder (1);
+    next.setExplicitFocusOrder (2);
+    window.setSize (120, 44);
+    previous.setBounds (0, 0, 60, 44);
+    next.setBounds (60, 0, 60, 44);
+    window.addToDesktop (juce::ComponentPeer::windowIsTemporary);
+    window.setVisible (true);
+    window.toFront (true);
+
+    auto ringPixel = [] (juce::TextButton& button)
+    {
+        return button.createComponentSnapshot (button.getLocalBounds()).getPixelAt (30, 3);
+    };
+
+    for (auto id : { PaletteId::defaultDark, PaletteId::light, PaletteId::highContrast })
+    {
+        Palette::apply (AccessibilitySettings::buildPalette (id), false);
+        for (bool toggled : { false, true })
+        {
+            previous.setToggleState (toggled, juce::dontSendNotification);
+            next.setToggleState (toggled, juce::dontSendNotification);
+            previous.grabKeyboardFocus();
+            CHECK (previous.hasKeyboardFocus (false));
+            const auto focused = ringPixel (previous);
+            const auto unfocused = ringPixel (next);
+            CHECK (focused != unfocused);
+
+            previous.moveKeyboardFocusToSibling (true);
+            CHECK (next.hasKeyboardFocus (false));
+            CHECK (ringPixel (previous) == unfocused);
+            CHECK (ringPixel (next) == focused);
+            CHECK (previous.getToggleState() == toggled && next.getToggleState() == toggled);
+        }
+    }
+}
+
 LUTHIER_TEST (Theme, everyTextPairMeetsContrastOnTheThreePalettes)
 {
     // visual-polish.md 6.1: "Every pair still meets 4.5:1 for text", on Default,

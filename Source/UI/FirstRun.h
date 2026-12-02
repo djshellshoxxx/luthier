@@ -1,7 +1,7 @@
 #pragma once
 
-/*  First run, and "Restore first-run experience" (onboarding.md 5, 7, 8, 9, 12;
-    spec/TODO.md 14c).
+/*  First run and "Restore first-run experience" follow sections 5, 7, 8, 9
+    and 12 of spec/onboarding.md.
 
     Three things:
 

@@ -1,4 +1,5 @@
 #include "MidiProfiles.h"
+#include "MidiFileWriter.h"
 #include "../Support/UntrustedText.h"
 
 #include "../Support/MidiCapture.h"
@@ -1352,8 +1353,7 @@ juce::MemoryBlock exportToMemory (const MidiPerformance& source, const MidiExpor
         file.addTrack (buildEventTrack (performance, track, options, tempo, luthier, multiTrack));
 
     juce::MemoryOutputStream out;
-    file.writeTo (out, 1);
-    return out.getMemoryBlock();
+    return file.writeTo (out, 1) ? out.getMemoryBlock() : juce::MemoryBlock();
 }
 
 bool exportToFile (const MidiPerformance& performance, const MidiExportOptions& options,
@@ -1361,12 +1361,11 @@ bool exportToFile (const MidiPerformance& performance, const MidiExportOptions& 
 {
     const auto bytes = exportToMemory (performance, options);
 
-    destination.getParentDirectory().createDirectory();
-
-    juce::TemporaryFile temp (destination);
-
-    if (! temp.getFile().replaceWithData (bytes.getData(), bytes.getSize())
-          || ! temp.overwriteTargetFileWithTemporary())
+    const bool saved = ! bytes.isEmpty() && MidiFileWriter::replaceWith (destination, [&bytes] (juce::OutputStream& out)
+    {
+        return out.write (bytes.getData(), bytes.getSize());
+    });
+    if (! saved)
     {
         if (error != nullptr)
             *error = "Could not write " + destination.getFullPathName();
