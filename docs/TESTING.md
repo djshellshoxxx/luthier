@@ -107,3 +107,20 @@ covered by CTest.
 There is no separate benchmark harness. CPU measurements are tests that run only with
 `LUTHIER_PERF=1`, and an optimisation log is kept in `docs/perf/OPTIMISATION_LOG.md`.
 `scripts/perf_compare.py` compares performance logs.
+
+
+## Repeat a native regression
+
+After building `LuthierTests`, run a reproducible sequence of existing tests with
+the SoundGrind runner. Substitute the path to your test executable.
+
+```bash
+python scripts/soundgrind_stress.py --runner path/to/LuthierTests --suite ClockSync --rounds 30 --seed 75 --log clock-sync-run1.jsonl
+```
+
+Pass additional `--suite` filters to sample from them, or omit the option to repeat
+the whole suite. Each filter must match a test, and each executed round must report
+a positive test count. The seed controls the choice of filters with replacement.
+On headless Linux, `--xvfb` starts a virtual display for each child run. Use a
+fresh log path per campaign. The JSONL file contains failed selections, crashes,
+timeouts and assertion failures, and stays empty on success.
