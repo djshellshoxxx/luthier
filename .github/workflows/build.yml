@@ -317,6 +317,10 @@ jobs:
       # ---------------------------------------------------------- test
       - name: Unit tests (Unix)
         if: runner.os != 'Windows' && steps.build_unix.outcome == 'success' && !(inputs.test_shards > 0)
+        # Keep release jobs on their separately distributed shards. Each PR's
+        # Linux edition can run two isolated local processes on its compiled runner.
+        env:
+          TEST_SHARDS: ${{ runner.os == 'Linux' && github.event_name == 'pull_request' && github.head_ref != 'codex/luthier-pro-v01-release' && '2' || '1' }}
         run: scripts/ci_build.sh test
       - name: Unit tests (Windows)
         if: runner.os == 'Windows' && steps.build_windows.outcome == 'success' && !(inputs.test_shards > 0)
