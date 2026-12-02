@@ -1,0 +1,39 @@
+name: Verify release tooling
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - scripts/**
+      - .github/workflows/release.yml
+      - .github/workflows/release-tooling.yml
+  pull_request:
+    paths:
+      - scripts/**
+      - .github/workflows/release.yml
+      - .github/workflows/release-tooling.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release-scripts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify shell syntax, native shard accounting and release fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n scripts/agents/shards.sh
+          bash -n scripts/ci_build.sh
+          /usr/bin/python3 -c 'import yaml' || sudo apt-get install -y python3-yaml
+          gpg --version
+          /usr/bin/python3 -m unittest discover -s scripts -p 'test_*.py'
+          for suite in test_agent_shards test_ci_parallel_shards test_consolidate_qualified_beta test_publish_qualified_beta test_release_workflow_guards; do
+            /usr/bin/python3 -m unittest discover -s scripts/tests -p "${suite}.py"
+          done
