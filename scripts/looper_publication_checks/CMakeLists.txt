@@ -16,6 +16,7 @@ add_executable(looper_publication_checks ../recorder_checks/main.cpp "${INSTRUME
     "${ROOT}/Source/ReferencePedals/Services/AssetStore.cpp"
     "${ROOT}/Source/ReferencePedals/Common/PagedLooperCore.cpp"
     "${ROOT}/Source/Tests/RefPedalAssetStoreTests.cpp"
+    "${ROOT}/Source/Tests/RefPedalPagedLooperHistoryTests.cpp"
     "${ROOT}/Source/Tests/RefPedalLooperManifestPublicationTests.cpp"
     "${ROOT}/Source/Tests/RefPedalLooperStorageTests.cpp"
     "${ROOT}/Source/Tests/RefPedalLooperStorageDirectionTests.cpp"

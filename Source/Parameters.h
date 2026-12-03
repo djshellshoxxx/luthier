@@ -788,6 +788,15 @@ public:
         used after a preset load. */
     void applyAllNow();
 
+    /** Message-thread timer. Posting a JUCE message can block, so only the
+        message thread schedules the deferred rebuild. The audio thread publishes
+        selections under the engine lock and sets the pending flag. */
+    void schedulePendingStructuralUpdate()
+    {
+        if (structuralPending.load (std::memory_order_acquire))
+            triggerAsyncUpdate();
+    }
+
     /** True while a structural change is pending. */
     bool isStructuralChangePending() const noexcept { return structuralPending.load(); }
 
@@ -801,7 +810,14 @@ public:
     /** Runs a pending structural change now, on the calling (message) thread:
         a host that saves state straight after changing a guitar type must get
         the state that change produces, not the one before it. */
-    void flushPendingStructuralChange() { handleUpdateNowIfNeeded(); }
+    void flushPendingStructuralChange()
+    {
+        // An audio block can publish a selection before the timer posts its
+        // callback. Consume that selection even when no JUCE message exists.
+        cancelPendingUpdate();
+        if (structuralPending.load (std::memory_order_acquire))
+            handleAsyncUpdate();
+    }
 
     /** A preset has just written its pedal types AND their parameters: build
         those pedals keeping the parameters. The structural path otherwise

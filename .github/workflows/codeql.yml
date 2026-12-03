@@ -32,7 +32,7 @@ jobs:
   analyze:
     name: Analyze (C/C++)
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
 
@@ -40,16 +40,16 @@ jobs:
         uses: github/codeql-action/init@v3
         with:
           languages: c-cpp
+          build-mode: manual
 
       - name: Set up build dependencies and configure
         run: |
           sudo -E scripts/setup_linux.sh
           sudo chown -R "$USER" .
-          # setup_linux.sh bakes ccache in as the CMake compiler launcher when
-          # ccache is installed. Clear both launchers so ninja invokes the
-          # compilers directly, which CodeQL can trace (and which avoids the
-          # root-owned ccache dir permission error).
-          cmake -B build -DCMAKE_C_COMPILER_LAUNCHER= -DCMAKE_CXX_COMPILER_LAUNCHER=
+          # Keep the complete Pro engine, GUI and test translation units with
+          # release defines, but avoid optimizing code used only for extraction.
+          # The guard checks the generated commands, including JUCE's flags.
+          bash scripts/configure_codeql.sh
 
       - name: Build LuthierTests
         run: ninja -C build -j2 LuthierTests

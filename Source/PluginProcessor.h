@@ -9,6 +9,7 @@
 
 #include "LuthierEngine.h"
 #include "Parameters.h"
+#include "Support/EngineRenderContinuity.h"
 #include "Model/Playing/AssistDecisionLog.h"   // FEAT-ASSIST
 #include "Presets/PresetManager.h"
 #include "Support/MidiLearn.h"
@@ -1393,6 +1394,8 @@ private:
     std::array<bool, reference::ExtendedHostAutomationSnapshot::count> referenceExtendedHostIntentRetained {};
     std::array<float, reference::ExtendedHostAutomationSnapshot::count> referenceExtendedModelMirror {};
     std::atomic<uint32_t> referencePositionGestures { 0 };
+
+    EngineRenderContinuity engineContinuity;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LuthierAudioProcessor)
 };

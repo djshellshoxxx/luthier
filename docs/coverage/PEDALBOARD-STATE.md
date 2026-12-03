@@ -139,6 +139,21 @@ suite. This is functional evidence, not a performance measurement or proof of th
 earlier Windows timeout's cause. Windows/macOS integrated qualification and the
 hosted ThreadSanitizer run remain required.
 
+### Recovered generic history regression
+
+The generic accepted-layer undo/redo case from
+`b1b86117ce089df4ece26d3472e77430ee6093df` is now registered in
+`RefPedalPagedLooperHistoryTests.cpp` and the focused target. Its seed
+`0x5eeda11`, 100 actions, exact sample comparisons and layer/redo/fault assertions
+are unchanged. The new file uses real AssetStore and PagedLooperCore fixtures;
+existing allocator assertions and all production code are untouched.
+
+A fresh serial GNU 14.2 / JUCE 8.0.10 build at `-O0 -DNDEBUG`, with local GCC
+garbage-collector memory tuning, passed **34 tests / 17,619 checks / zero failures**
+on local commit `31f6e59c`. This adds 3,608 checks to the earlier 33-case result.
+No deferred model, gesture/conversion implementation or old transport schema was
+imported. The historical state branch retains unique work and remains preserved.
+
 ## Integration limits
 
 The focused harness does not establish full plugin build acceptance, actual-engine

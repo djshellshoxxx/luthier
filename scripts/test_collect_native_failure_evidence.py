@@ -210,7 +210,8 @@ class CiCallTests(unittest.TestCase):
     def run_ci(self, unit_exit, collector_exit=0, render_exit=None, operating_system='Darwin'):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder).resolve(); scripts=root/'scripts'; scripts.mkdir(); commands=root/'commands'; commands.mkdir()
-            shutil.copyfile(SCRIPT.with_name('ci_build.sh'), scripts/'ci_build.sh')
+            for name in ('ci_build.sh', 'ci-dependencies.env'):
+                shutil.copyfile(SCRIPT.with_name(name), scripts / name)
             helper=scripts/SCRIPT.name
             helper.write_text('import pathlib,sys\np=pathlib.Path(__file__).parent.parent/"calls"\nwith p.open("a") as f:f.write(sys.argv[1]+"\\n")\nraise SystemExit('+str(collector_exit)+' if sys.argv[1]=="collect" else 0)\n')
             for name,body in [('uname','echo '+operating_system),('cmake','case "$*" in *-DRENDER=*) exit '+str(render_exit or 0)+';; esac\nexit 0')]:
