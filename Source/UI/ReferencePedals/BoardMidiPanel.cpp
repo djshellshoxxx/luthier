@@ -78,7 +78,15 @@ BoardMidiPanel::BoardMidiPanel(BoardModel& m,juce::AudioProcessorValueTreeState*
 BoardMidiPanel::~BoardMidiPanel(){mappingPopup.close();buttonAttachments.clear();comboAttachments.clear();sliderAttachments.clear();viewport.setViewedComponent(nullptr,false);}
 void BoardMidiPanel::scalar(const char* key,const char* title,double lo,double hi,double value,double interval)
 {
-    auto* label=new juce::Label();widgets.add(label);content.addAndMakeVisible(label);label->setText(title,juce::dontSendNotification);label->setFont(12.f);label->setBounds(6,y,344,20);y+=20;
+    auto* label = new juce::Label();
+    widgets.add (label);
+    content.addAndMakeVisible (label);
+    label->setText (title, juce::dontSendNotification);
+    const auto font = juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 12.0f, juce::Font::plain)
+                          .withMetricsKind (juce::TypefaceMetricsKind::legacy);
+    label->setFont (juce::Font (font));
+    label->setBounds (6, y, 344, 20);
+    y += 20;
     auto* slider=new juce::Slider();widgets.add(slider);content.addAndMakeVisible(slider);slider->setTitle(title);slider->setRange(lo,hi,interval);slider->setSliderStyle(juce::Slider::LinearHorizontal);slider->setTextBoxStyle(juce::Slider::TextBoxRight,false,60,20);slider->setValue(value,juce::dontSendNotification);slider->setBounds(6,y,344,26);y+=30;
     const std::string k(key);slider->onValueChange=[this,slider,k]{juce::String reason;if(!model.apply(cmd::SetBoardParam{k,slider->getValue()},&reason))slider->setTooltip(reason);};
 }

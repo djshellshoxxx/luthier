@@ -619,7 +619,11 @@ LUTHIER_TEST (Reflow, noControlHangsOutsideItsParentAtAnyWidthOrScale)
                                                                     LuthierAudioProcessorEditor::minimumWidth,
                                                                     LuthierAudioProcessorEditor::minimumHeight);
 
-        CHECK_NEAR (editor->getTransform().getScaleFactor(), (float) expected, 1.0e-3f);
+        const auto transform = editor->getTransform();
+        CHECK_NEAR (transform.mat00, (float) expected, 1.0e-3f);
+        CHECK_NEAR (transform.mat11, (float) expected, 1.0e-3f);
+        CHECK_NEAR (transform.mat01, 0.0f, 1.0e-3f);
+        CHECK_NEAR (transform.mat10, 0.0f, 1.0e-3f);
     }
 
     AccessibilitySettings::get().setUiScale (originalScale);

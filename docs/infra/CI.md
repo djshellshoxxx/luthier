@@ -27,3 +27,25 @@ Each local shard has its own home, temporary directory and XDG settings. Headles
 Unix and Windows read their JUCE tag and CLAP extension commit from [ci-dependencies.env](../../scripts/ci-dependencies.env). The native source cache key includes that file and the JUCE and CLAP patch scripts. Compiler caches remain separate by platform, edition and LTO setting.
 
 The [build workflow](../../.github/workflows/build.yml), [PR verification](../../.github/workflows/pr-verification.yml) and [push cadence](../../.github/workflows/ci-cadence.yml) define the active jobs.
+
+## CodeQL extraction
+
+CodeQL builds the complete `LuthierTests` target with the Pro edition and GUI
+enabled. Its analysis-only configuration uses `-O0`, keeps `NDEBUG`, disables
+LTO and compiler launchers, and leaves the default C/C++ query suite intact.
+Native verification and release configurations retain their existing options.
+
+The setup uses `RelWithDebInfo` with explicit C/C++ flags because JUCE 8.0.10
+adds a later `-O3` to `Release` commands even when their CMake cache flags say
+`-O0`. Before compilation, `check_codeql_build.py` verifies the generated
+commands: every production `Source/` translation unit also appears in the test
+target, and its commands retain the Pro/GUI/release definitions without an
+optimizer, compiler cache or LTO. The guard covers the Monocypher dependency as
+well. This is a configuration check; a completed hosted CodeQL run is still the
+evidence that extraction, analysis and result upload succeeded.
+
+After dependency setup, reproduce that configuration with
+`bash scripts/configure_codeql.sh`. The regression suite
+`python3 -m unittest discover -s scripts -p 'test_codeql_build.py'` compiles a
+small CMake fixture and proves that JUCE's later `-O3`, missing production
+sources, changed release/edition definitions and compiler caches are rejected.

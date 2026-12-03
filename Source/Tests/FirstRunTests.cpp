@@ -1,14 +1,13 @@
 /*  First run, "Restore first-run experience" and the first-encounter hints
-    (onboarding.md 5, 7, 8, 9, 12; spec/TODO.md 14c).
+    (spec/onboarding.md, sections 5, 7, 8, 9 and 12).
 
     These write the user's real config files - ui.json and accessibility.json
     under Documents/Luthier/config - because that is where the behaviour lives.
     PreservedSettings puts both files, the in-memory settings and the locale
     back as they were, whatever the test did.
 
-    The last three tests need the integration edits (DiagnosticsPage's Restore
-    button, the hints in TunePanel and WorkshopPanel, the practice drawer in the
-    plugin state) and fail until they are in.
+    The last three tests exercise the Restore button in Diagnostics, the Tune
+    and Workshop hints, and the practice drawer in saved plug-in state.
 */
 
 #include "TestFramework.h"

@@ -73,3 +73,28 @@ LUTHIER_TEST (AudioFileWriter, finalizesAiffAndFlacWithTheRequestedEncoding)
         CHECK (std::abs (audio.getSample (0, 5) - 0.25f) < 1.0e-6f);
     }
 }
+
+#if JUCE_LINUX || JUCE_MAC
+#include "LimitedFileSizeProcess.h"
+
+LUTHIER_TEST (AudioFileWriter, aPositiveShortWritePreservesThePreviousRecording)
+{
+    const auto process = tests::runWithFileSizeLimit ("aPositiveShortWritePreservesThePreviousRecording", 6);
+    CHECK (process != tests::LimitedFileProcess::failed);
+    if (process != tests::LimitedFileProcess::runChecks) return;
+
+    juce::WavAudioFormat wav;
+    juce::AiffAudioFormat aiff;
+    juce::FlacAudioFormat flac;
+    const auto options = juce::AudioFormatWriterOptions {}.withSampleRate (48000).withNumChannels (2).withBitsPerSample (24);
+    juce::AudioBuffer<float> audio (2, 64);
+    audio.clear();
+    for (juce::AudioFormat* format : std::array<juce::AudioFormat*, 3> { &wav, &aiff, &flac })
+    {
+        juce::TemporaryFile take (format->getFileExtensions()[0]);
+        CHECK (take.getFile().replaceWithText ("prior"));
+        CHECK (writeAudioFile (take.getFile(), *format, options, audio, 64) != AudioFileWriteResult::success);
+        CHECK (take.getFile().loadFileAsString() == "prior");
+    }
+}
+#endif

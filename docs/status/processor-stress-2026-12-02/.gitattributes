@@ -1,0 +1,3 @@
+# Preserve the runner's original JSON line endings and console terminator.
+linux-pro-run-*.json -text whitespace=cr-at-eol
+linux-pro-run-*.log -text whitespace=-blank-at-eof

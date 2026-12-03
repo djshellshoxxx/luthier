@@ -8,6 +8,7 @@
 #include "ReferencePedals/BoardModel.h"
 #include "ReferencePedals/PedalRegistry.h"
 #include "Support/BoundedMidi.h"   // RT-SAFETY P1
+#include "Support/PreviewMidiQueue.h"
 #include "Updates/CrashWriter.h"   // SPEC-SWEEP: UT-16
 #include "Workshop/FamilyDefaults.h"   // guitar-illustration.md 12.3 (VISUAL-WORKSHOP-QA)
 #include "Presets/FactoryPresets.h"
@@ -15,6 +16,7 @@
 #include "Support/ErrorLog.h"
 #include "Support/HostClock.h"
 #include "Model/Guitar/BassDefaults.h"   // MODEL-GAPS
+#include <bitset>
 #include <set>
 #include "Presets/PresetLibrary.h"        // FEAT-BROWSER (preset-browser-previews.md)
 
@@ -30,6 +32,15 @@
 
 namespace luthier
 {
+
+struct LuthierAudioProcessor::PerformancePreviewState
+{
+    std::shared_ptr<const juce::MidiMessageSequence> auditionSequence; // audio thread
+    PreviewMidiQueue::FretOwners frets;                               // previewLock
+    std::atomic<uint32_t> requestedPanic { 0 }, appliedPanic { 0 };
+    std::atomic<uint32_t> unqueuedPanic { 0 }; // command FIFO was full at this boundary
+    uint32_t observedPanic = 0; // audio thread or quiescent prepare
+};
 
 namespace { thread_local const LuthierAudioProcessor* referenceRestoreWriter = nullptr; }
 
@@ -80,8 +91,11 @@ LuthierAudioProcessor::LuthierAudioProcessor()
       bridge (apvts, engine),
       presets (*this, apvts, engine, ranges),
       midiLearn (apvts),
-      snapshots (*this)
+      snapshots (*this),
+      performancePreview (std::make_shared<PerformancePreviewState>())
 {
+    static_assert (sizeof (performancePreview) == sizeof (auditionWaiting)
+                   && alignof (decltype (performancePreview)) == alignof (decltype (auditionWaiting)));
     // preset-browser-previews 3.2 (FEAT-BROWSER): a render instance built on the
     // preview worker leaves user-global state and the range source alone.
     const bool offlineConstruction = ScopedOfflineRenderConstruction::flag();
@@ -392,7 +406,9 @@ void LuthierAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
     // where a stale panic landed on the first note played after a reset and
     // made that render differ from every later one (Combo.determinism,
     // Combo.history). Audio is not running during prepare.
-    engineCommands.drain ([this] (const EngineCommand& c) { applyEngineCommand (c); });
+    auto& preview = *performancePreview;
+    preview.observedPanic = preview.requestedPanic.load (std::memory_order_acquire);
+    applyPendingEngineCommands();
 
     sessionRecorder.prepareForHost (sampleRate);
 
@@ -451,7 +467,14 @@ void LuthierAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
     sliceMidiOut.ensureSize ((size_t) BoundedMidi::kReserveBytes);
     liveMidiKept.ensureSize ((size_t) BoundedMidi::kReserveBytes);
     controllerScratch.ensureSize ((size_t) BoundedMidi::kReserveBytes);   // SPEC-SWEEP CT-4
-    previewMidi.ensureSize (8192);
+    {
+        // A host may reprepare directly or after a stop. Commands already queued
+        // belong to the previous render session, including input posted while stopped.
+        const juce::ScopedLock lock (previewLock);
+        previewMidi.clear();
+        preview.frets = {};
+        previewMidi.ensureSize (BoundedMidi::kReserveBytes);
+    }
     clockTransport.prepare (sampleRate);   // SPEC-SWEEP IR-16
     captureStringCount = -1;   // re-sent at the next drain
     diagnostics.prepare (sampleRate);
@@ -1901,14 +1924,24 @@ void LuthierAudioProcessor::processSlice (juce::AudioBuffer<float>& buffer, juce
 
     {
         const juce::ScopedTryLock sl (previewLock);
-
-        if (sl.isLocked() && ! previewMidi.isEmpty())
+        auto& preview = *performancePreview;
+        const auto requested = preview.requestedPanic.load (std::memory_order_acquire);
+        if (requested != preview.observedPanic)
         {
-            for (const auto metadata : previewMidi)
-                BoundedMidi::add (midiMessages, metadata.data, metadata.numBytes,
-                                       juce::jlimit (0, juce::jmax (0, numSamples - 1), metadata.samplePosition));
+            // Discard only what was carried across the boundary. This block's
+            // host/UI MIDI stays fresh even if engine admission fails again.
+            deferredEngineMidi.reset();
+            deferredDirectMidi.reset();
+            preview.observedPanic = requested;
+        }
 
-            previewMidi.clear();
+        // A zero-frame callback has no sample on which to render a gesture.
+        if (numSamples > 0 && sl.isLocked() && ! previewMidi.isEmpty())
+        {
+            // Controller processing has finished with its reserved scratch space.
+            const int dropped = PreviewMidiQueue::merge (previewMidi, midiMessages, controllerScratch, &preview.frets);
+            if (dropped > 0)
+                midiOverflowDrops.fetch_add (dropped, std::memory_order_relaxed);
         }
     }
 
@@ -2016,7 +2049,7 @@ void LuthierAudioProcessor::processSlice (juce::AudioBuffer<float>& buffer, juce
         // queued commands (UW-5), both after the bridge so they have the last word
         // for this block and neither is ever written from the message thread.
         controllerStage.applyPending (engine.getMidiInterpreter());
-        engineCommands.drain ([this] (const EngineCommand& c) { applyEngineCommand (c); });
+        applyPendingEngineCommands();
     }
 
     // The engine only ever writes the main output pair; every other bus belongs
@@ -2600,72 +2633,139 @@ void LuthierAudioProcessor::logMidiForDiagnostics (const juce::MidiBuffer& midi)
 }
 
 //==============================================================================
+namespace
+{
+// The existing sequence handles own these objects from startAudition until
+// the message thread retires them. Only the render thread touches held notes.
+class PreparedAudition final : public juce::MidiMessageSequence
+{
+public:
+    explicit PreparedAudition (juce::MidiMessageSequence phrase)
+        : juce::MidiMessageSequence (std::move (phrase)) {}
+
+    enum class Admission { accepted, dropped, retryRelease };
+
+    Admission emit (juce::MidiBuffer& midi, const juce::MidiMessage& message, int offset) const noexcept
+    {
+        const auto channel = (size_t) (message.getChannel() - 1);
+        if (message.isNoteOff() && ! held[channel].test ((size_t) message.getNoteNumber()))
+            return Admission::accepted; // Its attack was dropped, so this phrase owns no release.
+
+        if (! BoundedMidi::add (midi, message.getRawData(), message.getRawDataSize(), offset))
+            return BoundedMidi::isRelease (message.getRawData(), message.getRawDataSize())
+                       ? Admission::retryRelease : Admission::dropped;
+
+        if (message.isNoteOnOrOff())
+            held[channel].set ((size_t) message.getNoteNumber(), message.isNoteOn());
+        return Admission::accepted;
+    }
+
+    bool hasHeldNotes() const noexcept
+    {
+        return std::any_of (held.begin(), held.end(), [] (const auto& notes) { return notes.any(); });
+    }
+
+    bool releaseHeld (juce::MidiBuffer& midi) const noexcept
+    {
+        for (size_t channel = 0; channel < held.size(); ++channel)
+        {
+            if (held[channel].none())
+                continue;
+
+            for (size_t note = 0; note < held[channel].size(); ++note)
+                if (held[channel].test (note))
+                {
+                    const juce::uint8 off[] { (juce::uint8) (0x80 | channel), (juce::uint8) note, 0 };
+                    if (! BoundedMidi::add (midi, off, 3, 0))
+                        return false;
+                    held[channel].reset (note);
+                }
+        }
+        return true;
+    }
+
+private:
+    mutable std::array<std::bitset<128>, 16> held {};
+};
+}
+
 void LuthierAudioProcessor::startAudition (AuditionPhrase::Type type)
 {
     auditionType = type;
     uiState.auditionType = type;
 
     // Built here, handed over whole: the audio thread never sees it half-made.
-    auto sequence = std::make_shared<const juce::MidiMessageSequence> (AuditionPhrase::build (type, hostTempo.load()));
-    std::shared_ptr<const juce::MidiMessageSequence> displaced;
+    auto sequence = std::make_shared<PreparedAudition> (AuditionPhrase::build (type, hostTempo.load()));
+    std::shared_ptr<const juce::MidiMessageSequence> displaced, retired;
 
     {
         const juce::SpinLock::ScopedLockType sl (auditionLock);
+        retired = std::move (auditionRetired);
         displaced = std::move (auditionWaiting);
         auditionWaiting = std::move (sequence);
         auditionHasWaiting = true;
+        auditionActive.store (true);
     }
-
-    auditionActive.store (true);
 
     diagnostics.log (LogCategory::Engine, "audition started", samplePosition);
 }
 
 void LuthierAudioProcessor::stopAudition()
 {
-    if (! auditionActive.exchange (false))
-        return;
-
-    // Release anything the phrase left holding.
-    const juce::ScopedLock sl (previewLock);
-
-    for (int note = 0; note < 128; ++note)
-        previewMidi.addEvent (juce::MidiMessage::noteOff (1, note), 0);
+    // The audio thread owns the admitted notes and closes exactly those pitches.
+    auditionActive.store (false);
 }
 
 void LuthierAudioProcessor::processAuditionMidi (juce::MidiBuffer& midi, int numSamples)
 {
-    if (! auditionActive.load() || numSamples <= 0)
+    if (numSamples <= 0)
         return;
 
-    // A new phrase comes in at the block boundary; the old one is retired for
-    // the timer to free, so nothing is freed here.
+    auto& auditionSequence = performancePreview->auditionSequence;
+    // startAudition is the sole creator of these type-erased sequence handles.
+    const auto* phrase = static_cast<const PreparedAudition*> (auditionSequence.get());
+    if (! auditionActive.load())
+    {
+        if (phrase != nullptr && auditionEventIndex >= 0 && phrase->releaseHeld (midi))
+            auditionEventIndex = -1;
+        return;
+    }
+
     {
         const juce::SpinLock::ScopedTryLockType sl (auditionLock);
-
-        if (sl.isLocked() && auditionHasWaiting && auditionRetired == nullptr)
+        if (sl.isLocked() && auditionHasWaiting)
         {
+            // Same-sample attacks and releases share the backend scheduler. End
+            // the old phrase in its own block before starting its replacement.
+            if (phrase != nullptr && phrase->hasHeldNotes())
+            {
+                phrase->releaseHeld (midi);
+                return;
+            }
+            auditionEventIndex = -1;
+            if (auditionRetired != nullptr)
+                return;
+
             auditionRetired = std::move (auditionSequence);
             auditionSequence = std::move (auditionWaiting);
             auditionHasWaiting = false;
+            phrase = static_cast<const PreparedAudition*> (auditionSequence.get());
             auditionEventIndex = 0;
             auditionPositionSeconds = 0.0;
-            auditionEndSeconds = auditionSequence != nullptr ? auditionSequence->getEndTime() + 0.25 : 0.0;
+            auditionEndSeconds = phrase != nullptr ? phrase->getEndTime() + 0.25 : 0.0;
         }
     }
 
-    if (auditionSequence == nullptr)
+    if (phrase == nullptr || auditionEventIndex < 0)
         return;
-
-    const auto& phrase = *auditionSequence;
 
     const double blockSeconds = (double) numSamples / currentSampleRate;
     const double blockStart = auditionPositionSeconds;
     const double blockEnd = blockStart + blockSeconds;
 
-    while (auditionEventIndex < phrase.getNumEvents())
+    while (auditionEventIndex < phrase->getNumEvents())
     {
-        const auto* event = phrase.getEventPointer (auditionEventIndex);
+        const auto* event = phrase->getEventPointer (auditionEventIndex);
 
         if (event == nullptr)
         {
@@ -2680,40 +2780,64 @@ void LuthierAudioProcessor::processAuditionMidi (juce::MidiBuffer& midi, int num
 
         const int offset = juce::jlimit (0, numSamples - 1,
                                          (int) ((timestamp - blockStart) * currentSampleRate));
-        BoundedMidi::add (midi, event->message.getRawData(), event->message.getRawDataSize(), offset);
+        const auto admission = phrase->emit (midi, event->message, offset);
+        if (admission == PreparedAudition::Admission::retryRelease)
+        {
+            // Keep this exact event at the cursor until the host buffer admits
+            // it. Resuming here preserves spacing to the following phrase events.
+            auditionPositionSeconds = juce::jmax (blockStart, timestamp);
+            return;
+        }
+        if (admission == PreparedAudition::Admission::dropped)
+            midiOverflowDrops.fetch_add (1, std::memory_order_relaxed);
         ++auditionEventIndex;
     }
 
     auditionPositionSeconds = blockEnd;
 
-    if (auditionPositionSeconds >= auditionEndSeconds)
-        auditionActive.store (false);
+    if (auditionPositionSeconds >= auditionEndSeconds && phrase->releaseHeld (midi))
+    {
+        const juce::SpinLock::ScopedTryLockType sl (auditionLock);
+        if (sl.isLocked() && ! auditionHasWaiting)
+        {
+            auditionEventIndex = -1;
+            auditionActive.store (false);
+        }
+    }
 }
 
 //==============================================================================
 void LuthierAudioProcessor::triggerPreviewNote (int stringIndex, double fretPosition, double velocity)
 {
-    const auto& tuning = engine.getTuningEngine();
-    const double hz = tuning.computeFrequency (stringIndex, fretPosition);
-    const int note = juce::jlimit (0, 127, (int) std::round (hzToMidi (hz, tuning.getConcertA())));
+    if (! juce::isPositiveAndBelow (stringIndex, juce::jmin (16, kMaxStrings))
+        || ! std::isfinite (fretPosition) || ! std::isfinite (velocity))
+        return;
+
+    int note;
+    {
+        const juce::ScopedLock engineGuard (bridge.getEngineLock());
+        const auto& tuning = engine.getTuningEngine();
+        if (stringIndex >= tuning.getNumStrings())
+            return;
+        const double hz = tuning.computeFrequency (stringIndex, fretPosition);
+        note = juce::jlimit (0, 127, (int) std::round (hzToMidi (hz, tuning.getConcertA())));
+    }
 
     const juce::ScopedLock sl (previewLock);
 
     // Guitar-controller convention: channel = string + 1, so the note lands on the
     // string the user actually clicked rather than wherever the voicer would put it.
-    previewMidi.addEvent (juce::MidiMessage::noteOn (juce::jlimit (1, 16, stringIndex + 1), note,
-                                                     (float) juce::jlimit (0.05, 1.0, velocity)), 0);
+    const auto message = juce::MidiMessage::noteOn (juce::jlimit (1, 16, stringIndex + 1), note,
+                                                    (float) juce::jlimit (0.05, 1.0, velocity));
+    PreviewMidiQueue::pressFret (previewMidi, performancePreview->frets, message, midiOverflowDrops);
 }
 
 void LuthierAudioProcessor::releasePreviewNote (int stringIndex)
 {
-    const int note = engine.getStringMidiNote (stringIndex);
-
-    if (note < 0)
+    if (! juce::isPositiveAndBelow (stringIndex, juce::jmin (16, kMaxStrings)))
         return;
-
     const juce::ScopedLock sl (previewLock);
-    previewMidi.addEvent (juce::MidiMessage::noteOff (juce::jlimit (1, 16, stringIndex + 1), note), 0);
+    PreviewMidiQueue::releaseFret (previewMidi, performancePreview->frets, stringIndex + 1);
 }
 
 //==============================================================================
@@ -2725,7 +2849,7 @@ void LuthierAudioProcessor::playKeyboardNote (int midiNote, float velocity)
         return;
 
     const juce::ScopedLock sl (previewLock);
-    previewMidi.addEvent (juce::MidiMessage::noteOn (1, midiNote, juce::jlimit (0.05f, 1.0f, velocity)), 0);
+    PreviewMidiQueue::post (previewMidi, juce::MidiMessage::noteOn (1, midiNote, juce::jlimit (0.05f, 1.0f, velocity)), midiOverflowDrops);
 }
 
 void LuthierAudioProcessor::releaseKeyboardNote (int midiNote)
@@ -2734,7 +2858,7 @@ void LuthierAudioProcessor::releaseKeyboardNote (int midiNote)
         return;
 
     const juce::ScopedLock sl (previewLock);
-    previewMidi.addEvent (juce::MidiMessage::noteOff (1, midiNote), 0);
+    PreviewMidiQueue::postKeyboardRelease (previewMidi, performancePreview->frets, midiNote, midiOverflowDrops);
 }
 
 void LuthierAudioProcessor::playKeyboardChord (const juce::Array<int>& midiNotes, float velocity)
@@ -2743,7 +2867,7 @@ void LuthierAudioProcessor::playKeyboardChord (const juce::Array<int>& midiNotes
 
     for (int note : midiNotes)
         if (juce::isPositiveAndBelow (note, 128))
-            previewMidi.addEvent (juce::MidiMessage::noteOn (1, note, juce::jlimit (0.05f, 1.0f, velocity)), 0);
+            PreviewMidiQueue::post (previewMidi, juce::MidiMessage::noteOn (1, note, juce::jlimit (0.05f, 1.0f, velocity)), midiOverflowDrops);
 }
 
 void LuthierAudioProcessor::releaseKeyboardChord (const juce::Array<int>& midiNotes)
@@ -2752,7 +2876,7 @@ void LuthierAudioProcessor::releaseKeyboardChord (const juce::Array<int>& midiNo
 
     for (int note : midiNotes)
         if (juce::isPositiveAndBelow (note, 128))
-            previewMidi.addEvent (juce::MidiMessage::noteOff (1, note), 0);
+            PreviewMidiQueue::postKeyboardRelease (previewMidi, performancePreview->frets, note, midiOverflowDrops);
 }
 
 //==============================================================================
@@ -3122,15 +3246,23 @@ void LuthierAudioProcessor::stopAllPlayers()
 
 void LuthierAudioProcessor::panic()
 {
-    // SPEC-SWEEP (UW-5): the engine is the audio thread's; the release happens
-    // at the top of the next block rather than under its feet. The deferred
-    // panic command also stops the riff player (riff-library 5.3).
-    postEngineCommand (EngineCommand::make (EngineCommand::Type::panic));
+    stopPlayersAndPreview (true);
+}
 
-    stopEverythingButTheEngine();
+int LuthierAudioProcessor::getNumPendingEngineCommands() const noexcept
+{
+    const auto& state = *performancePreview;
+    const auto requested = state.requestedPanic.load();
+    return engineCommands.getNumPending()
+         + (state.unqueuedPanic.load() == requested && state.appliedPanic.load() != requested ? 1 : 0);
 }
 
 void LuthierAudioProcessor::stopEverythingButTheEngine()
+{
+    stopPlayersAndPreview (false);
+}
+
+void LuthierAudioProcessor::stopPlayersAndPreview (bool requestEnginePanic)
 {
     previewPlayer.panic();   // preset-browser-previews 4.1
     stopAudition();
@@ -3145,18 +3277,59 @@ void LuthierAudioProcessor::stopEverythingButTheEngine()
 
     const juce::ScopedLock sl (previewLock);
     previewMidi.clear();
+    performancePreview->frets = {};
+    if (requestEnginePanic)
+    {
+        // Preserve the normal order of panic against mute, detune and reset.
+        // The independent generation still guarantees it when the FIFO is full.
+        auto& state = *performancePreview;
+        const auto generation = state.requestedPanic.load (std::memory_order_relaxed) + 1u;
+        if (! engineCommands.push (EngineCommand::make (EngineCommand::Type::previewPanic, (int) generation)))
+            state.unqueuedPanic.store (generation, std::memory_order_relaxed);
+        state.requestedPanic.store (generation, std::memory_order_release);
+    }
 
     diagnostics.log (LogCategory::Engine, "panic", samplePosition);
 }
 
 //==============================================================================
 // SPEC-SWEEP (UW-5 / CB-17): the command queue's consumer, on the audio thread.
+void LuthierAudioProcessor::applyPendingEngineCommands() noexcept
+{
+    auto& state = *performancePreview;
+    engineCommands.drainWhile ([this, &state] (const EngineCommand& c)
+    {
+        if (c.type == EngineCommand::Type::previewPanic)
+        {
+            // The producer may have just posted the next boundary. Keep that
+            // marker and later commands in order until the next MIDI collection.
+            const auto ahead = (uint32_t) c.index - state.observedPanic;
+            if (ahead != 0 && ahead < (uint32_t { 1 } << 31))
+                return false;
+        }
+        applyEngineCommand (c);
+        return true;
+    });
+    if (state.observedPanic != state.appliedPanic.load (std::memory_order_relaxed))
+    {
+        applyEngineCommand (EngineCommand::make (EngineCommand::Type::panic));
+        state.appliedPanic.store (state.observedPanic, std::memory_order_release);
+    }
+}
+
 void LuthierAudioProcessor::applyEngineCommand (const EngineCommand& command) noexcept
 {
     const int numStrings = engine.getNumStrings();
 
     switch (command.type)
     {
+        case EngineCommand::Type::previewPanic:
+            // Only the generation observed before collecting this block's MIDI
+            // may run. A newer generation takes effect at the following boundary.
+            if ((uint32_t) command.index != performancePreview->observedPanic)
+                break;
+            performancePreview->appliedPanic.store (performancePreview->observedPanic, std::memory_order_release);
+            [[fallthrough]];
         case EngineCommand::Type::panic:
             engine.getRiffPlayer().stop();   // riff-library 5.3: stop the riff on panic (RT-safe: two atomic stores)
             engine.panic();

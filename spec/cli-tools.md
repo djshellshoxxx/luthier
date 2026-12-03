@@ -226,10 +226,10 @@ For a render:
    no events, also exits `1`.
 4. The engine runs in blocks of 512 samples. Rendered length is the end of the sequence
    (at least 0.25 s) plus the tail. Output is always stereo.
-5. The output format follows the extension: `.aiff` or `.aif` writes AIFF, `.flac`
-   writes FLAC, anything else writes WAV. The output file is deleted first if it exists
-   (`--no-clobber` applies to conversion only, not to rendering). The parent directory
-   is created.
+5. The output format follows the extension. `.aiff` or `.aif` writes AIFF, `.flac`
+   writes FLAC, and other extensions write WAV. The renderer creates the parent
+   directory as needed and replaces an existing file after the new audio file is
+   fully written. `--no-clobber` applies only to conversion.
 6. On success it prints the path, the length, rate, bit depth and the peak in dBFS, and
    exits `0`. If the file cannot be created or written, it exits `1`.
 

@@ -6,6 +6,7 @@
 #pragma once
 
 #include <juce_audio_formats/juce_audio_formats.h>
+#include "CheckedFileOutputStream.h"
 
 namespace luthier
 {
@@ -22,22 +23,9 @@ inline AudioFileWriteResult writeAudioFile (const juce::File& target, juce::Audi
     if (numSamples < 0 || numSamples > audio.getNumSamples())
         return AudioFileWriteResult::writeFailed;
 
-    // The writer owns the stream and may write its final bytes in its destructor.
-    // Flush before closing so a buffered write error reaches the caller as well.
-    struct CheckedOutput final : juce::FileOutputStream
-    {
-        CheckedOutput (const juce::File& file, bool& result) : FileOutputStream (file), flushed (result) {}
-        ~CheckedOutput() override
-        {
-            flush();
-            flushed = getStatus().wasOk();
-        }
-        bool& flushed;
-    };
-
     bool flushed = false;
     const juce::TemporaryFile temporary (target);
-    auto output = std::make_unique<CheckedOutput> (temporary.getFile(), flushed);
+    auto output = std::make_unique<CheckedFileOutputStream> (temporary.getFile(), flushed);
     if (! output->openedOk())
         return AudioFileWriteResult::cannotCreate;
 
