@@ -202,8 +202,8 @@ jobs:
           path: |
             ThirdParty/JUCE
             ThirdParty/clap-juce-extensions
-          # The pinned versions live in the CI scripts; changing them busts this.
-          key: thirdparty-${{ runner.os }}-${{ hashFiles('scripts/ci_build.sh', 'scripts/ci_build.ps1') }}
+          # Cache the pinned sources together with all patches CMake applies to them.
+          key: thirdparty-${{ runner.os }}-${{ hashFiles('scripts/ci-dependencies.env', 'scripts/patch_juce_*.py', 'scripts/patch_clap_*.py') }}
 
       - name: Fetch dependencies (Unix)
         if: runner.os != 'Windows'
@@ -240,6 +240,75 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: scripts/ci_build.ps1 -Step configure,build -Lto ${{ env.LTO }} -Edition ${{ matrix.edition }} -Jobs 4
+
+      - name: Processor stress qualification (combined candidates)
+        id: processor_stress
+        if: >-
+          runner.os == 'Linux' && github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          ((github.event.pull_request.number == 95 &&
+            github.head_ref == 'agents/luthier/testing/processor-stress') ||
+           (github.event.pull_request.number == 93 &&
+            github.head_ref == 'agents/luthier/gui/sizing-board'))
+        shell: bash
+        env:
+          LUTHIER_SOAK: '1'
+          # Five edited rates receive 18% each, just over 30 seconds per rate.
+          LUTHIER_STRESS_SECONDS: '167'
+        run: |
+          set -euo pipefail
+          out="$PWD/$BUILD_DIR/processor-stress"
+          mkdir -p "$out"
+          export LUTHIER_STRESS_JSON="$out/report.json"
+          LUTHIER_GIT_SHA=$(git rev-parse HEAD)
+          export LUTHIER_GIT_SHA
+          timeout --kill-after=10s 15m xvfb-run -a "$BUILD_DIR/LuthierTests_artefacts/$CONFIG/LuthierTests" ProcessorStress \
+            2>&1 | tee "$out/test.log"
+          jq -e '.finished == true and .pass == true and (.passes | length) == 6' "$LUTHIER_STRESS_JSON" >/dev/null
+
+      - name: Upload processor stress report
+        if: ${{ always() && (steps.processor_stress.outcome == 'success' || steps.processor_stress.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: processor-stress-${{ matrix.edition }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.BUILD_DIR }}/processor-stress/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Capture the native editor workflows for PR 93
+        id: ui_review
+        if: >-
+          runner.os == 'Linux' && matrix.edition == 'PAID' && github.event_name == 'pull_request' &&
+          github.event.pull_request.number == 93 && github.event.pull_request.head.repo.full_name == github.repository
+        shell: bash
+        run: |
+          set -euo pipefail
+          runner="$BUILD_DIR/LuthierTests_artefacts/$CONFIG/LuthierTests"
+          export LUTHIER_SCREENSHOTS="$PWD/$BUILD_DIR/ui-review"
+          mkdir -p "$LUTHIER_SCREENSHOTS"
+          xvfb-run -a -s '-screen 0 1920x1080x24' "$runner" sizingSweep ColumnShots GuiControlsShots | tee "$LUTHIER_SCREENSHOTS/tests.log"
+          python3 - <<'PYTHON'
+          import os, struct
+          from pathlib import Path
+          images = Path(os.environ['LUTHIER_SCREENSHOTS'])
+          for width, height in ((940, 564), (1200, 720), (1666, 1000)):
+              size = f'{width}x{height}'
+              required = [f'sizes_easy_{size}']
+              if width >= 1200:
+                  required.extend(f'advanced_{size}_{v}' for v in ('columns_top', 'columns_folded', 'columns_middle', 'workshop'))
+              if width <= 1200:
+                  required.extend((f'easy_{size}', f'workshop_easy_overlay_{size}'))
+              for name in required:
+                  data = (images / (name + '.png')).read_bytes()
+                  if data[:8] != bytes.fromhex('89504e470d0a1a0a') or struct.unpack('>II', data[16:24]) != (width, height):
+                      raise ValueError(f'Invalid editor image or dimensions for {name}')
+          PYTHON
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.ui_review.outcome != 'skipped' && steps.ui_review.outcome != ''
+        with:
+          name: editor-review-pro-linux-${{ github.run_id }}
+          path: ${{ env.BUILD_DIR }}/ui-review/
+          if-no-files-found: error
 
       # Run the known macOS release blockers first so their diagnostics are
       # available without waiting for the multi-hour complete suite. The full
@@ -317,6 +386,10 @@ jobs:
       # ---------------------------------------------------------- test
       - name: Unit tests (Unix)
         if: runner.os != 'Windows' && steps.build_unix.outcome == 'success' && !(inputs.test_shards > 0)
+        # Keep release jobs on their separately distributed shards. Each PR's
+        # Linux edition can run two isolated local processes on its compiled runner.
+        env:
+          TEST_SHARDS: ${{ runner.os == 'Linux' && github.event_name == 'pull_request' && github.head_ref != 'codex/luthier-pro-v01-release' && '2' || '1' }}
         run: scripts/ci_build.sh test
       - name: Unit tests (Windows)
         if: runner.os == 'Windows' && steps.build_windows.outcome == 'success' && !(inputs.test_shards > 0)

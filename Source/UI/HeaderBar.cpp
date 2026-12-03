@@ -83,6 +83,9 @@ HeaderBar::HeaderBar (LuthierAudioProcessor& p)
     panicButton.setColour (juce::TextButton::textColourOffId, Palette::warning);
     panicButton.onClick = [this] { processor.panic(); };
 
+    addAndMakeVisible (resetStopButton);
+    resetStopButton.onConfirmed = [this] { processor.resetAndStop(); refreshPresetDisplay(); };
+
     addAndMakeVisible (midiLearnButton);
     midiLearnButton.setTooltip ("Arm MIDI Learn, then click a control to assign it "
                                 "to the next CC you move (Ctrl+L)");
@@ -584,13 +587,13 @@ void HeaderBar::paint (juce::Graphics& g)
         // ---- logo: the brass headstock mark and the name in the display face ---------
         // (visual-polish.md 6.2 and 6.4, worklist item V). The window's own notch sits under
         // this strip, so the mark is drawn here, beside the name.
-        auto logoArea = getLocalBounds().withTrimmedLeft (22).withWidth (102);
+        auto logoArea = getLocalBounds().withTrimmedLeft (22).withWidth (102).withHeight (getHeight() / 2);
 
-        LuthierLookAndFeel::drawSignatureNotch (g, { logoArea.getX() - 4, (getHeight() - 28) / 2, 20, 28 }, Palette::accent);
+        LuthierLookAndFeel::drawSignatureNotch (g, { logoArea.getX() - 3, 2, 17, logoArea.getHeight() - 4 }, Palette::accent);
         logoArea.removeFromLeft (18);
 
         g.setColour (Palette::textPrimary);
-        g.setFont (Fonts::display (24.0f));
+        g.setFont (Fonts::display (19.0f));
         Fonts::drawTrackedText (g, "LUTHIER", logoArea, juce::Justification::centredLeft, 0.12f);
     }, true);
 
@@ -607,6 +610,8 @@ void HeaderBar::resized()
 
     // The LED sits in the very top-left corner of the window, outside the row flow.
     led.setBounds (4, 4, 14, 14);
+    // Share the reserved logo column; presets and transport controls keep their widths.
+    resetStopButton.setBounds (22, getHeight() / 2, 102, getHeight() / 2 - 2);
 
     bounds.removeFromLeft (20);            // clear the LED
     bounds.removeFromLeft (96 + 14);       // logo and the MIDI dot

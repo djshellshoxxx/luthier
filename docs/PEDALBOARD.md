@@ -42,19 +42,16 @@ The board can appear in two ways.
 
 <!-- Source/UI/ReferencePedals/BoardUiState.h:9 (windowMode default "popout"); Source/PluginEditor.cpp:1734-1740 (toggleReferenceBoard); Source/UI/ReferencePedals/BoardRoot.cpp:31,63 (Dock, Pop out, Keep on top buttons) -->
 
-**Window-height rule.** Docking needs an editor at least 840 pixels tall. If the editor
-is shorter, the dock request is refused with the message "A taller editor is needed for
-the docked pedalboard. The pop-out remains available." A docked board is also closed
-automatically if the editor is resized below 840 pixels. The board never overlays the
-main controls.
+**Docking on smaller screens.** Current source can dock at the minimum Easy editor size
+and at supported Advanced sizes. The strip reserves spare vertical space. If the instrument
+needs its minimum height, the open strip overlays its lower controls. **PEDALS** or
+**Ctrl+Shift+B** closes the strip and reveals them. Resizing the editor retains the dock,
+its saved height and the selected instrument mode. The toolbar wraps at supported editor
+widths. In a narrower pop-out it scrolls horizontally. **Fit** takes both canvas dimensions
+into account within the supported 50–200% zoom range. Larger boards remain scrollable.
 
-<!-- Source/PluginEditor.cpp:632-633 (close below 840), 1739 (dock only if height >= 840), 1761-1762 (refusal message) -->
-
-If the host does not allow floating windows, the board falls back to the dock when the
-editor is tall enough, and otherwise shows "Floating windows unavailable. Enlarge the
-editor to use the docked pedalboard."
-
-<!-- Source/PluginEditor.cpp:1752-1755 -->
+When a host cannot create a floating window, the board opens in the dock. The released
+Beta 3 binaries still require an editor at least 840 pixels tall for docking.
 
 When the board window is narrower than 760 pixels, the pedal browser on the left is
 hidden; use the **+ Add** button instead.

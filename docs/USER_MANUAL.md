@@ -72,6 +72,7 @@ Always visible, in both modes.
 | **File** | save, save as, open, import and export a preset; export audio, save the last MIDI take, export notation; open the preset and render folders; options; randomise; reset. |
 | **A / B** | two comparison slots. `A>B` copies the current one across. |
 | **Undo / Redo** | 200 steps. |
+| **Reset & Stop…** (current source) | open the confirmation below the logo. Choose Cancel to keep playing or confirm to stop playback and reset the settings. Undo restores the settings. |
 | **Panic** | stops every string immediately, and stops the tune, looper, backing track, metronome and progression (settings are left alone). |
 | **Learn** | arms MIDI Learn: the next control you click is assigned to the next CC you move. |
 | **?** | help. In Advanced mode it opens the HELP tab on the panel you were using; in Easy mode, the same help over the window. |
@@ -81,6 +82,23 @@ Always visible, in both modes.
 | **Workshop** | the Workshop bench: the WORKSHOP tab in Advanced mode, over the window in Easy mode. |
 
 A small dot beside the logo lights up when MIDI arrives.
+
+In current source builds, open **Workshop**, then **Guitar**. The model list uses
+the same instruments and edition choices as the header. Select a model to edit
+its parts on the bench. The family list lets you keep compatible parts and
+replace the others with family defaults. The first family change asks for
+confirmation. In **Advanced > LIVE**, the snapshot bank wraps into more rows
+on narrow panels. Scroll to reach later slots and hover over a pad for its name.
+To enter the bank from the keyboard, use **Ctrl+K** (**Cmd+K** on macOS), search
+for **LIVE**, choose the LIVE workspace result and press **Enter**. The bank has
+one keyboard focus stop: use the arrow keys to select a slot,
+**Home** or **End** to reach the first or last slot, and **Tab** or **Shift+Tab**
+to leave the bank. The selected slot scrolls into view. Screen readers can select
+each numbered slot and read its name, empty status and whether it is the current
+sound. Selecting a slot leaves the sound and saved snapshots unchanged; use the
+separate **Recall**, **Capture** or **Clear** buttons for those actions.
+**Shift+Tab** from Capture returns to the bank. Outside the bank, plain **Tab**
+keeps its existing Easy/Advanced shortcut.
 
 ---
 
@@ -459,6 +477,11 @@ PRIVACY, DIAGNOSTICS and FILE LOCATIONS.
 
 - Automatic checks on or off, beta releases on or off, a **Check now** button and
   the release notes.
+- **Download** saves the complete installer to Downloads and reports its filename.
+  Repeated or overlapping downloads use separate names and preserve existing files.
+- If the download cannot be saved safely, the page reports an error. Use
+  **Release notes** to open the release page and download through your browser,
+  where you can choose another folder.
 
 ### Privacy
 

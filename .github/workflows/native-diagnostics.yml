@@ -50,7 +50,7 @@ jobs:
           path: |
             ThirdParty/JUCE
             ThirdParty/clap-juce-extensions
-          key: thirdparty-${{ runner.os }}-${{ hashFiles('scripts/ci_build.sh', 'scripts/ci_build.ps1') }}
+          key: thirdparty-${{ runner.os }}-${{ hashFiles('scripts/ci-dependencies.env', 'scripts/patch_juce_*.py', 'scripts/patch_clap_*.py') }}
       - name: Fetch pinned dependencies
         shell: pwsh
         run: scripts/ci_build.ps1 -Step deps
@@ -124,7 +124,7 @@ jobs:
           path: |
             ThirdParty/JUCE
             ThirdParty/clap-juce-extensions
-          key: thirdparty-${{ runner.os }}-${{ hashFiles('scripts/ci_build.sh', 'scripts/ci_build.ps1') }}
+          key: thirdparty-${{ runner.os }}-${{ hashFiles('scripts/ci-dependencies.env', 'scripts/patch_juce_*.py', 'scripts/patch_clap_*.py') }}
       - name: Fetch pinned dependencies
         shell: bash
         run: scripts/ci_build.sh deps

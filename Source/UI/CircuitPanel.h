@@ -99,7 +99,7 @@ public:
 private:
     void showValue (float plain);
 
-    juce::ComboBox box;
+    ColumnParameterChoice box;
     juce::String labelText, paramId;
     juce::Array<double> values;
     juce::StringArray names;

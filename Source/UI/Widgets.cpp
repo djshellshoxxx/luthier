@@ -1,4 +1,5 @@
 #include "Widgets.h"
+#include "AdvancedColumn.h"
 #include "RangesUi.h"
 #include "UiPreferences.h"
 #include "../PluginProcessor.h"
@@ -976,6 +977,34 @@ void LuthierKnob::KnobSlider::mouseExit (const juce::MouseEvent& e)
 //==============================================================================
 //  LuthierChoice
 //==============================================================================
+void ColumnParameterChoice::parentHierarchyChanged()
+{
+    juce::ComboBox::parentHierarchyChanged();
+    const bool nowInColumn = findParentComponentOfClass<AdvancedColumn>() != nullptr;
+    if (inColumn != nowInColumn)
+    {
+        inColumn = nowInColumn;
+        setScrollWheelEnabled (inColumn);
+    }
+}
+
+void ColumnParameterChoice::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+{
+    if (inColumn)
+    {
+        // JUCE also registers the combo as a listener on its label. The label
+        // already forwards its wheel to this component with translated coordinates.
+        if (e.eventComponent != this)
+            return;
+        if (! WheelPassSlider::wheelAdjustsValue (e))
+        {
+            juce::Component::mouseWheelMove (e, wheel);
+            return;
+        }
+    }
+    juce::ComboBox::mouseWheelMove (e, wheel);
+}
+
 LuthierChoice::LuthierChoice (const juce::String& text)
     : labelText (text)
 {

@@ -54,8 +54,10 @@ public:
                                       const juce::File& downloads = getDownloadsFolder());
 
     /** Starts a download; `onDone` runs on the message thread. False if one is
-        already running. The file is written to a .part name and renamed only
-        when complete, so a cancelled or failed fetch leaves no half installer. */
+        already running. Each download owns a separate staging folder. Complete
+        bytes are published without replacing existing files; failures remove
+        only that download's staging. Filesystems that support neither exclusive
+        rename nor hard links are reported as a save error. */
     bool start (const juce::String& url, std::function<void (Outcome)> onDone,
                 const juce::File& downloads = getDownloadsFolder());
 

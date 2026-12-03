@@ -1,10 +1,125 @@
 #include "UpdateDownloader.h"
 
+#include <cerrno>
+#include <system_error>
+
+#if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #ifndef WIN32_LEAN_AND_MEAN
+  #define WIN32_LEAN_AND_MEAN
+ #endif
+ #include <windows.h>
+#else
+ #include <fcntl.h>
+ #include <stdio.h>
+ #include <sys/stat.h>
+ #include <unistd.h>
+#endif
+
 namespace luthier
 {
 
 namespace
 {
+    juce::String fileError (int code)
+    {
+        return juce::String (std::error_code (code, std::system_category()).message());
+    }
+
+    // createDirectory() accepts an already existing directory. Acquire a new
+    // directory atomically so cleanup can only remove this download's files.
+    struct DownloadStaging
+    {
+        juce::File directory;
+
+        ~DownloadStaging()
+        {
+            if (directory != juce::File())
+                directory.deleteRecursively();
+        }
+
+        bool create (const juce::File& downloads, juce::String& error)
+        {
+            for (int attempt = 0; attempt < 32; ++attempt)
+            {
+                const auto candidate = downloads.getChildFile (".Luthier-download-" + juce::Uuid().toString());
+               #if JUCE_WINDOWS
+                const bool created = CreateDirectoryW (candidate.getFullPathName().toWideCharPointer(), nullptr) != 0;
+                const auto code = created ? 0 : (int) GetLastError();
+                const bool collision = code == ERROR_ALREADY_EXISTS || code == ERROR_FILE_EXISTS;
+               #else
+                const bool created = ::mkdir (candidate.getFullPathName().toRawUTF8(), 0700) == 0;
+                const auto code = created ? 0 : errno;
+                const bool collision = code == EEXIST;
+               #endif
+                if (created)
+                {
+                    directory = candidate;
+                    return true;
+                }
+
+                if (! collision)
+                {
+                    error = "Could not create a download staging folder: " + fileError (code) + ".";
+                    return false;
+                }
+            }
+
+            error = "Could not reserve a separate folder for this download.";
+            return false;
+        }
+    };
+
+    enum class Publication { succeeded, collision, failed };
+
+    Publication publishWithoutReplacing (const juce::File& source, const juce::File& destination, int& code)
+    {
+       #if JUCE_WINDOWS
+        // Both paths are on the Downloads volume. No replace or cross-volume
+        // copy flag: the complete closed file must appear without a partial copy.
+        if (MoveFileExW (source.getFullPathName().toWideCharPointer(),
+                         destination.getFullPathName().toWideCharPointer(), MOVEFILE_WRITE_THROUGH) != 0)
+            return Publication::succeeded;
+
+        code = (int) GetLastError();
+        return code == ERROR_FILE_EXISTS || code == ERROR_ALREADY_EXISTS
+                   ? Publication::collision : Publication::failed;
+       #else
+        const auto from = source.getFullPathName().toUTF8();
+        const auto to = destination.getFullPathName().toUTF8();
+       #if JUCE_LINUX
+        if (::renameat2 (AT_FDCWD, from.getAddress(), AT_FDCWD, to.getAddress(), RENAME_NOREPLACE) == 0)
+            return Publication::succeeded;
+        code = errno;
+       #elif JUCE_MAC
+        if (::renamex_np (from.getAddress(), to.getAddress(), RENAME_EXCL) == 0)
+            return Publication::succeeded;
+        code = errno;
+       #else
+        code = ENOTSUP;
+       #endif
+
+        if (code == EEXIST)
+            return Publication::collision;
+
+        // Some filesystems lack exclusive rename. A hard link also publishes
+        // the already complete bytes without replacing a name. If neither is
+        // supported, fail rather than introducing a check-then-overwrite race.
+        if (code == ENOSYS || code == EINVAL || code == ENOTSUP || code == EOPNOTSUPP)
+        {
+            if (::link (from.getAddress(), to.getAddress()) == 0)
+                return Publication::succeeded;
+            code = errno;
+            if (code == EEXIST)
+                return Publication::collision;
+        }
+
+        return Publication::failed;
+       #endif
+    }
+
     struct UrlFetcher final : UpdateDownloader::Fetcher
     {
         bool fetch (const juce::String& url, juce::OutputStream& out,
@@ -122,9 +237,11 @@ UpdateDownloader::Outcome UpdateDownloader::downloadNow (const juce::String& url
         return outcome;
     }
 
-    const auto destination = destinationFor (url, downloads);
-    const auto part = destination.getSiblingFile (destination.getFileName() + ".part");
-    part.deleteFile();
+    DownloadStaging staging;
+    if (! staging.create (downloads, outcome.error))
+        return outcome;
+
+    const auto part = staging.directory.getChildFile ("download.part");
 
     bool ok = false;
 
@@ -142,18 +259,44 @@ UpdateDownloader::Outcome UpdateDownloader::downloadNow (const juce::String& url
         ok = ok && ! out.getStatus().failed();
     }
 
-    if (! ok || ! part.moveFileTo (destination))
+    if (! ok)
     {
-        part.deleteFile();
-
         if (outcome.error.isEmpty())
             outcome.error = "The download failed.";
-
         return outcome;
     }
 
-    outcome.succeeded = true;
-    outcome.file = destination;
+    // Choose after fetching, then let the filesystem refuse any later collision.
+    // File::moveFileTo deletes its destination, so it cannot be used here even
+    // after an exists() check. Only our owned staging directory is ever removed.
+    auto destination = destinationFor (url, downloads);
+    const auto baseName = destination.getFileNameWithoutExtension();
+    const auto extension = destination.getFileExtension();
+
+    for (int attempt = 0; attempt < 32; ++attempt)
+    {
+        int code = 0;
+        const auto published = publishWithoutReplacing (part, destination, code);
+        if (published == Publication::succeeded)
+        {
+            outcome.succeeded = true;
+            outcome.file = destination;
+            return outcome;
+        }
+
+        if (published == Publication::failed)
+        {
+            outcome.error = "Could not safely save the downloaded installer without replacing another file: "
+                          + fileError (code) + ". Open Release notes to download with your browser.";
+            return outcome;
+        }
+
+        // A concurrent writer (or a dangling link) claimed that name. A fresh
+        // suffix avoids repeatedly selecting an apparently absent linked path.
+        destination = downloads.getChildFile (baseName + " (" + juce::Uuid().toString() + ")" + extension);
+    }
+
+    outcome.error = "Could not reserve a new installer name; existing downloads were left unchanged.";
     return outcome;
 }
 

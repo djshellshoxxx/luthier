@@ -2045,6 +2045,24 @@ LUTHIER_TEST (Editor, theLiveTabEditsTheSnapshotBankAndTheSetlist)
                  + " cells for " + juce::String (SnapshotBank::kMaxSnapshots) + " snapshots");
 
     //--------------------------------------------------------------------------
+    // Through the normal workspace entry point all rows have room, including in
+    // a narrower workspace whose remaining controls need the vertical viewport.
+    for (const int width : { 1200, 1600 })
+    {
+        panel.setSize (width, 680);
+        CHECK (grid->getHeight() == SnapshotGrid::preferredHeightForWidth (grid->getWidth()));
+        CHECK (grid->getHeight() >= SnapshotGrid::kRows * SnapshotGrid::kMinPadHeight);
+        auto* viewport = live->findParentComponentOfClass<juce::Viewport>();
+        CHECK (viewport != nullptr);
+        if (viewport != nullptr)
+        {
+            CHECK (live->getHeight() >= live->getPreferredHeightForWidth (live->getWidth()));
+            viewport->setViewPosition (0, live->getHeight());
+            CHECK (viewport->getViewPositionY() > 0);
+            viewport->setViewPosition (0, 0);
+        }
+    }
+
     // Clicking a cell selects the slot under it, and the slots are distinct.
     grid->setSize (320, 160);
 

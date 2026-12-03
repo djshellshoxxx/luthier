@@ -6,8 +6,12 @@ on:
   # Manual only since 2026-09-26: ci-cadence.yml builds Linux on every push.
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
-  group: ci-${{ github.ref }}
+  # The push cadence and the manual package job must not cancel each other.
+  group: manual-linux-package-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

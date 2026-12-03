@@ -255,3 +255,32 @@ LUTHIER_TEST (StateModel, aProgramChangeRightAfterAStateRestoreDoesNotWipeIt)
 }
 
 //=======================================================================
+LUTHIER_TEST (StateModel, advancedSectionFoldsFollowThePresetAndHostSession)
+{
+    LuthierAudioProcessor processor;
+    processor.prepareToPlay (kSr, kBlock);
+    auto& presets = processor.getPresetManager();
+    auto& folds = presets.getColumnSections();
+    const auto expanded = presets.toVar ("Earlier layout");
+    CHECK (! expanded.hasProperty (AdvancedSectionState::property));
+
+    folds.setCollapsed (AdvancedSection::microphones, true);
+    folds.setCollapsed (AdvancedSection::body, true);
+    const int savedMask = folds.getMask();
+    const auto folded = presets.toVar ("Folded layout");
+    CHECK ((int) folded.getProperty (AdvancedSectionState::property, 0) == savedMask);
+    juce::MemoryBlock session;
+    processor.getStateInformation (session);
+
+    CHECK (presets.fromVar (expanded));
+    CHECK (folds.getMask() == 0);
+    CHECK (presets.fromVar (folded));
+    CHECK (folds.getMask() == savedMask);
+    // A sound-only A/B or undo restore leaves the open editor's layout alone.
+    CHECK (presets.fromVar (expanded, false));
+    CHECK (folds.getMask() == savedMask);
+    processor.resetEverything();
+    CHECK (folds.getMask() == 0);
+    processor.setStateInformation (session.getData(), (int) session.getSize());
+    CHECK (folds.getMask() == savedMask);
+}
