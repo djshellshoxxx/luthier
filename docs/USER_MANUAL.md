@@ -477,6 +477,11 @@ PRIVACY, DIAGNOSTICS and FILE LOCATIONS.
 
 - Automatic checks on or off, beta releases on or off, a **Check now** button and
   the release notes.
+- **Download** saves the complete installer to Downloads and reports its filename.
+  Repeated or overlapping downloads use separate names and preserve existing files.
+- If the download cannot be saved safely, the page reports an error. Use
+  **Release notes** to open the release page and download through your browser,
+  where you can choose another folder.
 
 ### Privacy
 

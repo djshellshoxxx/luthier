@@ -15,9 +15,10 @@ for their evidence.
 - That candidate passed all six Free/Pro Linux, Windows and macOS jobs, format
   validators, focused checks and CodeQL. Separate post-merge
   [Linux CI](https://github.com/djshellshoxxx/luthier/actions/runs/47021329033) and
-  [CodeQL](https://github.com/djshellshoxxx/luthier/actions/runs/47021329229) remain
-  qualification records to inspect. Both Linux builds and early regressions passed;
-  full suites and analysis were still running at this update.
+  [CodeQL](https://github.com/djshellshoxxx/luthier/actions/runs/47021329229) now include fresh post-merge passes. Linux Free passed 3,059 tests / 16,460,412
+  checks; Linux Pro passed 3,077 / 16,461,273. Both passed VST3 pluginval and CLAP
+  validation (34 passed, zero failed, one warning, nine skipped). CodeQL completed
+  successfully. Follow-on Cadence/macOS/possible Windows jobs remain separate gates.
 - Published Beta 3 binaries remain at 3078f78b2352a188741d083e3349d1f59a7c52b0.
   New source does not update that release or establish binary qualification.
 - Coordinator owns remote updates and merges. Workers use isolated worktrees with
@@ -29,22 +30,34 @@ for their evidence.
 
 Existing [PR #93](https://github.com/djshellshoxxx/luthier/pull/93),
 agents/luthier/gui/sizing-board, is the consolidation lane. The previously published
-88e55bc2f6054a577b115c49d25d1e5b9c927bec tree includes the reviewed GUI/LIVE and
-verified-asset changes, master, and original #92/#94 tips. This continuation additionally
-preserves these reviewed heads as merge ancestors:
+4a931ba2fb3a0dc099c90a0d887c2d598065ccde has tree
+fd16ef9d62c4f3ea9a4e61b492c6f5179152eeaa. It includes the reviewed GUI/LIVE and
+verified-asset changes, master, original #92/#94 tips and recovered history test.
+Its parents are the prior GUI/storage head 88e55bc2 and these three reviewed heads:
 
 | PR / preserved head | Evidence | Outstanding gate |
 |---|---|---|
-| [#96](https://github.com/djshellshoxxx/luthier/pull/96), 4995cf7bdbdc5343674f4c58632f7a981738eae5 | Eight CodeQL regression tests passed independently. Its real-project generated-command guard passed in hosted CodeQL. Fresh hosted tooling passed all 193 tests, including GPG signing fixtures. | CodeQL extraction/analysis/upload and the six native jobs are separate pending results. |
+| [#96](https://github.com/djshellshoxxx/luthier/pull/96), 4995cf7bdbdc5343674f4c58632f7a981738eae5 | Eight CodeQL regression tests passed independently. Its real-project generated-command guard passed in hosted CodeQL. Fresh hosted tooling passed all 193 tests, including GPG signing fixtures. | The full CodeQL extraction build completed and analysis/upload are pending. Windows Free and Linux Pro completed builds and early regressions; the six-job matrix remains a separate pending result. |
 | [#95](https://github.com/djshellshoxxx/luthier/pull/95), dcebe39b4667301f2d4ff9dc8699a1d608a90a76 | Independent source review; five native jobs passed. Rerun macOS Pro completed its build and entered early tests. | Complete [46965378044](https://github.com/djshellshoxxx/luthier/actions/runs/46965378044), then qualify the combined source. The continuity member changes the processor's private size; never mix stale objects. |
 | [#98](https://github.com/djshellshoxxx/luthier/pull/98), 4dda3c7bb5f6eb0d3ec9c647b67d501640253503 | Independent review of the test-only change; five native jobs passed. Rerun macOS Pro completed its build and entered early tests. | Complete [46882677722](https://github.com/djshellshoxxx/luthier/actions/runs/46882677722). Normal race stress is distinct from sanitizer proof. |
 | GUI #92/#94, 06799719bad9075c0661cfe80308bddef746ba88 and 4de70f6fce1b082180975932cd8793f05681fe23 | Both complete tips are ancestors of #93. Earlier exact GUI head 294b2520 passed 3 screenshot suites / 203 checks; all 65 PNGs decoded and representative layouts were inspected. | Fresh native tests and images on the combined head. Earlier Windows Free looper failures and cancelled macOS Pro are not relabeled as passes. |
+
+This continuation adds the independently reviewed download-preservation repair below.
+Fetch the current PR head before qualification; the earlier 4a931ba2 run cannot
+qualify subsequently added source. The local GUI build remains frozen at 8fee2f52,
+whose tree exactly equals 4a931ba2, until a coordinated incremental rebuild.
 
 The only #95 merge conflict was adjacent workflow steps. Both processor stress and
 GUI screenshot qualification are retained. The original 167-second, six-pass Linux
 Free/Pro processor campaign now also runs on same-repository #93 at its exact named
 branch, alongside the original #95 condition. No timing gate, query suite, edition or
 native platform job was removed. All six platform/edition jobs remain mandatory.
+
+The initial combined-head runs are [native 47031496403](https://github.com/djshellshoxxx/luthier/actions/runs/47031496403),
+[CodeQL 47031496335](https://github.com/djshellshoxxx/luthier/actions/runs/47031496335),
+[tooling 47031496309](https://github.com/djshellshoxxx/luthier/actions/runs/47031496309)
+and [quick 47031496302](https://github.com/djshellshoxxx/luthier/actions/runs/47031496302).
+They were queued at the last observation; obtain fresh runs for any newer head.
 
 Original PR reruns use historical merge bases; they do not prove integration with
 newer master. Fetch the latest #93 head and check its exact complete matrix before
@@ -76,6 +89,38 @@ API, state format, callback path or timeout changed.
   unconfirmed; native Windows/macOS qualification is still required.
 
 Details: [state/asset coverage](../coverage/PEDALBOARD-STATE.md).
+
+### Download preservation
+
+`UpdateDownloader` deleted a predictable `.part` path and JUCE's final move deleted
+any destination created while fetching. The repair acquires a unique staging
+directory atomically, closes the completed stream, then publishes without replacing
+an existing name. Definite name collisions retry; only owned staging is cleaned.
+Linux/macOS can use a non-overwriting hard link when exclusive rename is unsupported.
+Filesystems supporting neither operation report a save error and direct the user
+to the existing Release notes/browser path; no unsafe check-then-rename fallback.
+Windows uses a same-volume move without replacement or copy flags.
+
+- Five deterministic native regressions reproduce partial-file deletion on success
+  and failure, late file/directory replacement, and overlapping download loss.
+- Original writer: five cases / 33 checks / 13 failures. Repaired writer: the same
+  five compiled test/main/JUCE objects, 33 checks / zero failures. An independent
+  worker reran both binaries and verified the shared object hashes. GNU 14.2,
+  `-O0 -DNDEBUG`, freshly built normally patched JUCE 8.0.10; functional evidence.
+- A sixth Unix regression forces native collision retry using a dangling symlink.
+  Its full test translation unit was externally killed during compilation, with no
+  C++ diagnostic. A monitored retry sampled 141,020 KiB RSS and at least 1.16 GiB
+  reported available memory; the kill's cause is unproven. The writer itself then
+  compiled successfully at 182,508 KiB maximum child RSS. Do not relabel the sixth
+  case as executed or infer an OOM cause from the signal alone.
+- Independent source review approved native declarations, ownership, error paths,
+  test coverage and the existing browser recovery control. Windows/macOS native
+  execution and the sixth case remain required gates. Run normal `LuthierTests Updates`
+  on the final combined source; five-case component results are not a full suite.
+
+The new regressions are in `Source/Tests/UpdateDownloaderTests.cpp`; the existing
+installer tests and assertions are retained. No network policy, signature, activation,
+parameter, audio callback, or release artifact changes are part of this repair.
 
 ### LIVE snapshot selection
 
@@ -109,8 +154,8 @@ Fresh [hosted tooling](https://github.com/djshellshoxxx/luthier/actions/runs/470
 passed 193 tests on 4995cf7b. Earlier local 183/185 results included two GPG-agent
 socket failures; hosted signing fixtures passed. The
 [CodeQL run](https://github.com/djshellshoxxx/luthier/actions/runs/47024450721)
-passed real-project setup/guard and was compiling, so the earlier 150-minute timeout
-is not yet closed. Focused sanitizer and native matrix results remain separate.
+passed real-project setup/guard and completed its full target build before entering
+analysis. The earlier 150-minute timeout is not closed until analysis/upload complete. Focused sanitizer and native matrix results remain separate.
 
 ## Preserved scope and remaining release gates
 
@@ -135,6 +180,23 @@ definition, physical listening, DAW/interface soak, clean installation/recall an
 controller acceptance remain open. Windows signing and macOS notarization need
 configured identities. Existing callback try-locks remain.
 
+## Local resource checkpoint
+
+The active coherent GUI build retains all production/JUCE/header-check objects.
+An independently reviewed earlier-runner plan preserves the original link ordering,
+normal TestMain, allocation and lock interposers, X-atom initializer and Resources,
+while selecting the requested LIVE/Theme/Search/lifecycle/retirement/processor and
+installer cases. Its output is separate from the full LuthierTests target; neither
+successful linking nor execution is claimed at this checkpoint.
+
+Disk capacity required retiring the completed, clean local assets, CI-review and
+LIVE-access worktrees. Their implementation commits remain preserved; original
+asset/native objects, binaries, logs and CI configure evidence were archived with
+SHA-256 manifests under `evidence/retired-worktrees` in the coordinator scratch root.
+Active GUI/download worktrees and canonical patched JUCE were retained. No remote
+branch or PR was deleted. Continue with one compiler, resource guards, and exact
+source/tree checks; unrelated projects and their artifacts are outside this cleanup.
+
 ## Reproduction and execution-ready handoff
 
 Read CONTRIBUTING.md and scripts/agents/README.md. Use pinned JUCE 8.0.10 with the
@@ -154,7 +216,10 @@ build-looper/looper_publication_checks
 Continue as integration coordinator: fetch master and current #93/#95/#96/#98 heads;
 read this handoff, reconcile live checks against exact SHAs, and finish the combined
 coherent build. Run SnapshotGridAccessibility, existing LIVE/Theme/Search/lifecycle
-cases, processor stress, retirement and the full required native matrix/validators.
+cases, all six new download cases where supported, processor stress, retirement
+and the full required native matrix/validators. Preserve the frozen GUI build until
+its owner can switch source and rebuild coherently; the download repair needs its
+one production object and newly registered test object in that subsequent build.
 Audit any failure, repair it without relaxing gates, independently review and retest.
 Merge only qualified candidates, verify the resulting tree and integrated checks,
 then consolidate redundant PRs/refs without losing unique or deferred work. Use
