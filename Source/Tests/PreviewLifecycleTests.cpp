@@ -2,6 +2,7 @@
 #include "../PluginProcessor.h"
 #include "../Support/BoundedMidi.h"
 #include <memory>
+#include <thread>
 
 using namespace luthier;
 
@@ -271,4 +272,177 @@ LUTHIER_TEST (AuditionPlayback, aRejectedAttackDoesNotOwnAHostNoteAtTheSameAddre
     rig.processor->stopAudition();
     rig.render();
     CHECK (rig.note() == note);
+}
+
+LUTHIER_TEST (FretAndPanicOwnership, releaseBeforeFirstRenderEndsTheFretGesture)
+{
+    PreviewRig rig;
+    rig.processor->triggerPreviewNote (0, 5.5, 0.8);
+    rig.processor->releasePreviewNote (0);
+    rig.render();
+    CHECK (rig.note() < 0);
+}
+
+LUTHIER_TEST (FretAndPanicOwnership, releasingAnOldFretLeavesTheNewHostPitchOnItsString)
+{
+    PreviewRig rig;
+    rig.processor->triggerPreviewNote (0, 5.5, 0.8);
+    rig.render();
+    CHECK (rig.note() >= 0 && rig.note() != 73);
+    rig.midi.addEvent (juce::MidiMessage::noteOn (1, 73, 0.7f), 0);
+    rig.render();
+    CHECK (rig.note() == 73);
+    rig.processor->releasePreviewNote (0);
+    rig.render();
+    CHECK (rig.note() == 73);
+}
+
+LUTHIER_TEST (FretAndPanicOwnership, panicSeparatesEarlierAndLaterExcludedCallbacks)
+{
+    PreviewRig rig;
+    juce::WaitableEvent locked, unlock;
+    std::thread owner ([&]
+    {
+        const juce::ScopedLock guard (rig.processor->getParameterBridge().getEngineLock());
+        locked.signal();
+        unlock.wait (10000);
+    });
+    const bool acquired = locked.wait (3000);
+    CHECK (acquired);
+    if (acquired)
+    {
+        rig.processor->playKeyboardNote (72, 0.8f);
+        rig.block();
+        CHECK (rig.note() < 0);
+        rig.processor->panic();
+        rig.midi.addEvent (juce::MidiMessage::noteOn (2, 61, 0.7f), 0);
+        rig.block();
+    }
+    unlock.signal();
+    owner.join();
+    rig.render();
+    CHECK (rig.note() < 0);
+    CHECK (rig.processor->getEngine().getStringMidiNote (1) == 61);
+}
+
+LUTHIER_TEST (FretAndPanicOwnership, rejectedFretLeavesAnExistingHostUnisonAlone)
+{
+    PreviewRig rig;
+    const auto& tuning = rig.processor->getEngine().getTuningEngine();
+    const int note = (int) std::round (hzToMidi (tuning.computeFrequency (0, 5.5), tuning.getConcertA()));
+    rig.midi.addEvent (juce::MidiMessage::noteOn (1, note, 0.7f), 0);
+    rig.render();
+    CHECK (rig.note() == note);
+
+    const int before = rig.processor->getMidiOverflowDropCount();
+    rig.processor->triggerPreviewNote (0, 5.5, 0.8);
+    rig.fillHostWithReleases();
+    rig.block();
+    CHECK (rig.processor->getMidiOverflowDropCount() > before);
+    rig.processor->releasePreviewNote (0);
+    rig.render();
+    CHECK (rig.note() == note);
+}
+
+LUTHIER_TEST (FretAndPanicOwnership, droppedFretRetriggerStillReleasesItsEarlierPitch)
+{
+    PreviewRig rig;
+    rig.processor->triggerPreviewNote (0, 5.5, 0.8);
+    rig.render();
+    const int first = rig.note();
+    CHECK (first >= 0);
+
+    rig.processor->triggerPreviewNote (0, 7.5, 0.8);
+    rig.processor->releasePreviewNote (0);
+    rig.fillHostWithReleases();
+    rig.block();
+    CHECK (rig.note() == first);
+    rig.render();
+    CHECK (rig.note() < 0);
+}
+
+LUTHIER_TEST (FretAndPanicOwnership, panicSurvivesFullCommandQueueAndEmptyMidiCallback)
+{
+    PreviewRig rig;
+    rig.processor->playKeyboardNote (72, 0.8f);
+    rig.render();
+    CHECK (rig.note() == 72);
+
+    const auto command = EngineCommand::make (EngineCommand::Type::stringDetune, 1, 0.0f);
+    int filled = 0;
+    while (rig.processor->postEngineCommand (command))
+        ++filled;
+    CHECK (filled > 0);
+    rig.processor->panic();
+    CHECK (rig.processor->getNumPendingEngineCommands() == filled + 1);
+    rig.processor->playKeyboardNote (74, 0.7f);
+    rig.emptyCallback();
+    rig.render();
+    CHECK (rig.note() == 74);
+    CHECK (rig.processor->getNumPendingEngineCommands() == 0);
+}
+
+LUTHIER_TEST (FretAndPanicOwnership, panicPreservesItsPlaceAmongAcceptedEngineCommands)
+{
+    PreviewRig rig;
+    auto& string = rig.processor->getEngine().getString (0);
+    rig.processor->panic();
+    rig.processor->setStringMuted (0, true);
+    CHECK (rig.processor->getNumPendingEngineCommands() == 2);
+    rig.block();
+    CHECK (string.getDamping() == StringEngine::Damping::Choked);
+
+    rig.processor->setStringMuted (0, true);
+    rig.processor->panic();
+    rig.block();
+    CHECK (string.getDamping() == StringEngine::Damping::Open);
+}
+
+LUTHIER_TEST (FretAndPanicOwnership, repeatedPanicKeepsOnlyInputAfterTheLastBoundary)
+{
+    PreviewRig rig;
+    juce::WaitableEvent locked, unlock;
+    std::thread owner ([&]
+    {
+        const juce::ScopedLock guard (rig.processor->getParameterBridge().getEngineLock());
+        locked.signal();
+        unlock.wait (10000);
+    });
+    const bool acquired = locked.wait (3000);
+    CHECK (acquired);
+    if (acquired)
+    {
+        rig.processor->playKeyboardNote (72, 0.8f);
+        rig.block();
+        rig.processor->panic();
+        rig.midi.addEvent (juce::MidiMessage::noteOn (2, 61, 0.7f), 0);
+        rig.block();
+        rig.processor->panic();
+        rig.midi.addEvent (juce::MidiMessage::noteOn (3, 55, 0.7f), 0);
+        rig.block();
+    }
+    unlock.signal();
+    owner.join();
+    rig.render();
+    CHECK (rig.note() < 0);
+    CHECK (rig.processor->getEngine().getStringMidiNote (1) < 0);
+    CHECK (rig.processor->getEngine().getStringMidiNote (2) == 55);
+}
+
+LUTHIER_TEST (FretAndPanicOwnership, futurePanicLeavesFollowingCommandsQueuedAcrossRingWrap)
+{
+    CommandQueue<int, 4> queue;
+    CHECK (queue.push (1) && queue.push (2));
+    CHECK (queue.drain ([] (int) {}) == 2);
+    CHECK (queue.push (3) && queue.push (4) && queue.push (5));
+    std::vector<int> accepted;
+    CHECK (queue.drainWhile ([&accepted] (int command)
+    {
+        if (command == 4) return false;
+        accepted.push_back (command);
+        return true;
+    }) == 1);
+    CHECK (queue.getNumPending() == 2);
+    CHECK (queue.drain ([&accepted] (int command) { accepted.push_back (command); }) == 2);
+    CHECK ((accepted == std::vector<int> { 3, 4, 5 }));
 }

@@ -46,6 +46,7 @@ class SnapshotGrid final : public juce::Component,
 {
 public:
     explicit SnapshotGrid (LuthierAudioProcessor& processor);
+    ~SnapshotGrid() override;
 
     static constexpr int kColumns = 16;
     static constexpr int kRows = 8;
@@ -60,22 +61,30 @@ public:
     /** Which slot is under this point, or -1. */
     int slotAt (juce::Point<int> position) const;
 
-    /** The slot the user last clicked, which the buttons below act on. */
+    /** The selected slot, which the separate Capture/Recall/Clear buttons act on. */
     int getSelectedSlot() const noexcept { return selected; }
     void setSelectedSlot (int slot);
+    void refresh();
 
     std::function<void()> onSelectionChanged;
 
     void paint (juce::Graphics&) override;
+    void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseMove (const juce::MouseEvent&) override;
+    bool keyPressed (const juce::KeyPress&) override;
+    std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override;
 
 private:
+    class Cell;
     static int columnsForWidth (int width);
     static int rowsForColumns (int columns);
+    juce::String describeSlot (int slot) const;
+    void revealSelectedSlot();
 
     LuthierAudioProcessor& processor;
     int selected = 0;
+    juce::OwnedArray<Cell> cells;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SnapshotGrid)
 };

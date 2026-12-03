@@ -25,6 +25,7 @@ struct EngineCommand
         stringDetune,    ///< index = string, value = cents
         rhythmReset,     ///< restart the rhythm engine's pattern position
         aftertouchTarget,///< index = (int) MidiTarget aftertouch drives (PT-23)
+        previewPanic,    ///< ordered marker for the processor preview generation in index
     };
 
     Type type = Type::none;
@@ -72,6 +73,14 @@ public:
     template <typename Handler>
     int drain (Handler&& handler) noexcept
     {
+        return drainWhile ([&handler] (const Command& c) { handler (c); return true; });
+    }
+
+    /** Audio thread: preserve the first command the handler declines and
+        everything after it, including across the ring's wrap point. */
+    template <typename Handler>
+    int drainWhile (Handler&& handler) noexcept
+    {
         const int ready = fifo.getNumReady();
 
         if (ready <= 0)
@@ -80,14 +89,16 @@ public:
         int start1, size1, start2, size2;
         fifo.prepareToRead (ready, start1, size1, start2, size2);
 
-        for (int i = 0; i < size1; ++i)
-            handler (items[(size_t) (start1 + i)]);
+        int consumed = 0;
+        for (; consumed < size1 + size2; ++consumed)
+        {
+            const int index = consumed < size1 ? start1 + consumed : start2 + consumed - size1;
+            if (! handler (items[(size_t) index]))
+                break;
+        }
 
-        for (int i = 0; i < size2; ++i)
-            handler (items[(size_t) (start2 + i)]);
-
-        fifo.finishedRead (size1 + size2);
-        return size1 + size2;
+        fifo.finishedRead (consumed);
+        return consumed;
     }
 
     int getNumPending() const noexcept { return fifo.getNumReady(); }

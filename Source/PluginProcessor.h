@@ -580,8 +580,11 @@ public:
     //==========================================================================
     // SPEC-SWEEP (UW-5 / CB-17): the UI's writes to audio-thread state go
     // through this queue and are applied at the top of the next block.
-    bool postEngineCommand (const EngineCommand& command) noexcept { return engineCommands.push (command); }
-    int getNumPendingEngineCommands() const noexcept { return engineCommands.getNumPending(); }
+    bool postEngineCommand (const EngineCommand& command) noexcept
+    {
+        return command.type != EngineCommand::Type::previewPanic && engineCommands.push (command);
+    }
+    int getNumPendingEngineCommands() const noexcept;
 
     /** String mute (the fretboard's per-string menu): choked, or open again. */
     void setStringMuted (int stringIndex, bool muted);
@@ -889,6 +892,8 @@ private:
     void timerCallback() override;
     void updateLatency();
     void updateRoutingLatencyReport();
+    void applyPendingEngineCommands() noexcept;
+    void stopPlayersAndPreview (bool requestEnginePanic);
     void processAuditionMidi (juce::MidiBuffer& midi, int numSamples);
     void logMidiForDiagnostics (const juce::MidiBuffer& midi) noexcept;
 
@@ -1270,7 +1275,8 @@ private:
     std::shared_ptr<const juce::MidiMessageSequence> auditionWaiting;      // guarded by auditionLock
     std::shared_ptr<const juce::MidiMessageSequence> auditionRetired;      // guarded by auditionLock
     bool auditionHasWaiting = false;                                        // guarded by auditionLock
-    std::shared_ptr<const juce::MidiMessageSequence> auditionSequence;     // audio thread only
+    struct PerformancePreviewState;
+    std::shared_ptr<PerformancePreviewState> performancePreview;
     int auditionEventIndex = 0;
     double auditionPositionSeconds = 0.0;
     double auditionEndSeconds = 0.0;

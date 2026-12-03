@@ -89,6 +89,16 @@ its parts on the bench. The family list lets you keep compatible parts and
 replace the others with family defaults. The first family change asks for
 confirmation. In **Advanced > LIVE**, the snapshot bank wraps into more rows
 on narrow panels. Scroll to reach later slots and hover over a pad for its name.
+To enter the bank from the keyboard, use **Ctrl+K** (**Cmd+K** on macOS), search
+for **LIVE**, choose the LIVE workspace result and press **Enter**. The bank has
+one keyboard focus stop: use the arrow keys to select a slot,
+**Home** or **End** to reach the first or last slot, and **Tab** or **Shift+Tab**
+to leave the bank. The selected slot scrolls into view. Screen readers can select
+each numbered slot and read its name, empty status and whether it is the current
+sound. Selecting a slot leaves the sound and saved snapshots unchanged; use the
+separate **Recall**, **Capture** or **Clear** buttons for those actions.
+**Shift+Tab** from Capture returns to the bank. Outside the bank, plain **Tab**
+keeps its existing Easy/Advanced shortcut.
 
 ---
 

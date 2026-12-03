@@ -120,3 +120,61 @@ LUTHIER_TEST (PreviewMidiQueue, producerFloodRetiresCompletedGesturesAndKeepsHel
     const std::vector<int> expected { 74, -72, 72 };
     CHECK (notes == expected);
 }
+
+LUTHIER_TEST (PreviewMidiQueue, provisionalFretReleaseCannotDischargeAnExplicitKeyboardRelease)
+{
+    juce::MidiBuffer queue, host, scratch;
+    for (auto* buffer : { &queue, &host, &scratch })
+        buffer->ensureSize (BoundedMidi::kReserveBytes);
+    PreviewMidiQueue::FretOwners frets;
+    std::atomic<int> drops { 0 };
+    PreviewMidiQueue::pressFret (queue, frets, juce::MidiMessage::noteOn (1, 72, 0.7f), drops);
+    fillMidiBytes (host, BoundedMidi::kReserveBytes);
+    CHECK (PreviewMidiQueue::merge (queue, host, scratch, &frets) == 1);
+
+    // Fret 72 was refused. The pressure path must still deliver the explicit
+    // keyboard release for a note already playing at that same address.
+    for (int i = 0; i < PlayEventQueue::kCapacity; ++i)
+        PreviewMidiQueue::post (queue, juce::MidiMessage::noteOn (2, 60, 0.7f), drops);
+    PreviewMidiQueue::releaseFret (queue, frets, 1);
+    PreviewMidiQueue::postKeyboardRelease (queue, frets, 72, drops);
+    host.clear();
+    CHECK (PreviewMidiQueue::merge (queue, host, scratch, &frets) == PlayEventQueue::kCapacity - 1);
+    int exactReleases = 0;
+    for (const auto event : host)
+    {
+        const auto message = event.getMessage();
+        if (message.isNoteOff() && message.getChannel() == 1 && message.getNoteNumber() == 72)
+            ++exactReleases;
+    }
+    CHECK (exactReleases == 1);
+    CHECK (queue.isEmpty());
+}
+
+LUTHIER_TEST (PreviewMidiQueue, provisionalFretReleaseCannotRetireANewerKeyboardAttack)
+{
+    juce::MidiBuffer queue, host, scratch;
+    PreviewMidiQueue::FretOwners frets;
+    std::atomic<int> drops { 0 };
+    for (auto* buffer : { &queue, &host, &scratch })
+        buffer->ensureSize (BoundedMidi::kReserveBytes);
+
+    PreviewMidiQueue::pressFret (queue, frets, juce::MidiMessage::noteOn (1, 72, 0.7f), drops);
+    fillMidiBytes (host, BoundedMidi::kReserveBytes);
+    CHECK (PreviewMidiQueue::merge (queue, host, scratch, &frets) == 1);
+
+    for (int i = 1; i < PlayEventQueue::kCapacity; ++i)
+        PreviewMidiQueue::post (queue, juce::MidiMessage::noteOn (2, 60, 0.7f), drops);
+    PreviewMidiQueue::post (queue, juce::MidiMessage::noteOn (1, 72, 0.8f), drops);
+    PreviewMidiQueue::releaseFret (queue, frets, 1);
+    host.clear();
+    CHECK (PreviewMidiQueue::merge (queue, host, scratch, &frets) == PlayEventQueue::kCapacity - 2);
+    CHECK (host.getNumEvents() == 2);
+    if (host.getNumEvents() == 2)
+    {
+        auto event = host.begin();
+        CHECK ((*event).getMessage().getNoteNumber() == 60);
+        const auto last = (*++event).getMessage();
+        CHECK (last.isNoteOn() && last.getChannel() == 1 && last.getNoteNumber() == 72);
+    }
+}

@@ -1,6 +1,7 @@
 #include "LivePanel.h"
 #include "../PluginProcessor.h"
 #include "../Accessibility/Accessibility.h"
+#include "../Accessibility/Localisation.h"
 #include "LiveStrip.h"   // SPEC-SWEEP: GI-4 (tag colours)
 
 namespace luthier
@@ -24,19 +25,127 @@ namespace
         label.setFont (Fonts::ui (10.5f));
         label.setColour (juce::Label::textColourId, colour);
     }
+
+    void revealInViewport (juce::Component& control)
+    {
+        if (auto* viewport = control.findParentComponentOfClass<juce::Viewport>())
+            if (auto* content = viewport->getViewedComponent())
+            {
+                const auto bounds = content->getLocalArea (&control, control.getLocalBounds()).expanded (4);
+                const auto view = viewport->getViewArea();
+                auto position = view.getPosition();
+                if (bounds.getX() < view.getX()) position.x = bounds.getX();
+                else if (bounds.getRight() > view.getRight()) position.x += bounds.getRight() - view.getRight();
+                if (bounds.getY() < view.getY()) position.y = bounds.getY();
+                else if (bounds.getBottom() > view.getBottom()) position.y += bounds.getBottom() - view.getBottom();
+                viewport->setViewPosition (position);
+            }
+    }
 }
 
 //==============================================================================
 //  SnapshotGrid
 //==============================================================================
+// The owner still paints and hit-tests the grid. These transparent cells give
+// every slot an accessible action, with only the selected slot in the Tab order.
+class SnapshotGrid::Cell final : public juce::Component
+{
+public:
+    Cell (SnapshotGrid& grid, int slot) : owner (grid), index (slot)
+    {
+        setInterceptsMouseClicks (false, false);
+        setWantsKeyboardFocus (slot == owner.getSelectedSlot());
+    }
+
+    void selectAndFocus()
+    {
+        if (! isEnabled())
+            return;
+        owner.setSelectedSlot (index);
+        owner.revealSelectedSlot();
+        if (isShowing() && getPeer() != nullptr)
+            grabKeyboardFocus();
+    }
+
+    void focusGained (FocusChangeType) override
+    {
+        owner.setSelectedSlot (index);
+        owner.revealSelectedSlot();
+        owner.repaint();
+    }
+
+    void focusLost (FocusChangeType) override { owner.repaint(); }
+
+    bool keyPressed (const juce::KeyPress& key) override
+    {
+        // Plain Tab is an editor mode shortcut. Inside the bank it must leave
+        // this one Tab stop, rather than toggling the panel away underneath it.
+        const auto mods = key.getModifiers();
+        if (key.isKeyCode (juce::KeyPress::tabKey) && ! mods.isCtrlDown()
+            && ! mods.isCommandDown() && ! mods.isAltDown())
+        {
+            moveKeyboardFocusToSibling (! mods.isShiftDown());
+            if (auto* focused = juce::Component::getCurrentlyFocusedComponent())
+                revealInViewport (*focused);
+            return true;
+        }
+        return owner.keyPressed (key);
+    }
+
+    std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override
+    {
+        struct SelectionValue final : juce::AccessibilityTextValueInterface
+        {
+            explicit SelectionValue (Cell& c) : cell (c) {}
+            bool isReadOnly() const override { return true; }
+            juce::String getCurrentValueAsString() const override
+            {
+                return tr (cell.owner.getSelectedSlot() == cell.index
+                               ? "a11y.snapshot.selected" : "a11y.snapshot.notSelected");
+            }
+            void setValueAsString (const juce::String&) override {}
+            Cell& cell;
+        };
+        struct Handler final : juce::AccessibilityHandler
+        {
+            explicit Handler (Cell& c)
+                : juce::AccessibilityHandler (c, juce::AccessibilityRole::radioButton,
+                      juce::AccessibilityActions()
+                          .addAction (juce::AccessibilityActionType::press, [&c] { c.selectAndFocus(); })
+                          .addAction (juce::AccessibilityActionType::toggle, [&c] { c.selectAndFocus(); })
+                          .addAction (juce::AccessibilityActionType::focus, [&c] { c.selectAndFocus(); }),
+                      { std::make_unique<SelectionValue> (c) }), cell (c) {}
+
+            juce::AccessibleState getCurrentState() const override
+            {
+                auto state = juce::AccessibilityHandler::getCurrentState()
+                                 .withAccessibleOffscreen().withCheckable().withSelectable();
+                return cell.owner.getSelectedSlot() == cell.index
+                           ? state.withChecked().withSelected() : state;
+            }
+            juce::String getTitle() const override { return cell.owner.describeSlot (cell.index); }
+            juce::String getHelp() const override { return tr ("a11y.snapshot.select"); }
+            Cell& cell;
+        };
+        return std::make_unique<Handler> (*this);
+    }
+
+private:
+    SnapshotGrid& owner;
+    const int index;
+};
+
 SnapshotGrid::SnapshotGrid (LuthierAudioProcessor& p)
     : processor (p)
 {
     setTooltip ("The snapshot bank. Click a pad to select it; filled pads are lit.");
-
-    AccessibleSetup::configureDescriptive (*this, "Snapshot bank",
-                                           "A grid of 128 snapshot slots. Click one to select it.");
+    setFocusContainerType (juce::Component::FocusContainerType::focusContainer);
+    for (int slot = 0; slot < kColumns * kRows; ++slot)
+        addAndMakeVisible (cells.add (new Cell (*this, slot)));
+    refresh();
 }
+
+SnapshotGrid::~SnapshotGrid() = default;
 
 int SnapshotGrid::columnsForWidth (int width)
 {
@@ -91,11 +200,96 @@ void SnapshotGrid::setSelectedSlot (int slot)
     if (clamped == selected)
         return;
 
+    const bool keepFocus = hasKeyboardFocus (true);
+    auto* previous = cells[selected];
+    previous->setWantsKeyboardFocus (false);
     selected = clamped;
+    cells[selected]->setWantsKeyboardFocus (true);
+    if (keepFocus)
+        cells[selected]->selectAndFocus();
+    for (auto* cell : { previous, cells[selected] })
+        if (auto* handler = cell->getAccessibilityHandler())
+            handler->notifyAccessibilityEvent (juce::AccessibilityEvent::valueChanged);
     repaint();
 
     if (onSelectionChanged != nullptr)
         onSelectionChanged();
+}
+
+juce::String SnapshotGrid::describeSlot (int slot) const
+{
+    const auto& bank = processor.getSnapshots();
+    const auto& snapshot = bank.getSnapshot (slot);
+    auto title = snapshot.isEmpty()
+                     ? tr ("a11y.snapshot.empty", { { "number", juce::String (slot + 1) } })
+                     : tr ("a11y.snapshot.description",
+                           { { "number", juce::String (slot + 1) },
+                             { "name", snapshot.label.isNotEmpty() ? snapshot.label : tr ("a11y.snapshot.unnamed") } });
+    if (! snapshot.isEmpty() && slot == bank.getCurrentSnapshot())
+        title = tr ("a11y.snapshot.current", { { "snapshot", title } });
+    return title;
+}
+
+void SnapshotGrid::refresh()
+{
+    setTitle (tr ("a11y.snapshot.bank"));
+    setHelpText (tr ("a11y.snapshot.navigation"));
+    for (int slot = 0; slot < cells.size(); ++slot)
+    {
+        auto* cell = cells[slot];
+        const auto title = describeSlot (slot);
+        if (cell->getTitle() != title)
+        {
+            cell->setTitle (title);
+            if (auto* handler = cell->getAccessibilityHandler())
+                handler->notifyAccessibilityEvent (juce::AccessibilityEvent::titleChanged);
+        }
+    }
+    repaint();
+}
+
+void SnapshotGrid::resized()
+{
+    for (int slot = 0; slot < cells.size(); ++slot)
+        cells[slot]->setBounds (boundsForSlot (slot, getWidth(), getHeight()));
+    if (hasKeyboardFocus (true))
+        revealSelectedSlot();
+}
+
+void SnapshotGrid::revealSelectedSlot()
+{
+    revealInViewport (*cells[selected]);
+}
+
+bool SnapshotGrid::keyPressed (const juce::KeyPress& key)
+{
+    if (! isEnabled() || key.getModifiers().isAnyModifierKeyDown()
+        || AccessibilitySettings::get().findAction (key).isNotEmpty())
+        return false;
+
+    const int columns = columnsForWidth (getWidth());
+    int next = selected;
+    if (key.isKeyCode (juce::KeyPress::leftKey)) next = selected - 1;
+    else if (key.isKeyCode (juce::KeyPress::rightKey)) next = selected + 1;
+    else if (key.isKeyCode (juce::KeyPress::upKey))
+    {
+        if (selected >= columns) next -= columns;
+    }
+    else if (key.isKeyCode (juce::KeyPress::downKey))
+    {
+        if (selected / columns + 1 < rowsForColumns (columns)) next += columns;
+    }
+    else if (key.isKeyCode (juce::KeyPress::homeKey)) next = 0;
+    else if (key.isKeyCode (juce::KeyPress::endKey)) next = kColumns * kRows - 1;
+    else return false; // Digits, performance shortcuts, Enter and Space belong to the editor.
+    setSelectedSlot (next);
+    revealSelectedSlot();
+    return true;
+}
+
+std::unique_ptr<juce::AccessibilityHandler> SnapshotGrid::createAccessibilityHandler()
+{
+    return std::make_unique<juce::AccessibilityHandler> (*this, juce::AccessibilityRole::group);
 }
 
 void SnapshotGrid::paint (juce::Graphics& g)
@@ -140,6 +334,15 @@ void SnapshotGrid::paint (juce::Graphics& g)
             g.setColour (Palette::textPrimary);
             g.fillEllipse ((float) cell.getCentreX() - 2.0f, (float) cell.getBottom() - 5.0f, 4.0f, 4.0f);
         }
+
+        if (slot == selected && hasKeyboardFocus (true))
+        {
+            const auto ring = cell.toFloat().reduced (2.0f);
+            g.setColour (Palette::backgroundDeep);
+            g.drawRoundedRectangle (ring, 2.0f, 3.0f);
+            g.setColour (Palette::textPrimary);
+            g.drawRoundedRectangle (ring, 2.0f, 1.0f);
+        }
     }
 }
 
@@ -148,7 +351,7 @@ void SnapshotGrid::mouseDown (const juce::MouseEvent& e)
     const int slot = slotAt (e.getPosition());
 
     if (slot >= 0)
-        setSelectedSlot (slot);
+        cells[slot]->selectAndFocus();
 }
 
 void SnapshotGrid::mouseMove (const juce::MouseEvent& e)
@@ -463,7 +666,7 @@ void LivePanel::refresh()
     setlistDownButton.setEnabled (setlistBox.getSelectedRow() >= 0
                                     && setlistBox.getSelectedRow() + 1 < rows);
 
-    grid.repaint();
+    grid.refresh();
 }
 
 juce::PopupMenu LivePanel::buildColourMenu() const
