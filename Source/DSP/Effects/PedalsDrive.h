@@ -34,6 +34,7 @@ public:
 
 protected:
     void parameterChanged (int index, double value) override;
+    void resumeFromBypass() noexcept override {}
 
 private:
     double thresholdDb = -18.0, ratio = 4.0, attackMs = 8.0, releaseMs = 120.0;
@@ -63,6 +64,7 @@ public:
 
 protected:
     void parameterChanged (int index, double value) override;
+    void resumeFromBypass() noexcept override {}
 
 private:
     double thresholdDb = -60.0, attackMs = 1.0, holdMs = 40.0, releaseMs = 120.0;
@@ -224,6 +226,7 @@ public:
 
 protected:
     void parameterChanged (int index, double value) override;
+    void resumeFromBypass() noexcept override {}
     virtual double shape (double x) const noexcept = 0;
     virtual void updateFilters() = 0;
 
@@ -317,6 +320,7 @@ public:
 
 protected:
     void parameterChanged (int index, double value) override;
+    void resumeFromBypass() noexcept override {}
 
 private:
     double minLevel = 0.0, maxLevel = 1.0;

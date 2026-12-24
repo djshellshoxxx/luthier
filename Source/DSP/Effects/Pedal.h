@@ -207,6 +207,14 @@ protected:
     /** Called whenever a parameter changes, with the value in real units. */
     virtual void parameterChanged (int index, double value) = 0;
 
+    /** Called on the audio thread before the first process() after a spell of
+        being fully bypassed. The pedal stood still meanwhile, so whatever it
+        still holds would play as an echo of the past. A pedal with too much
+        memory to clear in one block hides the old audio instead. One that only
+        runs a gain or a biased clipper keeps its state: cleared, the gain would
+        jump, or the bias thump as the DC blocker settles again. */
+    virtual void resumeFromBypass() noexcept { reset(); }
+
     void prepareBase (double sampleRate, int maxBlockSize);
 
     double sr = 44100.0;
@@ -222,6 +230,7 @@ private:
     SwitchCrossfade bypassFade;
     ExpSmoother mixSmooth;
     bool lastBypassState = false;
+    bool stoodStill = false;   ///< Bypassed blocks have gone by unprocessed.
 
     std::vector<double> dryL, dryR;
 };

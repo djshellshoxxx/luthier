@@ -60,9 +60,16 @@ void Pedal::processWithBypass (double* left, double* right, int numSamples) noex
 
     if (bypassed && ! bypassFade.isActive())
     {
-        // Fully bypassed: the pedal still gets reset-free state, but costs nothing.
+        // Fully bypassed: costs nothing, and goes stale. See resumeFromBypass().
         lastBypassState = bypassed;
+        stoodStill = true;
         return;
+    }
+
+    if (stoodStill)
+    {
+        stoodStill = false;
+        resumeFromBypass();
     }
 
     process (left, right, numSamples);

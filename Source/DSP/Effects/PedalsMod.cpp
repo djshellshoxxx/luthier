@@ -685,11 +685,18 @@ void DelayPedal::reset() noexcept
     std::fill (bufL.begin(), bufL.end(), 0.0);
     std::fill (bufR.begin(), bufR.end(), 0.0);
     writeIndex = 0;
+    resumeFromBypass();
+    timeSmooth.snapTo (timeMs * 0.001 * sr);
+}
+
+void DelayPedal::resumeFromBypass() noexcept
+{
+    numHeld = 0;
     dampL.reset(); dampR.reset();
     hpL.reset();   hpR.reset();
     wow.reset();   flutter.reset();
     dcL.reset();   dcR.reset();
-    timeSmooth.snapTo (timeMs * 0.001 * sr);
+    timeSmooth.snapTo (currentDelaySamples());
 }
 
 const PedalParam& DelayPedal::getParameterDescriptor (int index) const noexcept
@@ -752,8 +759,8 @@ double DelayPedal::readTap (const std::vector<double>& buf, double delaySamples)
     const int i0 = (int) d;
     const double frac = d - (double) i0;
 
-    const double a = buf[(size_t) ((writeIndex - i0) & mask)];
-    const double b = buf[(size_t) ((writeIndex - i0 - 1) & mask)];
+    const double a = i0 <= numHeld ? buf[(size_t) ((writeIndex - i0) & mask)] : 0.0;
+    const double b = i0 <  numHeld ? buf[(size_t) ((writeIndex - i0 - 1) & mask)] : 0.0;
 
     return a * (1.0 - frac) + b * frac;
 }
@@ -814,6 +821,7 @@ void DelayPedal::process (double* left, double* right, int numSamples) noexcept
         }
 
         writeIndex = (writeIndex + 1) & mask;
+        numHeld = juce::jmin (numHeld + 1, size);
 
         // qa-polish.md 5.9: the DC blocker is on the wet path only, so the dry
         // path is untouched and Mix 0 is a true bypass.
@@ -850,27 +858,40 @@ void ReverbPedal::prepare (double sampleRate, int maxBlockSize)
     dcL.prepare (sr, 12.0);
     dcR.prepare (sr, 12.0);
 
-    // Sized for the longest line rebuildLines can ask for, so a Size or
+    // Sized for the longest line updateLineLengths can ask for, so a Size or
     // Character change on the audio thread never allocates.
+    lineSize = (int) (sr * kMaxLineSeconds) + 1;
+
     for (int i = 0; i < kFdnSize; ++i)
-        lines[i].assign ((size_t) (sr * kMaxLineSeconds) + 1, 0.0);
+        lines[i].assign ((size_t) lineSize, 0.0);
+
+    fadeLength = juce::jmax (1, (int) (sr * kTapFadeSeconds));
 
     resetParametersToDefault();
-    rebuildLines();
+    updateLineLengths();
     reset();
 }
 
 void ReverbPedal::reset() noexcept
 {
     for (int i = 0; i < kFdnSize; ++i)
-    {
         std::fill (lines[i].begin(), lines[i].end(), 0.0);
-        lineIndex[i] = 0;
-        lineDamp[i].reset();
-    }
+
+    lineIndex = 0;
 
     std::fill (preDelayBuf.begin(), preDelayBuf.end(), 0.0);
     preIndex = 0;
+
+    resumeFromBypass();
+}
+
+void ReverbPedal::resumeFromBypass() noexcept
+{
+    numHeld = 0;
+    fadeLeft = 0;
+
+    for (int i = 0; i < kFdnSize; ++i)
+        lineDamp[i].reset();
 
     for (int i = 0; i < 4; ++i)
     {
@@ -899,23 +920,16 @@ const PedalParam& ReverbPedal::getParameterDescriptor (int index) const noexcept
 
 void ReverbPedal::parameterChanged (int index, double value)
 {
-    bool needsRebuild = false;
-
     switch (index)
     {
-        // The bridge re-sends every parameter every block; only a real change
-        // may rebuild, or the tail is wiped each block and the pedal is dry.
-        case 0: needsRebuild = value != size; size = value; break;
+        case 0: size = value; updateLineLengths(); break;
         case 1: decaySeconds = value; break;
         case 2: damping = value; break;
         case 3: preDelayMs = value; break;
-        case 4: needsRebuild = (int) value != character; character = (int) value; break;
+        case 4: character = (int) value; updateLineLengths(); break;
         case 5: mix = value; break;
         default: break;
     }
-
-    if (needsRebuild)
-        rebuildLines();
 
     const double dampHz = juce::jmap (1.0 - damping, 0.0, 1.0, 900.0, 16000.0);
 
@@ -923,7 +937,7 @@ void ReverbPedal::parameterChanged (int index, double value)
         lineDamp[i].setCutoff (juce::jmin (dampHz, sr * 0.47));
 }
 
-void ReverbPedal::rebuildLines()
+void ReverbPedal::updateLineLengths() noexcept
 {
     // Mutually prime delay lengths avoid the coincident echoes that make a cheap
     // reverb sound like a metal pipe.
@@ -938,42 +952,75 @@ void ReverbPedal::rebuildLines()
     const double scale = (0.45 + size * 1.10) * charScale * (sr / 44100.0);
 
     for (int i = 0; i < kFdnSize; ++i)
-    {
-        lineLengths[i] = juce::jlimit (64, (int) (sr * kMaxLineSeconds), (int) (primes[i] * scale));
-
-        if (lines[i].size() < (size_t) lineLengths[i])   // only before prepare
-            lines[i].assign ((size_t) lineLengths[i], 0.0);
-        else
-            std::fill (lines[i].begin(), lines[i].begin() + lineLengths[i], 0.0);
-
-        lineIndex[i] = 0;
-    }
+        wanted.line[(size_t) i] = juce::jlimit (64, (int) (sr * kMaxLineSeconds), (int) (primes[i] * scale));
 }
 
-void ReverbPedal::process (double* left, double* right, int numSamples) noexcept
+double ReverbPedal::feedbackGainFor (const Taps& t) const noexcept
 {
-    const int preDelaySamples = juce::jlimit (0, preSize - 2, (int) (preDelayMs * 0.001 * sr));
-
     // Average line length sets how much loss each pass must apply to hit the
     // requested decay time.
     double avgLength = 0.0;
 
     for (int i = 0; i < kFdnSize; ++i)
-        avgLength += (double) lineLengths[i];
+        avgLength += (double) t.line[(size_t) i];
 
     avgLength /= (double) kFdnSize;
 
-    feedbackGain = std::exp (-6.907755 * avgLength / (juce::jmax (0.05, decaySeconds) * sr));
-    feedbackGain = juce::jlimit (0.0, 0.998, feedbackGain);   // SPEC-SWEEP: EN-90, engine.md 20.18
+    const double gain = std::exp (-6.907755 * avgLength / (juce::jmax (0.05, decaySeconds) * sr));
+    return juce::jlimit (0.0, 0.998, gain);   // SPEC-SWEEP: EN-90, engine.md 20.18
+}
+
+void ReverbPedal::process (double* left, double* right, int numSamples) noexcept
+{
+    wanted.preDelay = juce::jlimit (0, preSize - 2, (int) (preDelayMs * 0.001 * sr));
+
+    if (fadeLeft == 0 && (wanted.line != taps.line || wanted.preDelay != taps.preDelay))
+    {
+        // With nothing in the lines there is no tail to protect, and a fade would
+        // colour the first notes after a preset load.
+        if (numHeld == 0)
+        {
+            taps = wanted;
+        }
+        else
+        {
+            nextTaps = wanted;
+            fadeLeft = fadeLength;
+        }
+    }
+
+    double gainNow = feedbackGainFor (taps);
+    const double gainNext = fadeLeft > 0 ? feedbackGainFor (nextTaps) : gainNow;
+
+    auto readPreDelay = [this] (int delay) noexcept
+    {
+        return delay <= numHeld ? preDelayBuf[(size_t) ((preIndex - delay) & preMask)] : 0.0;
+    };
+
+    auto readLine = [this] (int i, int delay) noexcept
+    {
+        if (delay > numHeld)
+            return 0.0;
+
+        const int at = lineIndex - delay;
+        return lines[i][(size_t) (at < 0 ? at + lineSize : at)];
+    };
 
     for (int n = 0; n < numSamples; ++n)
     {
+        const bool fading = fadeLeft > 0;
+        const double fade = fading ? 1.0 - (double) fadeLeft / (double) fadeLength : 0.0;
+        const double feedbackGain = gainNow + (gainNext - gainNow) * fade;
+
         const double inMono = (left[n] + right[n]) * 0.5;
 
         // ---- pre-delay ------------------------------------------------------
         preDelayBuf[(size_t) preIndex] = flushDenormal (inMono);
-        const int readPre = (preIndex - preDelaySamples) & preMask;
-        double x = preDelayBuf[(size_t) readPre];
+        double x = readPreDelay (taps.preDelay);
+
+        if (fading)
+            x += (readPreDelay (nextTaps.preDelay) - x) * fade;
+
         preIndex = (preIndex + 1) & preMask;
 
         // ---- input diffusion --------------------------------------------------
@@ -986,10 +1033,15 @@ void ReverbPedal::process (double* left, double* right, int numSamples) noexcept
         }
 
         // ---- read the delay network -------------------------------------------
-        double taps[kFdnSize];
+        double read[kFdnSize];
 
         for (int i = 0; i < kFdnSize; ++i)
-            taps[i] = lines[i][(size_t) lineIndex[i]];
+        {
+            read[i] = readLine (i, taps.line[(size_t) i]);
+
+            if (fading)
+                read[i] += (readLine (i, nextTaps.line[(size_t) i]) - read[i]) * fade;
+        }
 
         // ---- Householder feedback matrix ---------------------------------------
         // An 8x8 Householder reflection is lossless and mixes every line into
@@ -997,21 +1049,32 @@ void ReverbPedal::process (double* left, double* right, int numSamples) noexcept
         double sum = 0.0;
 
         for (int i = 0; i < kFdnSize; ++i)
-            sum += taps[i];
+            sum += read[i];
 
         const double coupling = sum * (2.0 / (double) kFdnSize);
 
         for (int i = 0; i < kFdnSize; ++i)
         {
-            double v = (taps[i] - coupling) * feedbackGain;
+            double v = (read[i] - coupling) * feedbackGain;
             v = lineDamp[i].process (v);
 
             // Alternate which diffused input feeds which line so the two channels
             // develop genuinely different tails.
             v += ((i & 1) ? dR : dL) * 0.30;
 
-            lines[i][(size_t) lineIndex[i]] = flushDenormal (sanitise (v));
-            lineIndex[i] = (lineIndex[i] + 1) % lineLengths[i];
+            lines[i][(size_t) lineIndex] = flushDenormal (sanitise (v));
+        }
+
+        if (++lineIndex == lineSize)
+            lineIndex = 0;
+
+        if (numHeld > 0 || inMono != 0.0)
+            numHeld = juce::jmin (numHeld + 1, lineSize + preSize);
+
+        if (fading && --fadeLeft == 0)
+        {
+            taps = nextTaps;
+            gainNow = gainNext;
         }
 
         // ---- output: two different sums, so the tail is wide but mono-safe ----
@@ -1019,8 +1082,8 @@ void ReverbPedal::process (double* left, double* right, int numSamples) noexcept
 
         for (int i = 0; i < kFdnSize; ++i)
         {
-            if (i % 2 == 0) wetL += taps[i];
-            else            wetR += taps[i];
+            if (i % 2 == 0) wetL += read[i];
+            else            wetR += read[i];
         }
 
         const double norm = 2.0 / (double) kFdnSize;
@@ -1063,6 +1126,17 @@ void SpringReverbPedal::reset() noexcept
     {
         std::fill (springBuf[s].begin(), springBuf[s].end(), 0.0);
         springIndex[s] = 0;
+    }
+
+    resumeFromBypass();
+}
+
+void SpringReverbPedal::resumeFromBypass() noexcept
+{
+    numHeld = 0;
+
+    for (int s = 0; s < kSprings; ++s)
+    {
         springTone[s].reset();
 
         for (int d = 0; d < kDispersion; ++d)
@@ -1123,7 +1197,7 @@ void SpringReverbPedal::process (double* left, double* right, int numSamples) no
 
         for (int s = 0; s < kSprings; ++s)
         {
-            double v = springBuf[s][(size_t) springIndex[s]];
+            double v = numHeld >= springLen[s] ? springBuf[s][(size_t) springIndex[s]] : 0.0;
 
             // The all-pass cascade is what makes a spring chirp: low frequencies
             // take longer to travel the spring than high ones, so a transient
@@ -1139,6 +1213,8 @@ void SpringReverbPedal::process (double* left, double* right, int numSamples) no
 
             wet += v;
         }
+
+        numHeld = juce::jmin (numHeld + 1, springLen[kSprings - 1]);   // the longest
 
         wet = bodyResonance.process (wet * (1.0 / (double) kSprings));
         wet = dcOut.process (wet);
