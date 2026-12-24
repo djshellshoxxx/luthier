@@ -648,7 +648,12 @@ void LuthierEngine::applyPartSwapLive (const PendingPartSwap& swap) noexcept
     body.setAmount (bodyAmount);
 
     for (int i = 0; i < PickupEngine::kMaxPickups; ++i)
-        pickups.setPickupSpec (i, i < 3 ? partsPickups[(size_t) i] : GuitarLibrary::makePickupSpec (spec, i));
+    {
+        // The bridge has already spoken for this block, so the tap is kept here.
+        auto pickup = i < 3 ? partsPickups[(size_t) i] : GuitarLibrary::makePickupSpec (spec, i);
+        pickup.coilTapped = pickups.getPickupSpec (i).coilTapped;
+        pickups.setPickupSpec (i, pickup);
+    }
 
     refreshStabilityHardware();   // tuning-stability.md 5 (REALISM-C), as applySpec
     slap.setInstrument (spec.numStrings, spec.scaleLengthMm, spec.maxFrets, spec.category == GuitarCategory::Bass);
@@ -2861,7 +2866,13 @@ void LuthierEngine::applyLivePickupPlacements() noexcept
 
         partsPickups[(size_t) slot].position = livePickupPosition[(size_t) slot].load (std::memory_order_relaxed);
         partsPickups[(size_t) slot].heightMm = livePickupHeight[(size_t) slot].load (std::memory_order_relaxed);
-        pickups.setPickupSpec (slot, partsPickups[(size_t) slot]);
+
+        // Only its place moves: the tap, and a type or magnet picked over the
+        // part's, are the player's until the edit commits.
+        auto live = pickups.getPickupSpec (slot);
+        live.position = partsPickups[(size_t) slot].position;
+        live.heightMm = partsPickups[(size_t) slot].heightMm;
+        pickups.setPickupSpec (slot, live);
     }
 }
 

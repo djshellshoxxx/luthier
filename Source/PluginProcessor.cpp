@@ -1086,8 +1086,21 @@ void LuthierAudioProcessor::auditionGuitar (const WorkshopGuitar* candidate)
     if (candidate == nullptr)
         engine.setNextSwapFadeSeconds (0.030);
 
-    // The engine plays the candidate; nothing else learns of it.
-    engine.applyWorkshopGuitar (mapSpec (candidate != nullptr ? *candidate : currentGuitar), engine.getGuitarType());
+    const auto derived = mapSpec (candidate != nullptr ? *candidate : currentGuitar);
+
+    // Parked before it is locked out: the audio thread fades the strings itself.
+    const LuthierEngine::ScopedStructuralChange park (engine);
+    const juce::ScopedLock sl (bridge.getEngineLock());
+
+    // The engine plays the candidate, through the values it would write if it
+    // were fitted; nothing else learns of it. The rig stays the player's.
+    bridge.clearAuditionValues();
+
+    if (candidate != nullptr)
+        writeGuitarParameters (derived, true);
+
+    engine.applyWorkshopGuitar (derived, engine.getGuitarType());
+    bridge.applyOverGuitar();
 }
 
 bool LuthierAudioProcessor::switchGuitarFamily (const juce::String& family)
@@ -1256,10 +1269,16 @@ void LuthierAudioProcessor::applyGuitar (const WorkshopGuitar& guitar, GuitarTyp
     // worklist item 6e / DECISIONS C-09 (MODEL-GAPS): a swap that keeps the structure is
     // built here and taken at the audio thread's next block boundary, with the
     // strings still sounding; anything else parks the engine as before.
+    bridge.clearAuditionValues();   // whatever was being tried on, this is the guitar now
+    std::optional<LuthierEngine::ScopedStructuralChange> park;
+
     if (! deferGuitarEngineBuild)
     {
         if (! engine.swapPartsAtBlockBoundary (derived, standsFor))
+        {
+            park.emplace (engine);
             engine.applyWorkshopGuitar (derived, standsFor);
+        }
     }
 
     // strum-dynamics 4 / bass-techniques 8: the family's strum defaults.
@@ -1289,6 +1308,14 @@ void LuthierAudioProcessor::applyGuitar (const WorkshopGuitar& guitar, GuitarTyp
     }
 
     strumFamilyIsBass = isBass;
+
+    // An edit that rebuilt the guitar rebuilt it with its own rig and tuning. A
+    // load is already inside a pass, or followed by one, that puts the player's back.
+    if (park.has_value() && ! guitarLoadKeepsHostWrites)
+    {
+        const juce::ScopedLock sl (bridge.getEngineLock());
+        bridge.applyOverGuitar();
+    }
 
     // gui-integration 15's missing-part banner, and the log (error-recovery.md).
     for (const auto& message : report.missing)
@@ -1371,7 +1398,7 @@ juce::StringArray LuthierAudioProcessor::takeGuitarNotices()
     return out;
 }
 
-void LuthierAudioProcessor::writeGuitarParameters (const DerivedAcoustics& d)
+void LuthierAudioProcessor::writeGuitarParameters (const DerivedAcoustics& d, bool forAudition)
 {
     /*  Parts are the instrument; the parameters that overlap them are live
         refinements, initialised from the parts on every guitar load so the
@@ -1382,8 +1409,16 @@ void LuthierAudioProcessor::writeGuitarParameters (const DerivedAcoustics& d)
         Every ID written here must be ParamIDs::isGuitarOwned: a CLAP instance
         reports these as its startup guitar's defaults (the constructor), and
         HostDefaults.guitarOwnedCoversEveryGuitarLoadWrite guards the list. */
-    auto write = [this] (const juce::String& id, double plain)
+    auto write = [this, forAudition] (const juce::String& id, double plain)
     {
+        if (forAudition)
+        {
+            if (auto* p = apvts.getParameter (id))
+                bridge.setAuditionValue (id, p->convertFrom0to1 (p->convertTo0to1 ((float) plain)));
+
+            return;
+        }
+
         // A value the host wrote after the guitar type is the host's (a session
         // restoring both, or automation landing together): keep it.
         if (! guitarPartsWin && guitarLoadKeepsHostWrites && bridge.writtenSinceGuitarType (id))

@@ -385,3 +385,338 @@ LUTHIER_TEST (GuitarOverlay, movingTheseControlsDoesNotAllocateOnTheAudioThread)
     CHECK_MSG (allocated == 0, juce::String (allocated) + " allocations in the per-block pass");
     CHECK_MSG (rig.engine().getPickupEngine().getPickupSpec (0).coilTapped, "the pass did not carry the tap");
 }
+
+//==============================================================================
+/*  While a pickup is dragged, only its place changes: the tap, and a magnet or
+    type picked over the part's, stay. */
+LUTHIER_TEST (GuitarOverlay, aPickupDragKeepsTheTapAndTheMagnet)
+{
+    Rig rig;
+    auto& pickups = rig.engine().getPickupEngine();
+
+    rig.set (ParamIDs::pickupMagnet (0), (float) (int) MagnetType::Ceramic);
+    rig.set (ParamIDs::pickupType (1), (float) (int) PickupType::P90);
+    rig.set (ParamIDs::coilTap, 1.0f);
+    rig.settle();
+    CHECK (pickups.getPickupSpec (0).magnet == MagnetType::Ceramic);
+    CHECK (pickups.getPickupSpec (0).coilTapped);
+    CHECK (pickups.getPickupSpec (1).type == PickupType::P90);
+
+    const double to0 = pickups.getPickupSpec (0).position + 0.01, to1 = pickups.getPickupSpec (1).position - 0.01;
+    rig.engine().setPickupPlacementLive (0, to0, 1.7);
+    rig.engine().setPickupPlacementLive (1, to1, 3.1);
+    rig.engine().processBlock (rig.buffer, *std::make_unique<juce::MidiBuffer>());   // the drag's own block, no bridge pass before it
+
+    CHECK_NEAR (pickups.getPickupSpec (0).position, to0, 1.0e-9);
+    CHECK_NEAR (pickups.getPickupSpec (0).heightMm, 1.7, 1.0e-9);
+    CHECK_NEAR (pickups.getPickupSpec (1).position, to1, 1.0e-9);
+    CHECK_MSG (pickups.getPickupSpec (0).magnet == MagnetType::Ceramic, "the drag put the part's magnet back");
+    CHECK_MSG (pickups.getPickupSpec (0).coilTapped, "the drag dropped the coil tap");
+    CHECK_MSG (pickups.getPickupSpec (1).type == PickupType::P90, "the drag put the part's pickup type back");
+
+    // The part's own spec follows the drag, for the structural pass to build on.
+    CHECK_NEAR (rig.engine().getPartsPickup (0).position, to0, 1.0e-9);
+    CHECK (rig.engine().getPartsPickup (0).magnet != MagnetType::Ceramic);
+}
+
+/*  A live part swap is taken inside a block, after the bridge has spoken for
+    it: the tap may not lapse until the next one. */
+LUTHIER_TEST (GuitarOverlay, aLivePartSwapKeepsTheTap)
+{
+    PartLibrary library;
+    library.refresh();
+    WorkshopGuitar before;
+    PartLibrary::LoadReport report;
+    CHECK (library.loadGuitar (PartLibrary::getFactoryGuitarsFolder().getChildFile (LuthierAudioProcessor::getFactoryGuitarPath (GuitarType::LesPaul)),
+                               before, report));
+
+    auto after = before;
+    for (const auto& part : library.getParts (PartType::pickup))
+        if (part->name != before.get (GuitarSlot::pickupBridge)->name && part->text ("family") == "humbucker")
+            { after.parts[(size_t) GuitarSlot::pickupBridge] = part; break; }
+
+    LuthierEngine engine;
+    engine.prepare (kSr, kBlock);
+    engine.applyWorkshopGuitar (mapSpec (before), GuitarType::LesPaul);
+
+    for (int slot = 0; slot < 2; ++slot)
+    {
+        auto spec = engine.getPickupEngine().getPickupSpec (slot);
+        spec.coilTapped = true;
+        engine.getPickupEngine().setPickupSpec (slot, spec);
+    }
+
+    std::atomic<bool> stop { false };
+    std::atomic<int> done { 0 };
+    std::thread audio ([&]
+    {
+        juce::AudioBuffer<float> buffer (2, kBlock);
+        juce::MidiBuffer midi;
+
+        while (! stop.load())
+        {
+            engine.processBlock (buffer, midi);
+            ++done;
+            std::this_thread::sleep_for (std::chrono::microseconds (300));
+        }
+    });
+
+    while (done.load() < 4)
+        std::this_thread::yield();
+
+    const bool taken = engine.swapPartsAtBlockBoundary (mapSpec (after), GuitarType::LesPaul);
+    stop.store (true);
+    audio.join();
+
+    CHECK_MSG (taken, "the swap was not taken live");
+    CHECK_NEAR (engine.getPickupEngine().getPickupSpec (0).inductanceHenries, engine.getPartsPickup (0).inductanceHenries, 1.0e-12);
+    CHECK_MSG (engine.getPickupEngine().getPickupSpec (0).coilTapped, "the swap dropped the tap");
+    CHECK (engine.getPickupEngine().getPickupSpec (1).coilTapped);
+}
+
+//==============================================================================
+/*  An audition borrows the guitar, not the rig, and gives everything back. */
+LUTHIER_TEST (GuitarOverlay, anAuditionLeavesThePlayersSettingsInTheEngine)
+{
+    Rig rig;
+
+    rig.set (ParamIDs::ampModel, (float) (int) AmpModel::VoxAC30);
+    rig.set (ParamIDs::tuningPreset, (float) (int) TuningPreset::DropD);
+    rig.set (ParamIDs::cabType, 1.0f);
+    rig.set (ParamIDs::cabSpeaker, 3.0f);
+    rig.set (ParamIDs::micType2, 0.0f);
+    rig.set (ParamIDs::bodyMode, 2.0f);
+    rig.set (ParamIDs::bodyWidth, 0.8f);
+    rig.set (ParamIDs::bodyTopWood, 3.0f);
+    rig.set (ParamIDs::stringGauge, 0.0f);
+    rig.set (ParamIDs::pickupMagnet (0), (float) (int) MagnetType::Ceramic);
+    rig.set (ParamIDs::pickupType (1), (float) (int) PickupType::P90);
+    rig.set (ParamIDs::coilTap, 1.0f);
+    rig.settle();
+    rig.settle();
+
+    const auto before = describe (rig);
+    const auto values = rig.parameterValues();
+    CHECK (rig.engine().getAmpEngine().getModel() == AmpModel::VoxAC30);
+
+    // A pickup with a name and a magnet of its own.
+    PartPtr candidate;
+    for (const auto& p : rig.processor.getPartLibrary().getParts (PartType::pickup))
+        if (p->text ("family") == "p90")
+            { candidate = p; break; }
+    CHECK (candidate != nullptr);
+    if (candidate == nullptr)
+        return;
+
+    rig.bench().beginAudition (GuitarSlot::pickupBridge, candidate);
+
+    auto& engine = rig.engine();
+    CHECK_MSG (engine.getPickupEngine().getPickupSpec (0).type == PickupType::P90, "the candidate is not what sounds");
+    CHECK_NEAR (engine.getPickupEngine().getPickupSpec (0).inductanceHenries, engine.getPartsPickup (0).inductanceHenries, 1.0e-12);
+    CHECK_MSG (engine.getAmpEngine().getModel() == AmpModel::VoxAC30, "the audition changed the amp");
+    CHECK_MSG (engine.getTuningEngine().getTuningPreset() == TuningPreset::DropD, "the audition changed the tuning");
+    CHECK_MSG ((int) engine.getCabinetEngine().getConfigA().cabinet == 1, "the audition changed the cabinet");
+    CHECK (rig.parameterValues() == values);
+
+    rig.blocks (4);
+    CHECK_MSG (! rig.bridge().isStructuralChangePending(), "an audition must not ask for a second rebuild");
+    CHECK (engine.getPickupEngine().getPickupSpec (0).type == PickupType::P90);
+
+    rig.bench().endAudition();
+    CHECK_MSG (describe (rig) == before, "before: " + before + "; after: " + describe (rig));
+    CHECK_MSG (rig.parameterValues() == values, "an audition moved a parameter");
+    rig.blocks (4);
+    CHECK (! rig.bridge().isStructuralChangePending());
+    CHECK (describe (rig) == before);
+}
+
+/*  Fitting a part that rebuilds the guitar rebuilds the guitar only. */
+LUTHIER_TEST (GuitarOverlay, aFittedPartLeavesThePlayersRig)
+{
+    Rig rig;
+    rig.set (ParamIDs::ampModel, (float) (int) AmpModel::VoxAC30);
+    rig.set (ParamIDs::tuningPreset, (float) (int) TuningPreset::DropD);
+    rig.set (ParamIDs::cabType, 1.0f);
+    rig.set (ParamIDs::coilTap, 1.0f);
+    rig.settle();
+
+    // Another fret count cannot be swapped under a sounding note.
+    auto guitar = rig.processor.getCurrentGuitar();
+    const auto before = mapSpec (guitar);
+    bool found = false;
+
+    for (auto type : { PartType::neck, PartType::frets })
+        for (const auto& p : rig.processor.getPartLibrary().getParts (type))
+            if (! found)
+            {
+                auto candidate = guitar;
+                candidate.parts[(size_t) (type == PartType::neck ? GuitarSlot::neck : GuitarSlot::frets)] = p;
+                const auto d = mapSpec (candidate);
+
+                if (d.numStrings == before.numStrings && d.spec.maxFrets != before.spec.maxFrets)
+                {
+                    guitar = candidate;
+                    found = true;
+                }
+            }
+
+    CHECK_MSG (found, "no neck with another fret count to fit");
+    rig.processor.applyEditedGuitar (guitar);
+    rig.settle();
+
+    auto& engine = rig.engine();
+    CHECK (engine.getGuitarSpec().maxFrets != before.spec.maxFrets);
+    CHECK_MSG (engine.getAmpEngine().getModel() == AmpModel::VoxAC30, "the fit changed the amp");
+    CHECK_MSG (engine.getTuningEngine().getTuningPreset() == TuningPreset::DropD, "the fit changed the tuning");
+    CHECK_MSG ((int) engine.getCabinetEngine().getConfigA().cabinet == 1, "the fit changed the cabinet");
+    CHECK (engine.getPickupEngine().getPickupSpec (0).coilTapped);
+}
+
+/*  The wiring part is the circuit, so an auditioned one has to be in it. */
+LUTHIER_TEST (GuitarOverlay, anAuditionedWiringPartIsInTheCircuit)
+{
+    Rig rig;
+    rig.set (ParamIDs::guitarVolume, 0.6f);
+    rig.set (ParamIDs::guitarTone, 0.7f);
+    rig.settle();
+
+    const auto values = rig.parameterValues();
+    const auto before = rig.engine().getLiveCircuitComponents();
+    const auto candidate = rig.part (PartType::wiring, "Modern Double-Cut Wiring");   // 250 k, a treble bleed
+    CHECK (candidate != nullptr);
+    if (candidate == nullptr)
+        return;
+
+    rig.bench().beginAudition (GuitarSlot::wiring, candidate);
+    rig.blocks (1);
+
+    const auto during = rig.engine().getLiveCircuitComponents();
+    CHECK_NEAR (during.volumePot, 250.0e3, 1.0);
+    CHECK_NEAR (during.tonePot, 250.0e3, 1.0);
+    CHECK (during.bleed == TrebleBleed::kinman);
+    CHECK_MSG (during.volume == before.volume && during.tone == before.tone, "the knobs are the player's");
+    CHECK (rig.parameterValues() == values);
+
+    rig.bench().endAudition();
+    rig.blocks (1);
+    CHECK_MSG (rig.engine().getLiveCircuitComponents() == before, "the circuit did not come back");
+    CHECK (rig.parameterValues() == values);
+}
+
+/*  A guitar loaded while an audition is up is the instrument from then on. */
+LUTHIER_TEST (GuitarOverlay, aGuitarLoadedDuringAnAuditionIsNotHiddenByIt)
+{
+    Rig rig;
+    const auto candidate = rig.part (PartType::wiring, "Active Two-Knob Wiring");
+    CHECK (candidate != nullptr);
+    if (candidate == nullptr)
+        return;
+
+    rig.bench().beginAudition (GuitarSlot::wiring, candidate);
+    rig.blocks (1);
+    CHECK (rig.engine().getLiveCircuitComponents().active);
+
+    rig.pickGuitar (GuitarType::Stratocaster);
+    rig.blocks (1);
+    CHECK_MSG (! rig.engine().getLiveCircuitComponents().active, "the old candidate's wiring is still in the circuit");
+    CHECK_NEAR (rig.engine().getLiveCircuitComponents().volumePot, rig.get (ParamIDs::circuitVolumePot), 1.0);
+}
+
+/*  Section 6: the pane renders the guitar, wiring included. */
+LUTHIER_TEST (GuitarOverlay, theSpectrumPaneHearsAWiringPart)
+{
+    Rig rig;
+    const auto committed = rig.processor.getCurrentGuitar();
+    const auto candidate = rig.part (PartType::wiring, "Modern Double-Cut Wiring");
+    CHECK (candidate != nullptr);
+    if (candidate == nullptr)
+        return;
+
+    auto changed = committed;
+    changed.parts[(size_t) GuitarSlot::wiring] = candidate;
+
+    // What the circuit itself says about 250 k pots against 500 k.
+    const auto components = [&] (const WorkshopGuitar& g)
+    {
+        const auto d = mapSpec (g);
+        CircuitComponents c;
+        c.coilInductance = d.pickups[0].spec.inductanceHenries;
+        c.coilResistance = d.pickups[0].spec.resistanceKOhm * 1000.0;
+        c.coilCapacitance = d.pickups[0].spec.capacitancePf * 1.0e-12;
+        c.volumePot = d.wiring.volumePot;
+        c.tonePot = d.wiring.tonePot;
+        c.toneCap = d.wiring.toneCap;
+        c.taper = d.wiring.taper;
+        c.bleed = d.wiring.bleed;
+        return c;
+    };
+
+    double expected = 0.0;
+    for (double hz = 100.0; hz < 12000.0; hz *= 1.06)
+        expected = juce::jmax (expected, std::abs (GuitarCircuit::magnitudeDb (components (changed), hz)
+                                                     - GuitarCircuit::magnitudeDb (components (committed), hz)));
+    CHECK_MSG (expected > 0.5, "the two circuits should differ: " + juce::String (expected, 2) + " dB");
+
+    const auto delta = SpectrumDelta::compute (committed, changed, GuitarType::LesPaul);
+    CHECK_MSG (! delta.noChange, "the pane says \"" + delta.summary + "\" of circuits " + juce::String (expected, 2) + " dB apart");
+
+    CHECK (SpectrumDelta::compute (changed, changed, GuitarType::LesPaul).noChange);
+}
+
+//==============================================================================
+/*  ui-wiring 6.3: an audition comes and goes without a click, and the next chord
+    is struck through the same rig as if there had been none. The reference is
+    the same playing with no audition: a second strike over ringing strings is
+    steeper than the first. */
+LUTHIER_TEST (GuitarOverlay, anAuditionReturnsToTheSameChord)
+{
+    auto play = [&ctx] (bool audition)
+    {
+        Rig rig (GuitarType::Stratocaster);
+        std::vector<float> out;
+
+        auto add = [&out, &rig] (int count, std::initializer_list<int> notes = {})
+        {
+            const auto b = rig.blocks (count, notes);
+            out.insert (out.end(), b.begin(), b.end());
+        };
+
+        add (94, { 45, 52, 57 });
+
+        if (audition)
+        {
+            const auto part = rig.part (PartType::pickup, "Active Bridge Humbucker 10k");
+            CHECK (part != nullptr);
+            rig.bench().beginAudition (GuitarSlot::pickupBridge, part);
+        }
+
+        add (94);
+
+        if (audition)
+            rig.bench().endAudition();
+
+        add (94);
+        add (94, { 45, 52, 57 });
+        return out;
+    };
+
+    auto steepest = [] (const std::vector<float>& x, size_t from, size_t to)
+    {
+        float s = 0.0f;
+        for (size_t i = juce::jmax ((size_t) 1, from); i < juce::jmin (to, x.size()); ++i)
+            s = juce::jmax (s, std::abs (x[i] - x[i - 1]));
+        return s;
+    };
+
+    const auto plain = play (false), tried = play (true);
+    const size_t restrike = 3 * 94 * kBlock;
+    const float natural = steepest (plain, 0, plain.size());
+    CHECK (natural > 0.01f);
+
+    const float during = steepest (tried, 0, restrike);
+    CHECK_MSG (during <= natural * 1.1f, "the audition stepped " + juce::String (during, 5) + " against " + juce::String (natural, 5));
+
+    const float after = steepest (tried, restrike, tried.size()), expected = steepest (plain, restrike, plain.size());
+    CHECK_MSG (std::abs (after / expected - 1.0f) < 0.05f,
+               "the next chord struck at " + juce::String (after, 5) + " instead of " + juce::String (expected, 5));
+}

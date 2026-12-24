@@ -830,6 +830,18 @@ public:
         followBodyControls();
     }
 
+    /** Lays every parameter, the structural ones included, over an engine that has
+        just been given a guitar directly: building one resets the tuning, the rig
+        and the pickups to its own. Message thread, holding getEngineLock(), with
+        the engine parked. */
+    void applyOverGuitar();
+
+    /*  An auditioned guitar's own values (workshop-ui.md 3.2): read in place of
+        the parameters it would write if it were fitted, which do not move.
+        Message thread. */
+    void setAuditionValue (const juce::String& id, float plain) noexcept;
+    void clearAuditionValues() noexcept;
+
     /** A preset has just written its pedal types AND their parameters: build
         those pedals keeping the parameters. The structural path otherwise
         writes a new pedal's defaults over its parameters - right for a pedal
@@ -982,6 +994,12 @@ private:
     juce::Array<juce::AudioProcessorParameter*> watched;
 
     ModMatrix* modMatrix = nullptr;
+
+    /** By parameter index; NaN where the parameter's own value stands. */
+    std::unique_ptr<std::atomic<float>[]> auditionValues;
+    int numAuditionValues = 0;
+    std::atomic<bool> auditioning { false };
+    float withAudition (int index, float base) const noexcept;
 
     juce::CriticalSection engineLock;
     std::atomic<juce::uint32> structureGeneration { 0 };   // written under engineLock

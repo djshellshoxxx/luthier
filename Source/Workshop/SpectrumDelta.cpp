@@ -17,7 +17,19 @@ namespace
     /** The fixture pluck (section 6): the same note, string and velocity every time. */
     std::vector<float> fixtureRender (LuthierEngine& engine, const WorkshopGuitar& guitar, GuitarType type)
     {
-        engine.applyWorkshopGuitar (mapSpec (guitar), type);
+        const auto derived = mapSpec (guitar);
+        engine.applyWorkshopGuitar (derived, type);
+
+        // A played guitar's wiring reaches the circuit through its parameters;
+        // there are none here.
+        CircuitComponents wiring;
+        wiring.volumePot = derived.wiring.volumePot;
+        wiring.tonePot = derived.wiring.tonePot;
+        wiring.toneCap = derived.wiring.toneCap;
+        wiring.taper = derived.wiring.taper;
+        wiring.bleed = derived.wiring.bleed;
+        wiring.active = derived.wiring.active;
+        engine.setCircuitControls (wiring);
 
         juce::AudioBuffer<float> buffer (2, kBlock);
 

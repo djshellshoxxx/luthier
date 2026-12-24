@@ -1103,7 +1103,8 @@ private:
         constructor still loads the file and writes its parameter defaults, but
         does not build the same engine twice before the first audio block. */
     void applyCurrentGuitarToEngine();
-    void writeGuitarParameters (const DerivedAcoustics& derived);
+    /** `forAudition` hands the values to the bridge alone; no parameter moves. */
+    void writeGuitarParameters (const DerivedAcoustics& derived, bool forAudition = false);
     bool guitarLoadKeepsHostWrites = false;   ///< only a type load defers to the host's writes
 
     /** strum-dynamics 4 / bass-techniques 8: moves the strum parameters still on

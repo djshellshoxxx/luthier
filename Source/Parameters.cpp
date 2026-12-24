@@ -1426,6 +1426,10 @@ void ParameterBridge::cachePointers()
         }
     }
 
+    numAuditionValues = parameters.size();
+    auditionValues = std::make_unique<std::atomic<float>[]> ((size_t) numAuditionValues);
+    clearAuditionValues();
+
     // The audio thread's lookup table (see FastEntry).
     {
         size_t size = 1;
@@ -1582,10 +1586,39 @@ std::atomic<float>* ParameterBridge::raw (const char* id) const noexcept
     return nullptr;
 }
 
+float ParameterBridge::withAudition (int index, float base) const noexcept
+{
+    if (! auditioning.load (std::memory_order_relaxed) || ! juce::isPositiveAndBelow (index, numAuditionValues))
+        return base;
+
+    const float v = auditionValues[(size_t) index].load (std::memory_order_relaxed);
+    return std::isnan (v) ? base : v;
+}
+
+void ParameterBridge::setAuditionValue (const juce::String& id, float plain) noexcept
+{
+    const int index = parameterIndex (id);
+
+    if (! juce::isPositiveAndBelow (index, numAuditionValues))
+        return;
+
+    auditionValues[(size_t) index].store (plain, std::memory_order_relaxed);
+    auditioning.store (true, std::memory_order_relaxed);
+}
+
+void ParameterBridge::clearAuditionValues() noexcept
+{
+    auditioning.store (false, std::memory_order_relaxed);
+
+    for (int i = 0; i < numAuditionValues; ++i)
+        auditionValues[(size_t) i].store (std::numeric_limits<float>::quiet_NaN(), std::memory_order_relaxed);
+}
+
 float ParameterBridge::value (const char* id) const noexcept
 {
     const auto* e = find (id);
-    const float base = (e != nullptr && e->pointer != nullptr) ? e->pointer->load (std::memory_order_relaxed) : 0.0f;
+    const float base = (e != nullptr && e->pointer != nullptr)
+                         ? withAudition (e->index, e->pointer->load (std::memory_order_relaxed)) : 0.0f;
 
     if (modMatrix == nullptr || ! modMatrix->isActive())
         return base;
@@ -1613,14 +1646,15 @@ std::atomic<float>* ParameterBridge::raw (const juce::String& id) const noexcept
 
 float ParameterBridge::value (const juce::String& id) const noexcept
 {
-    const float base = baseValue (id);
+    const int index = parameterIndex (id);
+    const float base = withAudition (index, baseValue (id));
 
     // The common case is a preset with no modulation at all, and it costs one
     // relaxed atomic read to find that out.
     if (modMatrix == nullptr || ! modMatrix->isActive())
         return base;
 
-    return modMatrix->apply (parameterIndex (id), base);
+    return modMatrix->apply (index, base);
 }
 
 // ==== BEGIN FEAT-JAM params ====
@@ -2629,6 +2663,19 @@ void ParameterBridge::applyAllNow()
 
     if (onStructureApplied != nullptr)
         onStructureApplied();
+}
+
+void ParameterBridge::applyOverGuitar()
+{
+    // A type picked but not loaded yet, or about to be written by a family
+    // switch, is a load of its own, and its pass does all of this. Reading the
+    // selections now would have it load the guitar just replaced.
+    if (edition::effectiveGuitarIndex ((int) value (ParamIDs::guitarType)) != (int) engine.getGuitarType())
+        return;
+
+    applyToEngine();
+    applyStructural();
+    structuralPending.store (false);
 }
 
 void ParameterBridge::readBodyDimensions (BodyConfig& cfg) const noexcept
