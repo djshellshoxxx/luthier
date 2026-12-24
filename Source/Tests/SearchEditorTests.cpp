@@ -14,6 +14,7 @@
 */
 
 #include "ComboHarness.h"
+#include "PresetBrowserTestHelpers.h"
 #include "PresetFolderTestSupport.h"
 
 #include "../PluginEditor.h"
@@ -971,6 +972,67 @@ LUTHIER_TEST (SearchEditor, GS33_autoSwitchOffConfirms)
     palette.activateSelected (ActivationKind::primary);
     CHECK (w.isAdvanced());
     CHECK (! palette.isOpen());
+}
+
+//==============================================================================
+/*  TextEditor posts its change message. A key pressed before that message is
+    delivered acts on what is in the field, not on the previous query's rows. */
+LUTHIER_TEST (SearchEditor, aKeyBeforeTheChangeMessageUsesTheTypedQuery)
+{
+    CleanRecent clean;
+    Win w;
+    w.nav->openPalette();
+    auto& palette = w.palette();
+
+    auto countRows = [&palette] (const auto& matches)
+    {
+        return std::count_if (palette.getRows().begin(), palette.getRows().end(), matches);
+    };
+    auto isLiveTab = [] (const CommandPalette::Row& r) { return r.itemId == "place:tab:LIVE"; };
+    auto isSuggestions = [] (const CommandPalette::Row& r)
+    {
+        return r.type == CommandPalette::Row::Type::header && r.text == SearchCatalog::text ("search.section.suggestions");
+    };
+
+    CHECK (countRows (isSuggestions) == 1);
+    palette.getField().insertTextAtCaret ("LIVE");   // the message is posted and not delivered here
+    CHECK (palette.handleKey (juce::KeyPress (juce::KeyPress::downKey)));
+    CHECK (countRows (isLiveTab) == 1);
+    CHECK (countRows (isSuggestions) == 0);
+
+    // The late message has nothing left to do: the selection stays put.
+    const int selected = palette.getSelectedRow();
+    browser::pumpMessages (20);
+    CHECK (palette.getSelectedRow() == selected);
+    CHECK (countRows (isLiveTab) == 1);
+}
+
+/*  The same race with a confirmation open: editing the query withdraws the
+    earlier "Enter again", even if the rows were refreshed in between, and the
+    late message does not withdraw the new one. */
+LUTHIER_TEST (SearchEditor, aTypedChangeWithdrawsTheEarlierConfirmation)
+{
+    CleanRecent clean;
+    setAutoSwitchMode (false);
+
+    Win w;
+    w.setAdvanced (false);
+    w.nav->openPalette ("treble bleed");
+    auto& palette = w.palette();
+    const juce::KeyPress enter (juce::KeyPress::returnKey);
+
+    CHECK (palette.handleKey (enter));
+    CHECK (palette.isOpen() && ! w.isAdvanced());
+
+    palette.getField().insertTextAtCaret (" ");
+    palette.refresh();
+    CHECK (palette.handleKey (enter));
+    CHECK (palette.isOpen() && ! w.isAdvanced());
+    CHECK (palette.getSubtitle (palette.getSelectedRow()).contains ("Enter again"));
+
+    browser::pumpMessages (20);
+    CHECK (palette.handleKey (enter));
+    CHECK (w.isAdvanced() && ! palette.isOpen());
 }
 
 //==============================================================================
