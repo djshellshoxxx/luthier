@@ -5,6 +5,7 @@
 #include "TestFramework.h"
 
 #include "../DSP/Amp/CabinetEngine.h"
+#include "../DSP/Master/MasterBus.h"
 #include "../LuthierEngine.h"
 #include "../Support/AudioFileWriter.h"
 #include "../ToneMatch/ToneMatch.h"
@@ -479,4 +480,118 @@ LUTHIER_TEST (LatencyAlignment, panicSilencesTheDelayedDrySide)
     CHECK (arrivalOf ({ out.begin(), out.begin() + 32 * block }).peak > 0.1f);
     const float left = arrivalOf ({ out.begin() + 32 * block, out.end() }).peak;
     CHECK_MSG (left < 1.0e-4f, "the DI went on for its delay after a panic: " + juce::String (left, 4));
+}
+
+//==============================================================================
+namespace
+{
+    /** A tone through the master bus with the limiter off; `at` runs before each block. */
+    template <typename At>
+    std::vector<float> throughMaster (double level, int block, int total, At&& at)
+    {
+        MasterBus master;
+        master.prepare (kSr, block);
+        master.setLimiterEnabled (false);
+        master.reset();
+
+        std::vector<float> out;
+        juce::AudioBuffer<float> buffer (2, block);
+
+        for (int o = 0; o + block <= total; o += block)
+        {
+            at (master, o);
+
+            for (int i = 0; i < block; ++i)
+                for (int ch = 0; ch < 2; ++ch)
+                    buffer.setSample (ch, i, (float) (level * std::sin (juce::MathConstants<double>::twoPi * 997.0 * (o + i) / kSr)));
+
+            master.processBlock (buffer);
+            out.insert (out.end(), buffer.getReadPointer (0), buffer.getReadPointer (0) + block);
+        }
+
+        return out;
+    }
+}
+
+LUTHIER_TEST (LatencyAlignment, normalizationKeepsTheLimiterOffDelay)
+{
+    constexpr int total = 96000;
+
+    for (int block : { 32, 100, 480, 2048 })
+    {
+        const int on = 24000 / block * block, off = 48000 / block * block;
+        auto toggled = [on, off] (MasterBus& master, int o)
+        {
+            if (o == on) master.getNormalizer().setEnabled (true);    // calibrated to 0 dB
+            if (o == off) master.getNormalizer().setEnabled (false);
+        };
+        auto untouched = [] (MasterBus&, int) {};
+        const auto where = "block " + juce::String (block) + ": ";
+
+        // Below the ceiling, a 0 dB normalizer is not there at all.
+        {
+            const auto plain = throughMaster (0.5, block, total, untouched);
+            const auto normalized = throughMaster (0.5, block, total, toggled);
+            float worst = 0.0f;
+            for (size_t i = 0; i < plain.size(); ++i) worst = juce::jmax (worst, std::abs (plain[i] - normalized[i]));
+            CHECK_MSG (worst < 1.0e-5f, where + "a 0 dB normalizer changed the output by " + juce::String (worst, 4));
+        }
+
+        // Above it, it limits while it is on, and neither edge steps.
+        {
+            const auto plain = throughMaster (1.5, block, total, untouched);
+            const auto normalized = throughMaster (1.5, block, total, toggled);
+            const float natural = largestStep (plain, 12000, plain.size());
+
+            CHECK_MSG (largestStep (normalized, 12000, normalized.size()) <= natural * 1.001f,
+                       where + "a step of " + juce::String (largestStep (normalized, 12000, normalized.size()), 4)
+                         + " against the tone's own " + juce::String (natural, 4));
+
+            float limited = 0.0f, before = 0.0f, after = 0.0f;
+            // Once the ceiling's 300 ms glide to -1 dBTP is over.
+            for (int i = on + 19200; i < off; ++i) limited = juce::jmax (limited, std::abs (normalized[(size_t) i]));
+            for (int i = 0; i < on; ++i) before = juce::jmax (before, std::abs (normalized[(size_t) i] - plain[(size_t) i]));
+            for (size_t i = (size_t) off + 24000; i < plain.size(); ++i) after = juce::jmax (after, std::abs (normalized[i] - plain[i]));
+
+            CHECK_MSG (limited < 0.9f, where + "not limited: " + juce::String (limited, 3));
+            CHECK_MSG (before == 0.0f && after == 0.0f, where + "the output differs with the normalizer off");
+        }
+    }
+}
+
+LUTHIER_TEST (LatencyAlignment, normalizationBackOnDuringItsExitFadeStillLimits)
+{
+    constexpr int block = 16;
+
+    // The exit fade runs for 2 x 72 samples; come back at each block of it.
+    for (int later = 0; later < 10; ++later)
+    {
+        int leaving = -1, backAt = -1;
+
+        const auto out = throughMaster (1.5, block, 96000, [&] (MasterBus& master, int o)
+        {
+            auto& normalizer = master.getNormalizer();
+
+            if (o == 4800) normalizer.setEnabled (true);
+            if (o == 24000) normalizer.setEnabled (false);
+
+            if (o > 24000 && leaving < 0 && master.isNormalizationPathActive() && master.getCeilingDb() == -0.3)
+                leaving = 0;
+
+            if (leaving >= 0 && leaving++ == later)
+            {
+                normalizer.setEnabled (true);
+                backAt = o;
+            }
+        });
+
+        CHECK (backAt > 24000);
+        float peak = 0.0f;
+        for (size_t i = out.size() - 24000; i < out.size(); ++i) peak = juce::jmax (peak, std::abs (out[i]));
+        CHECK_MSG (peak < 0.9f, "back on " + juce::String (later) + " blocks into the fade, the output peaks at " + juce::String (peak, 3));
+
+        const float natural = 1.5f * (float) (juce::MathConstants<double>::twoPi * 997.0 / kSr);
+        CHECK_MSG (largestStep (out, 2400, out.size()) <= natural * 1.001f,
+                   "back on " + juce::String (later) + " blocks into the fade stepped by " + juce::String (largestStep (out, 2400, out.size()), 4));
+    }
 }
