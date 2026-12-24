@@ -95,18 +95,14 @@ void EffectsChain::setSlotType (int slot, PedalType type)
 
     {
         const juce::ScopedLock sl (swapLock);
-
-        // Park the outgoing pedal rather than destroying it while the audio thread
-        // might still be between samples in it.
-        if (slots[(size_t) slot].pedal != nullptr)
-            retired.push_back (std::move (slots[(size_t) slot].pedal));
-
-        slots[(size_t) slot].pedal = std::move (replacement);
+        std::swap (slots[(size_t) slot].pedal, replacement);
         slots[(size_t) slot].type = type;
         slots[(size_t) slot].live.store (slots[(size_t) slot].pedal.get());
     }
 
-    // Unlocked control/latency readers may still hold the outgoing pointer.
+    // Unlocked control/latency readers may still hold the outgoing pointer, so
+    // the pedal is parked rather than destroyed here.
+    retire (std::move (replacement));
     reclaimRetired();
 }
 
@@ -223,18 +219,25 @@ void EffectsChain::moveSlot (int fromSlot, int toSlot)
 
 void EffectsChain::clear()
 {
-    const juce::ScopedLock sl (swapLock);
+    std::array<std::unique_ptr<Pedal>, kNumSlots> outgoing;
 
-    for (auto& slot : slots)
     {
-        slot.live.store (nullptr);
-        if (slot.pedal != nullptr)
-            retired.push_back (std::move (slot.pedal));
+        const juce::ScopedLock sl (swapLock);
 
-        slot.type = PedalType::None;
-        slot.bypassed = false;
-        slot.mix = 1.0;
+        for (size_t i = 0; i < slots.size(); ++i)
+        {
+            auto& slot = slots[i];
+            slot.live.store (nullptr);
+            outgoing[i] = std::move (slot.pedal);
+
+            slot.type = PedalType::None;
+            slot.bypassed = false;
+            slot.mix = 1.0;
+        }
     }
+
+    for (auto& pedal : outgoing)
+        retire (std::move (pedal));
 
     reclaimRetired();
 }
@@ -282,11 +285,20 @@ int EffectsChain::getLatencySamples() const noexcept
     return total;
 }
 
+void EffectsChain::retire (std::unique_ptr<Pedal> pedal)
+{
+    if (pedal == nullptr)
+        return;
+
+    const juce::ScopedLock sl (retiredLock);
+    retired.push_back (std::move (pedal));
+}
+
 void EffectsChain::reclaimRetired()
 {
     std::vector<std::unique_ptr<Pedal>> garbage;
     {
-        const juce::ScopedLock sl (swapLock);
+        const juce::ScopedLock sl (retiredLock);
         if (unlockedReaders.load() == 0)
             garbage.swap (retired);
     }
