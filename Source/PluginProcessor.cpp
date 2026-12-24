@@ -3029,8 +3029,10 @@ void LuthierAudioProcessor::handleLiveMidi (juce::MidiBuffer& midi) noexcept
         // live-performance 2: program change is the snapshot index.
         if (message.isProgramChange())
         {
-            pendingSnapshotRecall.store (message.getProgramChangeNumber(),
-                                         std::memory_order_relaxed);
+            const auto snapshot = ((juce::uint32) message.getProgramChangeNumber() + 1u) << LiveSelect::snapshotShift;
+            auto pending = pendingLiveSelect.load (std::memory_order_relaxed);
+            while (! pendingLiveSelect.compare_exchange_weak (pending, (pending & LiveSelect::presetMask) | snapshot | LiveSelect::snapshotIsNewer,
+                                                              std::memory_order_relaxed)) {}
             continue;
         }
 
@@ -3038,7 +3040,10 @@ void LuthierAudioProcessor::handleLiveMidi (juce::MidiBuffer& midi) noexcept
         // the audio thread only records the request and the timer acts on it.
         if (bankPlusPc && message.isController() && message.getControllerNumber() == 0)
         {
-            pendingPresetSelect.store (message.getControllerValue(), std::memory_order_relaxed);
+            const auto preset = (juce::uint32) message.getControllerValue() + 1u;
+            auto pending = pendingLiveSelect.load (std::memory_order_relaxed);
+            while (! pendingLiveSelect.compare_exchange_weak (pending, (pending & LiveSelect::snapshotMask) | preset,
+                                                              std::memory_order_relaxed)) {}
             continue;
         }
 
@@ -5016,21 +5021,22 @@ void LuthierAudioProcessor::timerCallback()
     looper.drainPendingMidi();
 
     // live-performance 2: carry out whatever the MIDI thread asked for.
-    if (const int snapshot = pendingSnapshotRecall.exchange (-1, std::memory_order_relaxed);
-        snapshot >= 0)
+    if (const auto request = pendingLiveSelect.exchange (0, std::memory_order_relaxed); request != 0)
     {
-        recallSnapshot (snapshot);
-    }
+        const int preset = (int) (request & LiveSelect::presetMask) - 1;
+        const int snapshot = (int) ((request & LiveSelect::snapshotMask) >> LiveSelect::snapshotShift) - 1;
 
-    if (const int bank = pendingPresetSelect.exchange (-1, std::memory_order_relaxed);
-        bank >= 0 && presets.isScanned())
-    {
-        // Only when the library has already been scanned on the message thread:
-        // the first scan does disk IO and must never be triggered here, on the
-        // audio thread. A host that sends program changes has queried
-        // getNumPrograms (which scans) first, so in practice it always has been.
-        if (presets.loadPreset (bank))
+        // This is the message thread, so the library's first scan may happen
+        // here: a CLAP host never asks for the program list that would do it.
+        const bool loaded = preset >= 0 && presets.loadPreset (preset);
+
+        if (loaded)
             bridge.applyAllNow();
+
+        // The snapshot is the new preset's when the program change followed the
+        // bank select. One sent before it was for the preset now replaced.
+        if (snapshot >= 0 && (! loaded || (request & LiveSelect::snapshotIsNewer) != 0))
+            recallSnapshot (snapshot);
     }
 
     if (diagnostics.isCrashLogEnabled())

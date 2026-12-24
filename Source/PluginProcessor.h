@@ -1173,9 +1173,17 @@ private:
         thread, but acting on either can allocate - a snapshot recall walks the
         parameter tree, and a preset load reads a file. The audio thread records
         the request and the timer carries it out, which keeps the callback free
-        of both. -1 means nothing pending. */
-    std::atomic<int> pendingSnapshotRecall { -1 };
-    std::atomic<int> pendingPresetSelect { -1 };
+        of both. One word, so the timer never sees half of a bank + program
+        pair. 0 means nothing pending. */
+    struct LiveSelect
+    {
+        static constexpr juce::uint32 presetMask = 0xffu;               // CC 0's value + 1
+        static constexpr int snapshotShift = 8;                         // the program number + 1
+        static constexpr juce::uint32 snapshotMask = 0xffu << snapshotShift;
+        static constexpr juce::uint32 snapshotIsNewer = 1u << 16;       // the program change came after the CC 0
+    };
+
+    std::atomic<juce::uint32> pendingLiveSelect { 0 };
 
     UiState uiState;
 

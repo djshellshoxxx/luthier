@@ -338,3 +338,144 @@ LUTHIER_TEST (MidiIntake, captureKeepsShortMessagesAndNoTraceOfALongSysEx)
     CHECK (sawProgram);
     CHECK (! sawSysEx);
 }
+
+//==============================================================================
+namespace
+{
+    /** A user preset with four snapshots, gains 0.1 to 0.4, saved at 0.9 with
+        snapshot 1 current - and named so that it sorts into Bank Select's reach. */
+    void savePresetWithSnapshots (const juce::String& name)
+    {
+        LuthierAudioProcessor author;
+        author.prepareToPlay (kSr, 256);
+        author.getSnapshots().setCrossfadeMs (0.0);
+
+        for (int i = 0; i < 4; ++i)
+        {
+            setGain (author, 0.1f * (float) (i + 1));
+            author.captureSnapshot (i, "S" + juce::String (i));
+        }
+
+        author.recallSnapshot (1);
+        setGain (author, 0.9f);
+        author.getPresetManager().saveAs (name, "0 Bank");
+        author.releaseResources();
+    }
+
+    /** A processor whose own four snapshots have gains 0.5 to 0.65. */
+    struct BankRig
+    {
+        Rig rig;
+        LuthierAudioProcessor& p = *rig.processor;
+
+        BankRig()
+        {
+            p.getSnapshots().setCrossfadeMs (0.0);
+
+            for (int i = 0; i < 4; ++i)
+            {
+                setGain (p, 0.5f + 0.05f * (float) i);
+                p.captureSnapshot (i, "Old " + juce::String (i));
+            }
+        }
+
+        void send (std::initializer_list<juce::MidiMessage> messages)
+        {
+            rig.midi.clear();
+            int at = 0;
+            for (const auto& m : messages)
+                rig.midi.addEvent (m, at++);
+            rig.block();
+        }
+    };
+
+    struct UserPresets
+    {
+        juce::TemporaryFile place { "luthier-bank-presets" };
+        ScopedUserPresetFolderForTesting folder { place.getFile() };
+        ~UserPresets() { place.getFile().deleteRecursively(); }
+    };
+}
+
+/*  A CLAP host never asks for the program list, so nothing has scanned the
+    library when the first Bank Select arrives. It used to be dropped. */
+LUTHIER_TEST (MidiIntake, bankSelectLoadsAPresetFromALibraryNobodyHasScanned)
+{
+    UserPresets user;
+    savePresetWithSnapshots ("Bank Target");
+
+    Rig rig;
+    auto& p = *rig.processor;
+    CHECK (! p.getPresetManager().isScanned());
+
+    rig.midi.addEvent (juce::MidiMessage::controllerEvent (1, 0, 0), 0);
+    rig.block();
+    CHECK_MSG (! p.getPresetManager().isScanned(), "the audio thread scanned the library");
+
+    // Reading the preset list would scan it, so only the result is polled.
+    serviceTimerUntil ([&p] { return p.getPresetManager().isScanned(); });
+    CHECK (p.getPresetManager().getCurrentPresetIndex() == 0);
+    CHECK_NEAR (gainOf (p), 0.9f, 0.01f);
+}
+
+/*  live-performance 2: CC 0 selects the preset, Program Change the snapshot, in
+    that order in one burst - so the snapshot is the new preset's. */
+LUTHIER_TEST (MidiIntake, programChangeAfterBankSelectRecallsTheNewPresetsSnapshot)
+{
+    UserPresets user;
+    savePresetWithSnapshots ("Bank Target");
+
+    BankRig bank;
+    auto& presets = bank.p.getPresetManager();
+    presets.refresh();
+    const int target = presets.indexOfPreset ("Bank Target");
+    CHECK_MSG (target >= 0 && target < 128, "the preset is at " + juce::String (target));
+
+    bank.send ({ juce::MidiMessage::controllerEvent (1, 0, target), juce::MidiMessage::programChange (1, 3) });
+    CHECK (serviceTimerUntil ([&] { return presets.getCurrentPresetIndex() == target; }));
+    CHECK_MSG (bank.p.getSnapshots().getCurrentSnapshot() == 3,
+               "snapshot " + juce::String (bank.p.getSnapshots().getCurrentSnapshot()) + " is current");
+    CHECK_NEAR (gainOf (bank.p), 0.4f, 0.01f);
+}
+
+/*  The other order: the Program Change was for the preset it was sent to, so
+    the new preset comes up as saved. */
+LUTHIER_TEST (MidiIntake, programChangeBeforeBankSelectLeavesTheNewPresetAsSaved)
+{
+    UserPresets user;
+    savePresetWithSnapshots ("Bank Target");
+
+    BankRig bank;
+    auto& presets = bank.p.getPresetManager();
+    presets.refresh();
+    const int target = presets.indexOfPreset ("Bank Target");
+
+    bank.send ({ juce::MidiMessage::programChange (1, 3), juce::MidiMessage::controllerEvent (1, 0, target) });
+    CHECK (serviceTimerUntil ([&] { return presets.getCurrentPresetIndex() == target; }));
+    CHECK (bank.p.getSnapshots().getCurrentSnapshot() == 1);
+    CHECK_NEAR (gainOf (bank.p), 0.9f, 0.01f);
+}
+
+/*  A bank that cannot load leaves the preset alone, and the Program Change
+    still finds its snapshot there, whichever came first. */
+LUTHIER_TEST (MidiIntake, programChangeStillRecallsWhenTheBankCannotLoad)
+{
+    UserPresets user;
+    savePresetWithSnapshots ("Bank Target");
+
+    BankRig bank;
+    auto& presets = bank.p.getPresetManager();
+    presets.refresh();
+    const int target = presets.indexOfPreset ("Bank Target");
+    CHECK (target >= 0 && presets.getPreset (target)->file.deleteFile());
+
+    const auto select = juce::MidiMessage::controllerEvent (1, 0, target);
+
+    bank.send ({ select, juce::MidiMessage::programChange (1, 2) });
+    CHECK (serviceTimerUntil ([&] { return bank.p.getSnapshots().getCurrentSnapshot() == 2; }));
+    CHECK_NEAR (gainOf (bank.p), 0.6f, 0.01f);
+
+    bank.send ({ juce::MidiMessage::programChange (1, 1), select });
+    CHECK (serviceTimerUntil ([&] { return bank.p.getSnapshots().getCurrentSnapshot() == 1; }));
+    CHECK_NEAR (gainOf (bank.p), 0.55f, 0.01f);
+}
