@@ -54,10 +54,6 @@ ControllersPage::ControllersPage (LuthierAudioProcessor& p)
         profileBox.addItem (name, itemId++);
 
     profileBox.setSelectedId (1, juce::dontSendNotification);
-
-    // SPEC-SWEEP (CT-2): show the profile the session is using.
-    if (const int current = library.indexOf (processor.getControllerProfileId()); current >= 0)
-        profileBox.setSelectedId (current + 1, juce::dontSendNotification);
     profileBox.onChange = [this] { if (! updatingControls) applySelectedProfile(); };
     addAndMakeVisible (profileBox);
 
@@ -170,7 +166,11 @@ ControllerProfile ControllersPage::getEditedProfile() const
 
     auto profile = getShownProfile (index);
 
-    profile.latencyMsMeasured = latencySlider.getValue();
+    // Left where refresh() put it, the slider shows the typical latency, not a measured one.
+    if (! juce::approximatelyEqual (latencySlider.getValue(),
+                                    latencySlider.getNormalisableRange().snapToLegalValue (profile.getEffectiveLatencyMs())))
+        profile.latencyMsMeasured = latencySlider.getValue();
+
     profile.pitchDeadZoneCents = deadZoneSlider.getValue();
     profile.minimumNoteDurationMs = minimumNoteSlider.getValue();
     profile.rowsAsStrings = guitarModeToggle.getToggleState();
@@ -236,6 +236,17 @@ void ControllersPage::refresh()
 {
     const juce::ScopedValueSetter<bool> guard (updatingControls, true);
 
+    // SPEC-SWEEP (CT-2): show the profile the session is using, also after a host
+    // restore or an undo under an open page. Only when it changes: the box reports
+    // the player's own choice a message later, and that must not be put back.
+    if (const auto inUse = processor.getControllerProfileId(); inUse != lastProfileInUse)
+    {
+        lastProfileInUse = inUse;
+
+        if (const int current = library.indexOf (inUse); current >= 0)
+            profileBox.setSelectedId (current + 1, juce::dontSendNotification);
+    }
+
     const int index = profileBox.getSelectedId() - 1;
 
     if (! juce::isPositiveAndBelow (index, library.getNumProfiles()))
@@ -285,24 +296,17 @@ void ControllersPage::refresh()
     latencySlider.setValue (profile.getEffectiveLatencyMs(), juce::dontSendNotification);
     deadZoneSlider.setValue (profile.pitchDeadZoneCents, juce::dontSendNotification);
     minimumNoteSlider.setValue (profile.minimumNoteDurationMs, juce::dontSendNotification);
-    // SPEC-SWEEP (CT-9): only when the profile changes, so the periodic refresh
-    // does not undo the player's switch.
-    if (index != lastRefreshedProfile)
-        guitarModeToggle.setToggleState (profile.rowsAsStrings, juce::dontSendNotification);
+    guitarModeToggle.setToggleState (profile.rowsAsStrings, juce::dontSendNotification);
 
     lastRefreshedProfile = index;
 
     guitarModeToggle.setEnabled (profile.id == "linnstrument");
 
-    // SPEC-SWEEP (CT-19): the stepper shows the profile's range when the profile
-    // changes; the readout follows the last string played and its bend.
-    if (index != lastBendProfile)
-    {
-        bendRangeStepper.setValue (profile.mode == ControllerMode::mpe ? profile.memberPitchBendSemis
-                                                                       : profile.pitchBendSemis,
-                                   juce::dontSendNotification);
-        lastBendProfile = index;
-    }
+    // SPEC-SWEEP (CT-19): the stepper shows the profile's range (a step of it is in
+    // the profile at once); the readout follows the last string played and its bend.
+    bendRangeStepper.setValue (profile.mode == ControllerMode::mpe ? profile.memberPitchBendSemis
+                                                                   : profile.pitchBendSemis,
+                               juce::dontSendNotification);
 
     {
         auto& interp = processor.getEngine().getMidiInterpreter();

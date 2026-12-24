@@ -914,7 +914,7 @@ private:
     void feedModulationSources (const juce::MidiBuffer& midi) noexcept;
 
     /** restoreState's controller profile (controllers.md, CT-2). */
-    void restoreControllerProfile (const juce::DynamicObject& root, bool presetLoaded);
+    void restoreControllerProfile (const juce::DynamicObject& root, bool presetLoaded, RestoreScope scope);
 
     /** What the matrix needs to know about the block it is about to modulate. */
     void buildModBlockContext (ModBlockContext& context,

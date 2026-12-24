@@ -58,7 +58,11 @@ void ControllerRtSettings::applyTo (MidiInterpreter& interpreter) const noexcept
     switch (mode)
     {
         case ControllerMode::mpe:
-            interpreter.setPlayingMode (PlayingMode::GuitarController);
+            // With the switch off (a restored session), this mode would read the
+            // member channels as string numbers: the parameter's mode stands.
+            if (mpeEnabled)
+                interpreter.setPlayingMode (PlayingMode::GuitarController);
+
             interpreter.setPitchBendRange (bendSemis);
             interpreter.resetChannelMap();
             break;

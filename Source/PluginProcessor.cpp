@@ -2702,7 +2702,7 @@ void LuthierAudioProcessor::processSlice (juce::AudioBuffer<float>& buffer, juce
         }
     }
 
-    // The main output is final here.
+    // The main output is final here, but for a structural change's fade (applyDeclick).
     measureFollowerLevels (getBusBuffer (buffer, false, 0), numSamples, engineLock.isLocked());
 
     // ---- MIDI out --------------------------------------------------------------
@@ -3728,7 +3728,7 @@ void LuthierAudioProcessor::setControllerCalibration (const ControllerProfile& e
     controllerStage.setCalibration (edited);
 }
 
-void LuthierAudioProcessor::restoreControllerProfile (const juce::DynamicObject& root, bool presetLoaded)
+void LuthierAudioProcessor::restoreControllerProfile (const juce::DynamicObject& root, bool presetLoaded, RestoreScope scope)
 {
     const auto id = root.getProperty ("controllerProfile").toString();
 
@@ -3749,6 +3749,15 @@ void LuthierAudioProcessor::restoreControllerProfile (const juce::DynamicObject&
             return;
 
         profile = library.getProfile (index);
+    }
+
+    // Undo and A/B bring a sound back. How late and how noisy the same controller
+    // was last measured to be is not part of one, and may be newer than the blob.
+    if (const auto inUse = controllerStage.getProfile(); scope == RestoreScope::soundOnly && inUse.id == id)
+    {
+        profile.latencyMsMeasured = inUse.latencyMsMeasured;
+        profile.pitchDeadZoneCents = inUse.pitchDeadZoneCents;
+        profile.minimumNoteDurationMs = inUse.minimumNoteDurationMs;
     }
 
     auto* mpe = apvts.getParameter (ParamIDs::mpeEnabled);
@@ -3788,10 +3797,20 @@ void LuthierAudioProcessor::restoreControllerProfile (const juce::DynamicObject&
     rt.mpeEnabled = mpe->getValue() > 0.5f;
 
     // The audio thread writes the published CC map over the interpreter's, so the
-    // one the preset block has just restored has to be in it.
-    if (root.getProperty ("preset").getProperty ("midiMap", {}).isObject())
-        for (int cc = 0; cc < (int) rt.ccMap.size(); ++cc)
-            rt.ccMap[(size_t) cc] = engine.getMidiInterpreter().getCcTarget (cc);
+    // preset block's has to be in it. Read as PresetManager reads it, not back from
+    // the interpreter, where a profile published just before may have landed since.
+    if (const auto midiMap = root.getProperty ("preset").getProperty ("midiMap", {}); auto* map = midiMap.getDynamicObject())
+    {
+        rt.ccMap.fill (MidiTarget::None);
+
+        for (const auto& entry : map->getProperties())
+        {
+            const int cc = entry.name.toString().getIntValue(), target = (int) entry.value;
+
+            if (juce::isPositiveAndBelow (cc, (int) rt.ccMap.size()) && juce::isPositiveAndBelow (target, (int) MidiTarget::NumTargets))
+                rt.ccMap[(size_t) cc] = (MidiTarget) target;
+        }
+    }
 
     controllerStage.setProfile (profile, rt);
 }
@@ -4807,7 +4826,7 @@ void LuthierAudioProcessor::restoreState (const void* data, int sizeInBytes, Res
 
     // SPEC-SWEEP (CT-2): the controller profile the session was using. Undo and A/B
     // too: applyAllNow above has just put the playing mode back to the parameter's.
-    restoreControllerProfile (*root, presetLoaded);
+    restoreControllerProfile (*root, presetLoaded, scope);
 
     if (root->hasProperty ("presetMorphPosition"))
         if (auto* morph = apvts.getParameter (ParamIDs::presetMorphPosition))

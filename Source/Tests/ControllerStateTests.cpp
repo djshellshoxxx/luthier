@@ -112,6 +112,73 @@ namespace
         CHECK_MSG (interp.getPlayingMode() == PlayingMode::GuitarController,
                    when + ": the controller no longer plays strings by channel");
     }
+
+    /** What a note on @p channel sounds at once it has been voiced, or 0. */
+    double soundingHz (LuthierAudioProcessor& p, int channel, int note)
+    {
+        juce::MidiBuffer midi;
+        midi.addEvent (juce::MidiMessage::noteOn (channel, note, 0.8f), 0);
+        render (p, 24, midi);
+        double hz = 0.0;
+
+        for (int s = 0; s < kMaxStrings; ++s)
+            if (interpreter (p).getStringMidiNote (s) == note)
+                hz = p.getEngine().getStringFrequency (s);
+
+        midi.clear();
+        midi.addEvent (juce::MidiMessage::noteOff (channel, note), 0);
+        render (p, 24, midi);
+        return hz;
+    }
+
+    /** MPE is off, so a channel is no string number: E2 is E2 on any of them. */
+    void checkVoicedByPitch (TestContext& ctx, LuthierAudioProcessor& p, const juce::String& when)
+    {
+        render (p, 2);
+        CHECK_MSG (! interpreter (p).isMpeEnabled() && plain (p, ParamIDs::mpeEnabled) < 0.5f, when + ": MPE came back on");
+        CHECK_MSG ((int) interpreter (p).getPlayingMode() == (int) plain (p, ParamIDs::playingMode),
+                   when + ": playing mode " + juce::String ((int) interpreter (p).getPlayingMode())
+                     + ", the parameter says " + juce::String (plain (p, ParamIDs::playingMode)));
+
+        for (const int channel : { 1, 2 })
+        {
+            const double hz = soundingHz (p, channel, 40);
+            CHECK_MSG (std::abs (1200.0 * std::log2 (juce::jmax (1.0, hz) / 82.407)) < 50.0,
+                       when + ": E2 on channel " + juce::String (channel) + " sounds at " + juce::String (hz) + " Hz");
+        }
+    }
+
+    void checkCalibration (TestContext& ctx, LuthierAudioProcessor& p, const juce::String& when)
+    {
+        render (p, 2);
+        const auto profile = p.getControllerProfile();
+        CHECK_MSG (std::abs (p.getControllerStage().getLatencyMs() - 9.0) < 1.0e-9 && std::abs (profile.getEffectiveLatencyMs() - 9.0) < 1.0e-9,
+                   when + ": latency " + juce::String (p.getControllerStage().getLatencyMs()));
+        CHECK_MSG (std::abs (interpreter (p).getPitchDeadZoneCents() - 17.0) < 1.0e-9 && std::abs (profile.pitchDeadZoneCents - 17.0) < 1.0e-9,
+                   when + ": dead zone " + juce::String (interpreter (p).getPitchDeadZoneCents()));
+        CHECK_MSG (std::abs (interpreter (p).getMinimumNoteDurationMs() - 60.0) < 1.0e-9 && std::abs (profile.minimumNoteDurationMs - 60.0) < 1.0e-9,
+                   when + ": minimum note " + juce::String (interpreter (p).getMinimumNoteDurationMs()));
+    }
+
+    /** The Controllers page's calibration sliders. */
+    struct Sliders
+    {
+        explicit Sliders (ControllersPage& page)
+        {
+            for (auto* child : page.getChildren())
+                if (auto* slider = dynamic_cast<juce::Slider*> (child))
+                {
+                    if (slider->getTextValueSuffix() == " cents")                                  deadZone = slider;
+                    else if (slider->getTextValueSuffix() == " ms" && slider->getMaximum() < 100.0) latency = slider;
+                    else if (slider->getTextValueSuffix() == " ms")                                minimumNote = slider;
+                }
+        }
+
+        bool found() const { return deadZone != nullptr && latency != nullptr && minimumNote != nullptr; }
+        juce::Slider* deadZone = nullptr;
+        juce::Slider* latency = nullptr;
+        juce::Slider* minimumNote = nullptr;
+    };
 }
 
 //==============================================================================
@@ -152,6 +219,60 @@ LUTHIER_TEST (ControllerState, undoRedoAndABKeepTheEditedProfile)
     checkEditedMpeProfile (ctx, p, "B");
     p.setSlotBActive (false);
     checkEditedMpeProfile (ctx, p, "A");
+}
+
+/*  A calibration belongs to the controller on the desk, not to the sound that
+    an undo step or an A/B slot holds: made after either was captured, it stays. */
+LUTHIER_TEST (ControllerState, undoAndABKeepALaterCalibration)
+{
+    const auto calibrate = [] (LuthierAudioProcessor& p)
+    {
+        auto edited = p.getControllerProfile();
+        edited.latencyMsMeasured = 9.0;
+        edited.pitchDeadZoneCents = 17.0;
+        edited.minimumNoteDurationMs = 60.0;
+        p.setControllerCalibration (edited);
+    };
+
+    {
+        LuthierAudioProcessor p;
+        p.prepareToPlay (kSr, kBlock);
+        p.applyControllerProfile (libraryProfile ("roland-gk"));
+        render (p, 2);
+
+        const float gain = plain (p, ParamIDs::ampGain);
+        setPlain (p, ParamIDs::ampGain, gain * 0.5f);
+        calibrate (p);
+        checkCalibration (ctx, p, "calibrated");
+        p.undo();
+        CHECK_NEAR (plain (p, ParamIDs::ampGain), gain, 1.0e-3);
+        checkCalibration (ctx, p, "undo");
+        CHECK (interpreter (p).getChannelForString (2) == 13);
+        p.redo();
+        checkCalibration (ctx, p, "redo");
+    }
+
+    LuthierAudioProcessor p;
+    p.prepareToPlay (kSr, kBlock);
+    p.applyControllerProfile (libraryProfile ("roland-gk"));
+    render (p, 2);
+    p.setSlotBActive (true);
+    calibrate (p);
+    p.setSlotBActive (false);
+    checkCalibration (ctx, p, "A");
+    p.setSlotBActive (true);
+    checkCalibration (ctx, p, "B");
+
+    // The host's own restore is the whole session, calibration included.
+    auto earlier = libraryProfile ("roland-gk");
+    earlier.pitchDeadZoneCents = 11.0;
+    LuthierAudioProcessor other;
+    other.prepareToPlay (kSr, kBlock);
+    other.applyControllerProfile (earlier);
+    restore (p, stateOf (other));
+    render (p, 2);
+    CHECK_NEAR (interpreter (p).getPitchDeadZoneCents(), 11.0, 1.0e-9);
+    CHECK_NEAR (p.getControllerStage().getLatencyMs(), earlier.getEffectiveLatencyMs(), 1.0e-9);
 }
 
 /*  A hex pickup bends by each string's own range, not by the bend_range
@@ -240,6 +361,46 @@ LUTHIER_TEST (ControllerState, theSavedParametersWinOverTheProfile)
     CHECK_NEAR (interpreter (restored).getPitchBendRange(), 48.0, 0.01);
 }
 
+/*  Every factory preset stores MPE off, so loading one under an MPE controller
+    turns the switch off and voices its notes by pitch. Bringing that sound back
+    left the interpreter reading the channels as strings instead. */
+LUTHIER_TEST (ControllerState, mpeSwitchedOffByAPresetStaysVoicedByPitch)
+{
+    LuthierAudioProcessor p;
+    p.prepareToPlay (kSr, kBlock);
+    p.applyControllerProfile (libraryProfile ("generic-mpe"));
+    render (p, 2);
+    CHECK (interpreter (p).getPlayingMode() == PlayingMode::GuitarController);
+
+    CHECK (p.loadPresetAsUserAction (p.getPresetManager().indexOfPreset ("Germanium Fuzz Lead")));
+    CHECK_NEAR (plain (p, ParamIDs::playingMode), (double) PlayingMode::Poly, 0.01);
+    checkVoicedByPitch (ctx, p, "preset loaded");
+
+    const auto saved = stateOf (p);
+    setPlain (p, ParamIDs::ampGain, plain (p, ParamIDs::ampGain) * 0.5f);
+    p.undo();
+    checkVoicedByPitch (ctx, p, "undo");
+    p.redo();
+    checkVoicedByPitch (ctx, p, "redo");
+    p.setSlotBActive (true);
+    checkVoicedByPitch (ctx, p, "B");
+    p.setSlotBActive (false);
+    checkVoicedByPitch (ctx, p, "A");
+
+    LuthierAudioProcessor reopened;
+    reopened.prepareToPlay (kSr, kBlock);
+    restore (reopened, saved);
+    checkVoicedByPitch (ctx, reopened, "reopened");
+    CHECK (reopened.getControllerProfileId() == "generic-mpe");
+
+    // A session that saved only the id, with a bend range of the preset's own.
+    setPlain (p, ParamIDs::bendRange, 7.0f);
+    LuthierAudioProcessor older;
+    older.prepareToPlay (kSr, kBlock);
+    restore (older, withIdOnly (stateOf (p)));
+    checkVoicedByPitch (ctx, older, "reopened from the id");
+}
+
 LUTHIER_TEST (ControllerState, theSavedCcMapWinsOverTheProfiles)
 {
     LuthierAudioProcessor source;
@@ -308,25 +469,6 @@ LUTHIER_TEST (ControllerState, profileDataLeftBehindByAnOlderBuildIsIgnored)
     page opened later shows them. */
 LUTHIER_TEST (ControllerState, theControllersPageEditsAreSavedAndShown)
 {
-    struct Sliders
-    {
-        explicit Sliders (ControllersPage& page)
-        {
-            for (auto* child : page.getChildren())
-                if (auto* slider = dynamic_cast<juce::Slider*> (child))
-                {
-                    if (slider->getTextValueSuffix() == " cents")                                  deadZone = slider;
-                    else if (slider->getTextValueSuffix() == " ms" && slider->getMaximum() < 100.0) latency = slider;
-                    else if (slider->getTextValueSuffix() == " ms")                                minimumNote = slider;
-                }
-        }
-
-        bool found() const { return deadZone != nullptr && latency != nullptr && minimumNote != nullptr; }
-        juce::Slider* deadZone = nullptr;
-        juce::Slider* latency = nullptr;
-        juce::Slider* minimumNote = nullptr;
-    };
-
     LuthierAudioProcessor source;
     source.prepareToPlay (kSr, kBlock);
 
@@ -384,4 +526,56 @@ LUTHIER_TEST (ControllerState, theControllersPageEditsAreSavedAndShown)
     CHECK_NEAR (shown.minimumNoteDurationMs, 60.0, 1.0e-9);
     CHECK_NEAR (shown.getEffectiveLatencyMs(), 9.0, 1.0e-9);
     CHECK_NEAR (shown.pitchBendSemis, 12.0, 1.0e-9);
+}
+
+/*  An open page while the host, an undo or an A/B recall changes the controller
+    in use: it wrote the old one's numbers into the new one at the next edit. */
+LUTHIER_TEST (ControllerState, anOpenPageFollowsTheControllerInUse)
+{
+    LuthierAudioProcessor p;
+    p.prepareToPlay (kSr, kBlock);
+    p.applyControllerProfile (libraryProfile ("generic-mpe"));
+
+    ControllersPage page (p);
+    Sliders sliders (page);
+    CHECK (sliders.found() && page.getEditedProfile().id == "generic-mpe");
+
+    if (! sliders.found())
+        return;
+
+    LuthierAudioProcessor other;
+    other.prepareToPlay (kSr, kBlock);
+    auto pickup = libraryProfile ("roland-gk");
+    pickup.minimumNoteDurationMs = 33.0;
+    other.applyControllerProfile (pickup);
+    restore (p, stateOf (other));
+    page.refresh();   // the editor's timer
+    CHECK (page.getEditedProfile().id == "roland-gk");
+
+    // An edit writes what it moved; the typical latency shown is no measurement.
+    sliders.deadZone->setValue (17.0, juce::sendNotificationSync);
+    const auto inUse = p.getControllerProfile();
+    CHECK (inUse.id == "roland-gk");
+    CHECK_NEAR (inUse.pitchDeadZoneCents, 17.0, 1.0e-9);
+    CHECK_NEAR (inUse.minimumNoteDurationMs, 33.0, 1.0e-9);
+    CHECK_NEAR (inUse.getEffectiveLatencyMs(), pickup.getEffectiveLatencyMs(), 1.0e-9);
+    CHECK_MSG (inUse.latencyMsMeasured < 0.0, "measured " + juce::String (inUse.latencyMsMeasured) + " ms");
+
+    // The same controller with another bend range: SAVE writes the one in use.
+    CHECK_NEAR (page.getBendRangeStepper().getValue(), pickup.pitchBendSemis, 1.0e-9);
+    setPlain (p, ParamIDs::ampGain, plain (p, ParamIDs::ampGain) * 0.5f);
+    page.getBendRangeStepper().setValue (12.0, juce::sendNotificationSync);
+    p.undo();
+    page.refresh();
+    CHECK_NEAR (page.getEditedProfile().pitchBendSemis, p.getControllerProfile().pitchBendSemis, 1.0e-9);
+    CHECK_NEAR (page.getBendRangeStepper().getValue(), pickup.pitchBendSemis, 1.0e-9);
+
+    // The player's own choice still goes through.
+    const ControllerProfileLibrary library;
+    for (auto* child : page.getChildren())
+        if (auto* box = dynamic_cast<juce::ComboBox*> (child))
+            box->setSelectedId (library.indexOf ("roli-seaboard") + 1, juce::sendNotificationSync);
+
+    page.refresh();
+    CHECK (p.getControllerProfileId() == "roli-seaboard" && page.getEditedProfile().id == "roli-seaboard");
 }
