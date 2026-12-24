@@ -175,6 +175,7 @@ void StringEngine::snapToFrequency (double hz) noexcept
 {
     targetHz = juce::jlimit (constants::kMinStringHz, sr * 0.45, hz);
     smoothedDelay.snapTo (sr / targetHz);
+    slideSamplesLeft = 0;
     needsLoopUpdate = true;
 }
 
@@ -192,6 +193,27 @@ void StringEngine::setGlideTime (double seconds) noexcept
 {
     glideSeconds = juce::jlimit (0.0002, 2.0, seconds);
     smoothedDelay.setTime (glideSeconds);
+    slideSamplesLeft = 0;
+}
+
+void StringEngine::startSlide (double seconds) noexcept
+{
+    setGlideTime (0.002);
+    slideSamplesLeft = juce::jmax (1, (int) std::round (juce::jlimit (0.0, 60.0, seconds) * sr));
+}
+
+double StringEngine::nextDelay() noexcept
+{
+    if (slideSamplesLeft <= 0)
+        return smoothedDelay.next();
+
+    // An equal share of what is left each sample: a straight line to a target that
+    // holds still, and no residue at the end when a bend or vibrato moves it.
+    const double target = smoothedDelay.getTarget();
+    const double now = smoothedDelay.getCurrent();
+    smoothedDelay.snapTo (now + (target - now) / (double) slideSamplesLeft--);
+    smoothedDelay.setTarget (target);
+    return smoothedDelay.getCurrent();
 }
 
 //==============================================================================
@@ -213,9 +235,12 @@ void StringEngine::excite (const Excitation::Params& params) noexcept
     // the whole point is that the old vibration carries through.
     if (! isLegato && levelFollower.current() > 0.004)
     {
+        // A second pluck inside the 5 ms replaces the first; the fade carries on.
+        if (! stealPending)
+            stealCountdown = stealTotal;
+
         pendingParams = p;
         stealPending = true;
-        stealCountdown = stealTotal;
         return;
     }
 
@@ -945,9 +970,8 @@ void StringEngine::goToSleep() noexcept
 
 double StringEngine::filterDelayCompensation() const noexcept
 {
-    const double lp = loopFilterPole / juce::jmax (1.0e-6, 1.0 - loopFilterPole);
     const double ap = dispersion[0].delayAtDC() * (double) activeDispersionStages;
-    return lp + ap + cappedCompensation;   // 0 unless capped (cpu-quality-modes 2.4)
+    return loopFilterDelay + ap + cappedCompensation;   // 0 unless capped (cpu-quality-modes 2.4)
 }
 
 void StringEngine::updateLoopCoefficients() noexcept
@@ -1022,6 +1046,11 @@ void StringEngine::updateLoopCoefficients() noexcept
     loopCutoffHz = juce::jlimit (120.0, sr * 0.48, cutoff);
     loopFilter.setCutoff (loopCutoffHz);
     loopFilterPole = std::exp (-constants::kTwoPi * loopCutoffHz / sr);
+
+    // The one-pole's phase delay at the fundamental. Its DC figure, p / (1 - p), is
+    // too long once f0 nears the cutoff, and a palm-muted or released note goes sharp.
+    const double w0 = constants::kTwoPi * f0 / sr;
+    loopFilterDelay = std::atan2 (loopFilterPole * std::sin (w0), 1.0 - loopFilterPole * std::cos (w0)) / w0;
 
     // ---- how many dispersion stages the loop can afford ---------------------
     const double perStage = dispersion[0].delayAtDC();
@@ -1127,6 +1156,15 @@ void StringEngine::beginSample() noexcept
         }
         else
         {
+            // 5 ms is less than a low string's loop, so most of the old wave is
+            // still in it: empty it, as goToSleep does, or it comes round again
+            // under the new note.
+            delayLine.reset();
+            loopFilter.reset();
+
+            for (auto& ap : dispersion)
+                ap.reset();
+
             latchDispersion();   // cpu-quality-modes 2.4: the new note's, at its pluck
             excitation.trigger (pendingParams, rng);
             sounded = true;
@@ -1178,7 +1216,7 @@ void StringEngine::beginSample() noexcept
     }
 
     // ---- read the waveguide --------------------------------------------------
-    double delaySamples = smoothedDelay.next();
+    double delaySamples = nextDelay();
 
     // sustain-and-decay.md 4-5: the pitch ratio divides the smoothed delay.
     if (pitchRatioStep != 0.0)
@@ -1195,9 +1233,14 @@ void StringEngine::beginSample() noexcept
 
     if (pitchRatio != 1.0)
         delaySamples /= pitchRatio;
-    const double compensated = juce::jmax (2.0, delaySamples - filterDelayCompensation());
 
-    const double delayOut = delayLine.read (compensated);
+    // A note being stolen fades out where it was: the new note's pitch is
+    // already set, and moving the read point there would step the old wave.
+    if (! stealPending)
+        readDelay = juce::jmax (2.0, delaySamples - filterDelayCompensation());
+
+    const double compensated = readDelay;
+    const double delayOut = delayLine.read (compensated) * stealGain;
 
     // ---- contacts (harmonic-realism.md 2), between the read and the filter --
     const double touched = numActiveContacts > 0 ? applyContacts (delayOut, compensated) : delayOut;
@@ -1208,7 +1251,7 @@ void StringEngine::beginSample() noexcept
     for (int i = 0; i < activeDispersionStages; ++i)
         fb = dispersion[i].process (fb);
 
-    fb *= loopGain * stealGain;
+    fb *= loopGain;
 
     // sustain-and-decay.md 5.3: the accidental pull-off's one period at R.
     if (ringSamplesLeft > 0)

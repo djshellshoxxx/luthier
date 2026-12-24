@@ -1605,7 +1605,7 @@ void LuthierEngine::triggerNote (const NoteOnEvent& e) noexcept
         }
         else
         {
-            str.setGlideTime (e.slideSeconds);
+            str.startSlide (e.slideSeconds);
         }
     }
     else
