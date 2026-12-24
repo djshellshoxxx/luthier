@@ -161,3 +161,20 @@ LUTHIER_TEST(RefPedalSearch, unavailablePaletteSliderAndContextActionsPreserveRe
     component->mouseDown(event);component->mouseDrag(event);component->mouseUp(event);CHECK(writes.writes==0);CHECK_NEAR(parameter->getValue(),.37f,1e-6);
     palette.runSecondary(row,2);CHECK(writes.writes==0);CHECK_NEAR(parameter->getValue(),.37f,1e-6);CHECK(palette.getFooterText().isNotEmpty());parameter->removeListener(&writes);
 }
+
+LUTHIER_TEST(RefPedalSearch, aClosedDockReopensAsADockAtTheDefaultEditorSize)
+{
+    using namespace luthier;using namespace luthier::reference;using namespace luthier::search;
+    combo::Rig rig;auto& model=rig.p().getEngine().getReferencePedals().model();
+    if(!luthier::tests::requireReferenceEdit(ctx,model,cmd::Add{"generic.boost"}))return;
+    RefSearchEditor shown(rig);CHECK(shown.editor&&shown.root);if(!shown.editor||!shown.root)return;
+    shown.editor->setSize(1200,720);refSearchDrain();
+    shown.root->onDock();refSearchDrain();CHECK(shown.root->isShowing());
+    auto* drawer=refSearchChild<Drawer>(*shown.editor);CHECK(drawer!=nullptr);if(!drawer)return;
+    drawer->setOpen(false);refSearchDrain();CHECK(!shown.root->isShowing());
+    auto& nav=shown.editor->getSearch();auto* found=nav.getIndex().find("param:ref_s01_p01");CHECK(found!=nullptr);if(!found)return;const auto item=*found;
+    const auto outcome=nav.activate(item,ActivationKind::goOnly,false);refSearchDrain();
+    CHECK_MSG(outcome.status==SearchNavigator::Outcome::Status::done,outcome.message);
+    CHECK(shown.root->findParentComponentOfClass<BoardWindow>()==nullptr);CHECK(drawer->isOpen());
+    CHECK(BoardUiState::read(model.getBoardSettings().ui).windowMode=="drawer");
+}
