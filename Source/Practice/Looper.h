@@ -281,6 +281,9 @@ public:
     bool save (const juce::File& file) const;
     bool load (const juce::File& file);
 
+    /** The last load() cut the loop to fit the looper's capacity. */
+    bool wasLastLoadTruncated() const noexcept { return lastLoadTruncated; }
+
     static const char* const kFileExtension;
     static juce::File getUserDirectory();
 
@@ -304,6 +307,7 @@ private:
 
     double sr = 44100.0;
     int capacity = 0;
+    bool lastLoadTruncated = false;   // message thread
 
     std::array<LoopLayer, kMaxLayers> layers;
 
@@ -447,6 +451,19 @@ public:
     /** What the last save wrote (the WAV, the MIDI, or both), for the drag-out. */
     juce::Array<juce::File> getLastSavedFiles() const { return lastSaved; }
 
+    /** A part the last save should have written and could not. */
+    bool lastSaveMissedAudio() const noexcept { return missedAudio; }
+    bool lastSaveMissedMidi() const noexcept  { return missedMidi; }
+
+    /** Counts saves, so a holder of a take can tell it is still the latest. */
+    int getSaveSerial() const noexcept { return saveSerial; }
+
+    /** MIDI has arrived, or the recorder was reset, since the last save. */
+    bool hasChangedSinceSave() const
+    {
+        return resetCount.load() != savedResetCount || getNumMidiEvents() != savedMidiCount;
+    }
+
     /** practice-tools 8: temp files older than a day go, unless they were saved. */
     static void cleanUpOldTempFiles (const juce::File& directory, double olderThanHours = 24.0);
 
@@ -472,6 +489,9 @@ private:
     std::atomic<bool> recordAudio { true }, recordMidi { true };
     bool autoSaveOnStop = false;
     mutable juce::Array<juce::File> lastSaved;
+    mutable bool missedAudio = false, missedMidi = false;
+    mutable int saveSerial = 0, savedMidiCount = 0, savedResetCount = 0;
+    std::atomic<int> resetCount { 0 };   // a host re-prepare may reset off the message thread
 
     // MODEL-GAPS: the audio thread's MIDI, until the message thread takes it.
     struct QueuedMidi { int64_t sample = 0; juce::uint8 bytes[3] {}; int size = 0; };

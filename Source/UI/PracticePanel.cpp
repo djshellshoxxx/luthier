@@ -11,6 +11,7 @@
 #include "../Notation/TabKeyDetector.h"   // universal tab player: key override
 #include <cmath>
 #include "../Export/MidiPerformance.h"
+#include "../Accessibility/Localisation.h"
 
 namespace luthier
 {
@@ -550,7 +551,7 @@ LooperTab::LooperTab (LuthierAudioProcessor& p)
                               [this] (const juce::FileChooser& fc)
         {
             if (fc.getResult() != juce::File())
-                looper().exportMixdown (fc.getResult());
+                exportMixTo (fc.getResult());
         });
     };
 
@@ -565,7 +566,7 @@ LooperTab::LooperTab (LuthierAudioProcessor& p)
                               [this] (const juce::FileChooser& fc)
         {
             if (fc.getResult() != juce::File())
-                looper().exportStems (fc.getResult());
+                exportStemsTo (fc.getResult());
         });
     };
 
@@ -576,12 +577,13 @@ LooperTab::LooperTab (LuthierAudioProcessor& p)
             Looper::getUserDirectory().getChildFile ("My Loop" + juce::String (Looper::kFileExtension)),
             juce::String ("*") + Looper::kFileExtension);
 
-        chooser->launchAsync (juce::FileBrowserComponent::saveMode
-                                | juce::FileBrowserComponent::warnAboutOverwriting,
+        // The chooser's own overwrite warning cannot see the loop: it is kept
+        // in a folder beside the name chosen, so ask here.
+        chooser->launchAsync (juce::FileBrowserComponent::saveMode,
                               [this] (const juce::FileChooser& fc)
         {
             if (fc.getResult() != juce::File())
-                looper().save (fc.getResult());
+                confirmAndSaveLoop (fc.getResult());
         });
     };
 
@@ -597,7 +599,7 @@ LooperTab::LooperTab (LuthierAudioProcessor& p)
                               [this] (const juce::FileChooser& fc)
         {
             if (fc.getResult() != juce::File())
-                looper().load (fc.getResult());
+                loadLoopFrom (fc.getResult());
 
             refresh();
         });
@@ -612,6 +614,73 @@ LooperTab::LooperTab (LuthierAudioProcessor& p)
 Looper& LooperTab::looper()
 {
     return processor.getLooper();
+}
+
+void LooperTab::showNotice (const juce::String& message)
+{
+    notice = message;
+    noticeUntil = juce::Time::getMillisecondCounter() + 8000;
+    statusLabel.setText (message, juce::dontSendNotification);
+}
+
+bool LooperTab::wouldReplaceLoop (const juce::File& file)
+{
+    return file.getParentDirectory().getChildFile (file.getFileNameWithoutExtension())
+             .getChildFile ("loop.json").existsAsFile();
+}
+
+void LooperTab::confirmAndSaveLoop (const juce::File& file)
+{
+    if (! wouldReplaceLoop (file))
+    {
+        saveLoopTo (file);
+        return;
+    }
+
+    juce::Component::SafePointer<LooperTab> safe (this);
+
+    juce::AlertWindow::showAsync (juce::MessageBoxOptions()
+                                      .withIconType (juce::MessageBoxIconType::WarningIcon)
+                                      .withTitle (tr ("practice.looper.replaceTitle"))
+                                      .withMessage (tr ("practice.looper.replaceMessage",
+                                                        { { "name", file.getFileNameWithoutExtension() } }))
+                                      .withButton (tr ("common.ok"))
+                                      .withButton (tr ("common.cancel"))
+                                      .withAssociatedComponent (this),
+                                  [safe, file] (int button)
+                                  {
+                                      if (button == 1 && safe != nullptr)
+                                          safe->saveLoopTo (file);
+                                  });
+}
+
+void LooperTab::saveLoopTo (const juce::File& file)
+{
+    if (! looper().save (file))
+        showNotice (tr (looper().getLoopLengthSamples() > 0 ? "practice.looper.saveFailed"
+                                                            : "practice.looper.nothingToSave"));
+}
+
+void LooperTab::loadLoopFrom (const juce::File& file)
+{
+    if (! looper().load (file))
+        showNotice (tr ("practice.looper.loadFailed"));
+    else if (looper().wasLastLoadTruncated())
+        showNotice (tr ("practice.looper.loadTruncated"));
+}
+
+void LooperTab::exportMixTo (const juce::File& file)
+{
+    if (! looper().exportMixdown (file))
+        showNotice (tr (looper().getLoopLengthSamples() > 0 ? "practice.looper.exportFailed"
+                                                            : "practice.looper.nothingToSave"));
+}
+
+void LooperTab::exportStemsTo (const juce::File& directory)
+{
+    if (! looper().exportStems (directory))
+        showNotice (tr (looper().getLoopLengthSamples() > 0 ? "practice.looper.exportFailed"
+                                                            : "practice.looper.nothingToSave"));
 }
 
 //==============================================================================
@@ -701,7 +770,8 @@ void LooperTab::refresh()
             break;
     }
 
-    statusLabel.setText (l.getLoopLengthSamples() > 0
+    statusLabel.setText (juce::Time::getMillisecondCounter() < noticeUntil ? notice
+                           : l.getLoopLengthSamples() > 0
                            ? (juce::String (l.getLoopSeconds(), 2) + " s    "
                                 + juce::String (l.getNumRecordedLayers()) + " of "
                                 + juce::String (Looper::kMaxLayers) + " layers")
@@ -2545,10 +2615,17 @@ SessionTab::SessionTab (LuthierAudioProcessor& p)
             setup.applyTo (recorder, processor.getSampleRate());
             recorder.setEnabled (true);
         }
-        else if (recorder.stop (SessionRecorder::getSessionDirectory()))
+        else
         {
             // practice-tools 11.2's auto-save (MODEL-GAPS): stopping kept the take.
-            statusLabel.setText ("Saved to your Sessions folder.", juce::dontSendNotification);
+            const bool saving = recorder.isEnabled() && recorder.isAutoSavingOnStop();
+            const bool saved = recorder.stop (SessionRecorder::getSessionDirectory());
+
+            if (saved)
+                snapshotTakeMidi();
+
+            if (saving && (saved || recorder.lastSaveMissedAudio() || recorder.lastSaveMissedMidi()))
+                showSaveOutcome (saved);
         }
 
         refresh();
@@ -2603,10 +2680,33 @@ bool SessionTab::saveTake()
     const bool saved = processor.getSessionRecorder().saveLastTake (SessionRecorder::getSessionDirectory(),
                                                                     0.0, &midiOptions);
 
-    statusLabel.setText (saved ? "Saved to your Sessions folder."
-                               : "There is nothing recorded to save.",
-                         juce::dontSendNotification);
+    if (saved)
+        snapshotTakeMidi();
+
+    showSaveOutcome (saved);
     return saved;
+}
+
+void SessionTab::showSaveOutcome (bool saved)
+{
+    const auto& recorder = processor.getSessionRecorder();
+    const bool audio = recorder.lastSaveMissedAudio(), midi = recorder.lastSaveMissedMidi();
+
+    notice = (audio && ! saved)  || (midi && ! saved) ? tr ("practice.take.failed")
+           : audio ? tr ("practice.take.audioFailed")
+           : midi  ? tr ("practice.take.midiFailed")
+           : saved ? juce::String ("Saved to your Sessions folder.")
+                   : juce::String ("There is nothing recorded to save.");
+    noticeUntil = juce::Time::getMillisecondCounter() + 8000;
+    statusLabel.setText (notice, juce::dontSendNotification);
+}
+
+void SessionTab::snapshotTakeMidi()
+{
+    const auto& recorder = processor.getSessionRecorder();
+    takeMidi = std::make_unique<MidiPerformance> (MidiTakeExport::capturedPerformance (processor));
+    takeSeconds = (double) recorder.getRecordedSamples() / juce::jmax (1.0, processor.getSampleRate());
+    takeSerial = recorder.getSaveSerial();
 }
 
 juce::StringArray SessionTab::SaveButton::filesToDrag (bool forceGeneric)
@@ -2614,28 +2714,41 @@ juce::StringArray SessionTab::SaveButton::filesToDrag (bool forceGeneric)
     auto& recorder = tab.processor.getSessionRecorder();
     auto files = recorder.getLastSavedFiles();
 
-    if (files.isEmpty() && tab.saveTake())
+    // Save only when the last one no longer matches: a drag is no time to
+    // rewrite minutes of audio.
+    if (files.isEmpty() || recorder.hasChangedSinceSave())
+    {
+        tab.saveTake();
         files = recorder.getLastSavedFiles();
+    }
 
     juce::StringArray paths;
     bool haveTakeMidi = false;
 
     // midi-export 4.2: a valid MIDI file in the Luthier profile (Generic with
-    // Alt), of the take's span of what the engine played.
-    const auto performance = MidiTakeExport::capturedPerformance (tab.processor);
-    const double seconds = (double) recorder.getRecordedSamples() / juce::jmax (1.0, tab.processor.getSampleRate());
+    // Alt), of the take's span of what the engine played. Without a snapshot
+    // of this take (saved by another editor), its own .mid goes instead.
+    const bool snapshot = tab.takeMidi != nullptr && tab.takeSerial == recorder.getSaveSerial();
 
-    if (performance.getLengthInSamples() > 0)
+    if (files.isEmpty() || snapshot)
     {
-        auto defaults = MidiExportDefaults::load();
-        defaults.range = seconds > 0.0 ? performance.getLastSecondsRange (seconds) : juce::Range<juce::int64>();
+        const auto performance = snapshot ? *tab.takeMidi : MidiTakeExport::capturedPerformance (tab.processor);
+        const double seconds = snapshot ? tab.takeSeconds
+                                        : (double) recorder.getRecordedSamples()
+                                              / juce::jmax (1.0, tab.processor.getSampleRate());
 
-        const auto midi = MidiProfiles::writeDragOutFile (performance, forceGeneric, defaults);
-
-        if (midi.existsAsFile())
+        if (performance.getLengthInSamples() > 0)
         {
-            paths.add (midi.getFullPathName());
-            haveTakeMidi = true;
+            auto defaults = MidiExportDefaults::load();
+            defaults.range = seconds > 0.0 ? performance.getLastSecondsRange (seconds) : juce::Range<juce::int64>();
+
+            const auto midi = MidiProfiles::writeDragOutFile (performance, forceGeneric, defaults);
+
+            if (midi.existsAsFile())
+            {
+                paths.add (midi.getFullPathName());
+                haveTakeMidi = true;
+            }
         }
     }
 
@@ -2713,8 +2826,9 @@ void SessionTab::refresh()
     const double recorded = (double) recorder.getRecordedSamples()
                               / juce::jmax (1.0, processor.getSampleRate()) / 60.0;
 
-    statusLabel.setText (juce::String (recorded, 1) + " of " + juce::String (minutes, 1)
-                           + " minutes held",
+    statusLabel.setText (juce::Time::getMillisecondCounter() < noticeUntil
+                           ? notice
+                           : juce::String (recorded, 1) + " of " + juce::String (minutes, 1) + " minutes held",
                          juce::dontSendNotification);
 
     // SPEC-SWEEP (GD-33): the fill bar under it.

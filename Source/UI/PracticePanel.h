@@ -28,6 +28,8 @@
 namespace luthier
 {
 
+class MidiPerformance;
+
 class LuthierAudioProcessor;
 class TuningEngine;   // SPEC-SWEEP PT-39
 
@@ -116,7 +118,22 @@ public:
     static juce::Colour ledColourFor (Looper::State state, double nowMs) noexcept;
     juce::Colour getLedColour() const noexcept { return statusLed.colour; }
 
+    /** The file actions behind the choosers; a failure is shown in the status line. */
+    void saveLoopTo (const juce::File& file);
+    void loadLoopFrom (const juce::File& file);
+    void exportMixTo (const juce::File& file);
+    void exportStemsTo (const juce::File& directory);
+    juce::String getStatusText() const { return statusLabel.getText(); }
+
+    /** True when saving to `file` would replace a loop already there. */
+    static bool wouldReplaceLoop (const juce::File& file);
+
 private:
+    void confirmAndSaveLoop (const juce::File& file);
+    void showNotice (const juce::String& message);
+    juce::String notice;            // held over the 20 Hz refresh
+    juce::uint32 noticeUntil = 0;
+
     /** action-and-undo.md 3.14: a layer setting change as one grouped entry. */
     void editLayer (int layer, const char* what, const std::function<void()>& change);
     Looper& looper();
@@ -459,6 +476,17 @@ public:
 
 private:
     bool saveTake();
+    void showSaveOutcome (bool saved);
+
+    /*  The performance capture as it was when the take was saved, so a later
+        drag pairs that WAV with its own MIDI. */
+    void snapshotTakeMidi();
+    std::unique_ptr<MidiPerformance> takeMidi;
+    double takeSeconds = 0.0;
+    int takeSerial = -1;
+
+    juce::String notice;            // held over the 20 Hz refresh
+    juce::uint32 noticeUntil = 0;
     float fillFraction = 0.0f;
     juce::Rectangle<int> fillBarBounds;
 

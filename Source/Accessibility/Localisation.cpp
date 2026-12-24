@@ -365,6 +365,16 @@ const std::map<juce::String, juce::String>& Localisation::getBuiltInEnglish()
         { "practice.stop",            "Stop" },
         { "practice.undo",            "Undo" },
         { "practice.layer",           "Layer {number}" },
+        { "practice.looper.exportFailed", "The export could not be written. Check the free disk space." },
+        { "practice.looper.loadFailed", "That loop could not be opened." },
+        { "practice.looper.loadTruncated", "The loop is longer than the looper can hold, so its end was cut off." },
+        { "practice.looper.nothingToSave", "There is no loop to save yet." },
+        { "practice.looper.replaceMessage", "A loop called {name} is already saved here. Replace it?" },
+        { "practice.looper.replaceTitle", "Replace the saved loop?" },
+        { "practice.looper.saveFailed", "The loop could not be saved. Check the free disk space." },
+        { "practice.take.audioFailed", "The MIDI was saved, but the WAV file could not be written." },
+        { "practice.take.failed", "The take could not be saved. Check the free disk space." },
+        { "practice.take.midiFailed", "The audio was saved, but the MIDI file could not be written." },
 
         // ---- tone match -------------------------------------------------------------------
         { "tonematch.bodyIr",         "Body IR" },
