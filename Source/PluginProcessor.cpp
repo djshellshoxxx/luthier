@@ -135,6 +135,7 @@ LuthierAudioProcessor::LuthierAudioProcessor()
     bridge.onLoadGuitarType = [this] (GuitarType type) { return loadGuitarForType (type); };
     bridge.beforeStructuralChange = [this] { fadeOutBeforeStructuralChange(); };
     bridge.afterStructuralChange  = [this] { fadeInAfterStructuralChange(); };
+    bridge.onStructureApplied = [this] { updateRoutingLatencyReport(); };
     presets.onBeforeLoad = [this] { fadeOutBeforeStructuralChange(); };
     presets.onAfterLoad  = [this] { fadeInAfterStructuralChange(); };
     setCapoPart (partLibrary.getDefault (PartType::capo));
@@ -1824,6 +1825,17 @@ void LuthierAudioProcessor::fadeInAfterStructuralChange()
     {}
 }
 
+void LuthierAudioProcessor::waitForEngineOffline (const juce::ScopedTryLock& engineLock) noexcept
+{
+    // Bounded: a host may hold its own lock across the render that the message
+    // thread needs before it can let go of the engine.
+    const auto deadline = juce::Time::getMillisecondCounterHiRes() + kOfflineEngineWaitMs;
+
+    while (! engineLock.isLocked() && ! engineLock.retryLock()
+           && juce::Time::getMillisecondCounterHiRes() < deadline)
+        juce::Thread::sleep (1);
+}
+
 void LuthierAudioProcessor::processSlice (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
 {
     const int numSamples = buffer.getNumSamples();
@@ -2198,11 +2210,22 @@ void LuthierAudioProcessor::processSlice (juce::AudioBuffer<float>& buffer, juce
 
     // The message thread may be rebuilding engine structure (ParameterBridge::
     // getEngineLock). The audio thread never waits for it: this block is silent.
-    const juce::ScopedTryLock engineLock (bridge.getEngineLock());
+    // An offline bounce has no deadline, and at many times real time one rebuild
+    // would silence a long stretch of the file, so it does wait.
+    juce::ScopedTryLock engineLock (bridge.getEngineLock());
+
+    if (isNonRealtime())
+        waitForEngineOffline (engineLock);
 
     if (engineLock.isLocked())
     {
         bridge.applyToEngine();
+
+        // Posting a message may block, which only an offline render allows. The
+        // 30 Hz timer alone would apply the change far into a fast bounce. A
+        // render instance has no message-thread work at all (setOfflineRenderMode).
+        if (isNonRealtime() && ! offlineRenderInstance)
+            bridge.schedulePendingStructuralUpdate();
 
         // SPEC-SWEEP (CT-7): a newly chosen controller profile, then the UI's
         // queued commands (UW-5), both after the bridge so they have the last word

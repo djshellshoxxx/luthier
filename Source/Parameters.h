@@ -788,9 +788,9 @@ public:
         used after a preset load. */
     void applyAllNow();
 
-    /** Message-thread timer. Posting a JUCE message can block, so only the
-        message thread schedules the deferred rebuild. The audio thread publishes
-        selections under the engine lock and sets the pending flag. */
+    /** Message-thread timer, or an offline render. Posting a JUCE message can
+        block, so the real-time audio thread never schedules the deferred rebuild:
+        it publishes selections under the engine lock and sets the pending flag. */
     void schedulePendingStructuralUpdate()
     {
         if (structuralPending.load (std::memory_order_acquire))
@@ -799,6 +799,9 @@ public:
 
     /** True while a structural change is pending. */
     bool isStructuralChangePending() const noexcept { return structuralPending.load(); }
+
+    /** True while the message that applies it is on its way. */
+    bool isStructuralUpdatePosted() const noexcept { return isUpdatePending(); }
 
     /*  Held by the message thread while it rebuilds engine structure (a guitar,
         a pedal, a body IR) and try-locked by the audio thread around the block.
@@ -890,6 +893,11 @@ public:
         is not cut mid-cycle - a preset switch clicked at 0.32 of full scale,
         BETA_TEST_REPORT B-06) and back in after. */
     std::function<void()> beforeStructuralChange, afterStructuralChange;
+
+    /*  Called on the message thread at the end of every structural pass, with
+        the engine lock still held: the processor publishes the latency of the
+        engine it has just rebuilt. A stopped host renders no block that would. */
+    std::function<void()> onStructureApplied;
 
 private:
     void handleAsyncUpdate() override;

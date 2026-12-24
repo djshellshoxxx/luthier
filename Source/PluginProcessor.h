@@ -1245,6 +1245,10 @@ private:
     bool panicEngineAfterBypass = false;    ///< held until the engine's lock is
     bool sendBypassNotesOff (juce::MidiBuffer&, int hostMidiBytes) noexcept;
     void processSlice (juce::AudioBuffer<float>&, juce::MidiBuffer&);
+
+    /** Offline renders only: waits for a structural edit to let go of the engine. */
+    static constexpr double kOfflineEngineWaitMs = 2000.0;
+    static void waitForEngineOffline (const juce::ScopedTryLock& engineLock) noexcept;
     std::atomic<int> reportedLatency { 0 };
 
     /*  gui-integration 15: "Sample rate changed to 96 kHz, IRs and circuit filters

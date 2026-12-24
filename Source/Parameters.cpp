@@ -2563,6 +2563,9 @@ void ParameterBridge::handleAsyncUpdate()
     applyStructural();
     structureGeneration.fetch_add (1, std::memory_order_acq_rel);
     structuralPending.store (false);
+
+    if (onStructureApplied != nullptr)
+        onStructureApplied();
 }
 
 void ParameterBridge::applyAllNow()
@@ -2576,6 +2579,9 @@ void ParameterBridge::applyAllNow()
     applyStructural();
     structureGeneration.fetch_add (1, std::memory_order_acq_rel);
     structuralPending.store (false);
+
+    if (onStructureApplied != nullptr)
+        onStructureApplied();
 }
 
 void ParameterBridge::applyStructural()
