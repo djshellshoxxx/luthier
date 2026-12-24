@@ -1118,6 +1118,47 @@ LUTHIER_TEST (Master, limiterHoldsTheCeiling)
                + juce::String (gainToDb (worst), 3) + " dBFS");
 }
 
+/*  A burst far over the ceiling: the look-ahead exists so that the gain is down when it
+    arrives. Leaving part of it to the ceiling clamp cuts the wave flat, which is a click. */
+LUTHIER_TEST (Master, aSuddenPeakIsTurnedDownAndNotCutFlat)
+{
+    for (const double rate : { 44100.0, 48000.0, 96000.0, 192000.0 })
+    {
+        MasterBus master;
+        master.prepare (rate, 512);
+        master.setLimiterEnabled (true);
+
+        // 0.4 until 0.5 s, then 2.4 on one side only, from one zero crossing to the next.
+        const int n = (int) rate, burst = n / 2;
+        juce::AudioBuffer<float> buffer (2, n);
+        for (int i = 0; i < n; ++i)
+        {
+            const double wave = std::sin (2.0 * constants::kPi * 500.0 * i / rate);
+            buffer.setSample (0, i, (float) (0.4 * wave));
+            buffer.setSample (1, i, (float) ((i < burst ? 0.4 : 2.4) * wave));
+        }
+        for (int at = 0; at < n; at += 512)
+        {
+            juce::AudioBuffer<float> block (buffer.getArrayOfWritePointers(), 2, at, juce::jmin (512, n - at));
+            master.processBlock (block);
+        }
+
+        const auto ceiling = (float) dbToGain (-0.3);
+        int flat = 0;
+        for (int i = burst; i < n; ++i)
+            if (std::abs (buffer.getSample (1, i)) >= ceiling * 0.99999f
+                 && std::abs (buffer.getSample (1, i - 1)) >= ceiling * 0.99999f)
+                ++flat;
+        const auto where = " at " + juce::String (rate) + " Hz";
+        CHECK_MSG (flat == 0, juce::String (flat) + " samples cut flat at the ceiling" + where);
+        CHECK_MSG (buffer.getMagnitude (burst, n - burst) > 0.5f * ceiling, "the burst was turned down too far" + where);
+
+        // Both sides keep one gain, so the picture does not move.
+        const int middle = burst + n / 4;
+        CHECK_NEAR (buffer.getMagnitude (0, middle, 512) / buffer.getMagnitude (1, middle, 512), 0.4f / 2.4f, 0.01f);
+    }
+}
+
 LUTHIER_TEST (Master, meteringTracksTheSignal)
 {
     MasterBus master;

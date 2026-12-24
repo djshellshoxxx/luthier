@@ -43,10 +43,10 @@ void MasterBus::prepare (double sampleRate, int maxBlockSize)
     // The box must fit inside the lookahead after the true-peak detector's own
     // latency, so a peak's required gain has been averaged in for the whole box
     // before the peak leaves.
-    boxLength = juce::jmax (1, lookDelay - TruePeakDetector::kLatency - 2);
-    minValues.assign ((size_t) lookSize, 1.0);
-    minIndices.assign ((size_t) lookSize, 0);
-    boxRing.assign ((size_t) lookSize, 1.0);
+    normAttack.prepare (lookDelay, lookDelay - TruePeakDetector::kLatency - 2);
+
+    // The sample peak has no detector latency: the whole lookahead is the attack.
+    peakAttack.prepare (lookDelay + 1, lookDelay);
 
     reset();
 }
@@ -76,10 +76,9 @@ void MasterBus::reset() noexcept
     normPathRunning = false;
     ceilingNowDb = kCeilingDb;
     bypassFade = 0;
-    minHead = minTail = boxIndex = 0;
-    minCounter = 0;
-    boxSum = (double) boxLength;
-    std::fill (boxRing.begin(), boxRing.end(), 1.0);
+    normAttack.reset (1.0);
+    peakAttack.reset (1.0);
+    peakAttackLeft = 0;
     releasedEnv = 1.0;
 
     resetMeters();
@@ -180,6 +179,12 @@ void MasterBus::processBlock (juce::AudioBuffer<float>& buffer) noexcept
 
             lookIndex = (lookIndex + 1) & mask;
             limiterEnv = 1.0;
+
+            if (peakAttackLeft > 0)
+            {
+                peakAttackLeft = 0;
+                peakAttack.reset (1.0);
+            }
         }
         else
         {
@@ -195,6 +200,19 @@ void MasterBus::processBlock (juce::AudioBuffer<float>& buffer) noexcept
             const double coeff = (required < limiterEnv || limiterEnv == 0.0) ? limiterAttack : limiterRelease;
             limiterEnv = required + (limiterEnv - required) * coeff;
             limiterEnv = juce::jlimit (0.0, 1.0, limiterEnv);
+
+            /*  The exponential attack above gets most of the way there and leaves the
+                rest of a sudden peak to the clamp below, which cuts it flat: a click.
+                The lookahead attack is complete when the peak leaves. It only runs
+                while a peak above the ceiling is on its way through. */
+            if (required < 1.0)
+                peakAttackLeft = peakAttack.getLength();
+
+            if (peakAttackLeft > 0)
+            {
+                --peakAttackLeft;
+                limiterEnv = juce::jmin (limiterEnv, peakAttack.next (required));
+            }
 
             const int readIndex = (lookIndex - lookDelay) & mask;
             l = (double) lookL[(size_t) readIndex] * limiterEnv;
@@ -270,11 +288,10 @@ void MasterBus::processBlockNormalized (juce::AudioBuffer<float>& buffer) noexce
 
         // Carry today's envelope in, so entering the path is seamless.
         const double start = juce::jlimit (1.0e-6, 1.0, limiterEnv > 0.0 ? limiterEnv : 1.0);
-        minHead = minTail = boxIndex = 0;
-        minCounter = 0;
-        std::fill (boxRing.begin(), boxRing.end(), start);
-        boxSum = start * boxLength;
+        normAttack.reset (start);
         releasedEnv = start;
+        peakAttack.reset (1.0);
+        peakAttackLeft = 0;
 
         if (! limiterEnabled)
         {
@@ -360,41 +377,9 @@ void MasterBus::processBlockNormalized (juce::AudioBuffer<float>& buffer) noexce
             }
         }
 
-        // Sliding minimum of the required gain over the box.
-        {
-            const int dmask = (int) minValues.size() - 1;
-
-            while (minTail != minHead && minValues[(size_t) ((minTail - 1) & dmask)] >= required)
-                minTail = (minTail - 1) & dmask;
-
-            minValues[(size_t) minTail] = required;
-            minIndices[(size_t) minTail] = minCounter;
-            minTail = (minTail + 1) & dmask;
-
-            // The window outlasts the box by the detector's latency, so a peak's
-            // requirement is still in it when the peak leaves (see prepare).
-            while (minIndices[(size_t) minHead] <= minCounter - lookDelay)
-                minHead = (minHead + 1) & dmask;
-
-            ++minCounter;
-        }
-
-        const double windowMin = minValues[(size_t) minHead];
-
-        // Box average of the minimum: the attack.
-        boxSum += windowMin - boxRing[(size_t) boxIndex];
-        boxRing[(size_t) boxIndex] = windowMin;
-        if (++boxIndex >= boxLength)
-            boxIndex = 0;
-
-        if (boxIndex == 0)   // re-sum once per box, so rounding never accumulates
-        {
-            boxSum = 0.0;
-
-            for (int k = 0; k < boxLength; ++k)
-                boxSum += boxRing[(size_t) k];
-        }
-        const double attacked = juce::jlimit (0.0, 1.0, boxSum / boxLength);
+        // The attack. Its window outlasts the box by the detector's latency, so a peak's
+        // requirement is still in it when the peak leaves (see prepare).
+        const double attacked = normAttack.next (required);
 
         // The release is today's 80 ms.
         releasedEnv = juce::jmin (1.0, releasedEnv + (1.0 - releasedEnv) * (1.0 - limiterRelease));
