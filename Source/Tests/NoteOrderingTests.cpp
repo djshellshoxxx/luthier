@@ -118,6 +118,11 @@ namespace
             return strings;
         }
 
+        bool started (int note) const
+        {
+            return std::any_of (heard.begin(), heard.end(), [note] (const Heard& h) { return h.on && h.note == note; });
+        }
+
         int notesStartedAfter (juce::int64 sample) const
         {
             return (int) std::count_if (heard.begin(), heard.end(), [sample] (const Heard& h) { return h.on && h.sample > sample; });
@@ -137,6 +142,8 @@ namespace
         juce::int64 position = 0;
     };
 
+    int riffNote (int s) { return 100 + s; }   // above any live note here, to tell the two apart
+
     /** 20 strings a second: a six-string chord takes 250 ms to cross. */
     void strumSlowly (Rig& rig) { rig.engine.getMidiInterpreter().setStrumSpeedMs (50.0); }
 
@@ -150,8 +157,8 @@ namespace
                 rig.off (offAt, n);
     }
 
-    /** Down-strums on the beat, 60 bpm, nothing humanised. */
-    void strumOnTheBeat (LuthierEngine& engine, double crossingSps, bool freeRun = true)
+    /** Strums on the beat, 60 bpm, nothing humanised. */
+    void strumOnTheBeat (LuthierEngine& engine, double crossingSps, bool freeRun = true, StrumType type = StrumType::down)
     {
         RhythmPattern p;
         p.setName ("Test Quarters");
@@ -164,7 +171,7 @@ namespace
         for (int i = 0; i < 16; ++i)
         {
             StrumStep step;
-            step.type = (i % 4 == 0) ? StrumType::down : StrumType::rest;
+            step.type = (i % 4 == 0) ? type : StrumType::rest;
             step.dynamic = 1.0;
             step.stringMask = 0x0FFF;
             p.setStrumStep (i, step);
@@ -178,6 +185,34 @@ namespace
         engine.getRhythmEngine().setHumanise (flat);
         engine.getRhythmEngine().setFreeRun (freeRun);
         engine.getRhythmEngine().setEnabled (true);
+    }
+
+    /*  A riff audition of one held note on every string, so that whichever
+        string a live note is on has both. Its samples count from the next
+        block; @p delay is a strum's, added to the note-ons. */
+    void playRiff (Rig& rig, int onAt, int offAt, int delay = 0)
+    {
+        auto riff = std::make_shared<CompiledRiff>();
+        riff->tempoBpm = 60.0;   // a beat is a second
+        riff->lengthBeats = riff->loopBeats = 60.0;
+
+        for (bool on : { true, false })
+            for (int s = 0; s < 6; ++s)
+            {
+                RiffEvent e;
+                e.kind = on ? RiffEvent::Kind::noteOn : RiffEvent::Kind::noteOff;
+                e.beat = (on ? onAt : offAt) / kSr;
+                e.delaySeconds = on ? delay / kSr : 0.0;
+                e.stringIndex = s;
+                e.fret = 3.0;
+                e.midiNote = riffNote (s);
+                riff->events.push_back (e);
+            }
+
+        auto& player = rig.engine.getRiffPlayer();
+        player.setCompiled (riff, true);
+        player.setClockMode (RiffPlayer::ClockMode::own);
+        player.play();
     }
 }
 
@@ -575,6 +610,124 @@ LUTHIER_TEST (NoteOrdering, theRhythmEngineLettingGoDoesNotEndALiveNote)
     CHECK_MSG (s >= 0 && rig.engine.getStringMidiNote (s) == 64, "the rhythm engine's release ended the live note");
 }
 
+LUTHIER_TEST (NoteOrdering, aRasgueadoSoundsAllFourStrokes)
+{
+    // Four up-strokes, each 10-20 ms after the last. A stroke that started
+    // ahead of the one before it would take its strings.
+    Rig rig (PlayingMode::Poly);
+    strumOnTheBeat (rig.engine, 200.0, true, StrumType::rasgueado);
+
+    for (int n : kEChord)
+        rig.on (0, n);
+
+    constexpr int beats = 24;
+    rig.runTo (ms (1000.0 * beats - 100.0));
+    CHECK (rig.struck().size() == 6);
+
+    for (int s : rig.struck())
+    {
+        std::vector<juce::int64> strikes;
+
+        for (const auto& h : rig.heard)
+            if (h.on && h.string == s)
+                strikes.push_back (h.sample);
+
+        int badGaps = 0;
+
+        for (size_t i = 1; i < strikes.size(); ++i)
+        {
+            const auto gap = strikes[i] - strikes[i - 1];
+
+            if (gap < ms (500))   // the next beat's burst
+                badGaps += gap < ms (10) - 1 || gap > ms (20) + 1 ? 1 : 0;
+        }
+
+        CHECK_MSG ((int) strikes.size() == 4 * beats && badGaps == 0,
+                   "string " + juce::String (s) + ": " + juce::String ((int) strikes.size()) + " strikes in "
+                     + juce::String (beats) + " rasgueados, " + juce::String (badGaps) + " not 10-20 ms after the last");
+    }
+}
+
+//==============================================================================
+// A riff audition plays the same strings from a queue of its own, numbered after
+// the live one in every block, whichever sounds first.
+
+LUTHIER_TEST (NoteOrdering, aRiffNoteLeavesALiveNoteStillToCome)
+{
+    // Let go long after the block both are in, then inside it.
+    for (int offAt : { ms (100), 240 })
+    {
+        const juce::String name = "key up at " + juce::String (offAt) + ": ";
+        Rig rig (PlayingMode::Mono);
+        playRiff (rig, 10, ms (1000));
+        rig.on (200, 64);
+        rig.off (offAt, 64);
+
+        rig.runTo (ms (50));
+        CHECK (rig.struck().size() == 6);
+        CHECK_MSG (rig.started (64), name + "the live note never sounded");
+        CHECK_MSG ((rig.stringHolding (64) >= 0) == (offAt > ms (50)),
+                   name + "50 ms in, the live note is " + (offAt > ms (50) ? "not held" : "still held"));
+
+        rig.runTo (ms (150));
+        CHECK_MSG (rig.stringHolding (64) < 0, name + "the live note never ended");
+        CHECK_MSG (rig.numHeld() == 5, name + juce::String (rig.numHeld()) + " strings held, expected the riff's other 5");
+    }
+}
+
+LUTHIER_TEST (NoteOrdering, aLiveStrumAndARiffStrumBothSoundWhole)
+{
+    {
+        Rig rig (PlayingMode::Poly);
+        strumSlowly (rig);
+        playChord (rig, 0);
+        rig.runTo (ms (100));
+        playRiff (rig, 10, ms (2000));   // ahead of the rest of the live strum
+        rig.runTo (ms (400));
+
+        for (int n : kEChord)
+            CHECK_MSG (rig.started (n), "live note " + juce::String (n) + " was lost to the riff");
+    }
+    {
+        Rig rig (PlayingMode::Mono);
+        playRiff (rig, 0, ms (2000), ms (60));
+        rig.on (ms (20), 64);
+        rig.runTo (ms (100));
+        CHECK (rig.started (64));
+
+        for (int s = 0; s < 6; ++s)
+            CHECK_MSG (rig.started (riffNote (s)), "the riff's note on string " + juce::String (s) + " was lost to a live one");
+    }
+}
+
+LUTHIER_TEST (NoteOrdering, aLiveReleaseStillDueDoesNotEndTheRiffNoteAfterIt)
+{
+    // The live chord's fingers leave one by one, after the riff has struck.
+    Rig rig (PlayingMode::GuitarController);
+    const int keys[3] = { 64, 59, 55 };
+
+    for (int s = 0; s < 3; ++s)
+        rig.on (0, keys[s], s + 1);
+
+    rig.runTo (ms (100));
+    CHECK (rig.numHeld() == 3);
+
+    for (int s = 0; s < 3; ++s)
+        rig.off ((int) rig.position, keys[s], s + 1);
+
+    playRiff (rig, 1, ms (1000));
+    rig.runTo ((int) rig.position + ms (60));
+
+    CHECK (rig.struck().size() == 6);
+    CHECK_MSG (rig.numHeld() == 6, "the live chord's releases ended " + juce::String (6 - rig.numHeld()) + " riff notes");
+    CHECK (rig.hasDamping (rig.struck(), Damping::Open));
+
+    // MIDI out does not carry the riff, so it needs the end of each live note.
+    for (int note : keys)
+        CHECK_MSG (std::any_of (rig.heard.begin(), rig.heard.end(), [note] (const Rig::Heard& h) { return ! h.on && h.note == note; }),
+                   "live note " + juce::String (note) + " was replaced without a note-off to MIDI out");
+}
+
 //==============================================================================
 // MIDI that arrived while a structural change had the engine parked.
 
@@ -588,19 +741,34 @@ namespace
 
         ~ParkedRig() { unpark(); }
 
+        /*  The change goes ahead unparked if this thread is not scheduled for
+            200 ms, as under a stalled host; on a loaded machine, ask again. */
         void park()
         {
-            ui = std::thread ([this]
+            for (int attempt = 0; attempt < 10; ++attempt)
             {
-                const LuthierEngine::ScopedStructuralChange change (engine);
-                parked = true;
+                parked = done = false;
 
-                while (! done.load())
-                    juce::Thread::sleep (1);
-            });
+                ui = std::thread ([this]
+                {
+                    const LuthierEngine::ScopedStructuralChange change (engine);
+                    parked = true;
 
-            while (! parked.load())
-                block();   // fades out, then parks
+                    while (! done.load())
+                        juce::Thread::sleep (1);
+                });
+
+                while (! parked.load())
+                    block();   // fades out, then parks
+
+                const auto rendered = engine.getSoundingNotesPublishCount();
+                block();
+
+                if (engine.getSoundingNotesPublishCount() == rendered)
+                    return;
+
+                unpark();
+            }
         }
 
         void unpark()

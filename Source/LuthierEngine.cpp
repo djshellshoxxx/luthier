@@ -2146,12 +2146,26 @@ void LuthierEngine::setPickMaterialAndFingers (Excitation::Material material, bo
 //==============================================================================
 void LuthierEngine::overtake (int s) noexcept
 {
+    // The riff player's events are numbered after the live ones of the same block,
+    // whichever sound first, so between the two a number does not say which is
+    // older. A note the other has waiting stays, and so does the note-off that
+    // ends it; a note-off for what it has already played goes.
+    int64_t theirs = std::numeric_limits<int64_t>::max();
+
+    for (int i = 0; i < numScheduled; ++i)
+        if (const auto& ev = scheduled[(size_t) i];
+            ev.isNoteOn && ev.fromRiff != firingRiff && ev.noteOn.stringIndex == s && ! ev.noteOn.deadStrike)
+            theirs = juce::jmin (theirs, ev.sequence);
+
     for (int i = numScheduled; --i >= 0;)
     {
         const auto& ev = scheduled[(size_t) i];
 
         if (ev.kind != 0 || ev.sequence >= firingSequence
             || (ev.isNoteOn ? ev.noteOn.stringIndex : ev.noteOff.stringIndex) != s)
+            continue;
+
+        if (ev.fromRiff != firingRiff && (ev.isNoteOn || ev.sequence > theirs))
             continue;
 
         // The old note ends here instead: MIDI out still has to hear of it.
