@@ -770,3 +770,44 @@ LUTHIER_TEST (GuitarOverlay, anAuditionReturnsToTheSameChord)
     CHECK_MSG (std::abs (after / expected - 1.0f) < 0.05f,
                "the next chord struck at " + juce::String (after, 5) + " instead of " + juce::String (expected, 5));
 }
+
+//==============================================================================
+/*  character-wear.md 5: the worn pot and the drifted cap are applied once, and
+    by the amount the player set. */
+LUTHIER_TEST (GuitarOverlay, wornElectronicsReachTheCircuitOnce)
+{
+    Rig rig;
+    auto& character = rig.engine().getCharacterEngine();
+    character.setEnabled (true);
+    character.setPotLinearityAmount (0.9);
+    character.setCapacitorDriftRange (0.25);
+    CHECK (std::abs (character.getCapacitorDrift() - 1.0) > 1.0e-3);
+
+    rig.set (ParamIDs::guitarVolume, 0.7f);
+    rig.set (ParamIDs::circuitToneCap, 47.0f);
+
+    for (double amount : { 1.0, 0.25, 0.0 })
+    {
+        rig.set (ParamIDs::macroCharacter, (float) amount);
+        rig.blocks (1);
+        CHECK_NEAR (character.getAmount(), amount, 1.0e-6);
+        CHECK_NEAR (character.getPotLinearityAmount(), 0.9, 1.0e-9);
+
+        const auto live = rig.engine().getLiveCircuitComponents();
+        const double volume = rig.get (ParamIDs::guitarVolume), cap = (double) rig.get (ParamIDs::circuitToneCap) * 1.0e-9;
+
+        CHECK_NEAR (live.volume, character.applyPotTaper (volume), 1.0e-9);
+        CHECK_NEAR (live.toneCap / cap, character.getToneCapMultiplier(), 1.0e-9);
+
+        if (amount == 0.0)
+        {
+            CHECK (live.volume == volume);
+            CHECK (live.toneCap == cap);
+        }
+        else
+        {
+            CHECK (std::abs (live.volume - volume) > 1.0e-3);
+            CHECK (std::abs (live.toneCap / cap - 1.0) > 1.0e-4);
+        }
+    }
+}
