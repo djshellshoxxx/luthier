@@ -656,3 +656,203 @@ LUTHIER_TEST (MidiIntake, thePedalboardClockIsAdvancedOncePerSlice)
     p->releaseResources();
     boardSliceStarts = {};
 }
+
+//==============================================================================
+/*  Host bypass: the keys that come up while Luthier is bypassed never reach it,
+    so nothing held before may still be held after. */
+LUTHIER_TEST (MidiIntake, aChordReleasedDuringBypassDoesNotComeBack)
+{
+    Rig rig;
+    rig.midi.addEvent (juce::MidiMessage::noteOn (1, 45, (juce::uint8) 110), 0);
+    rig.block();
+    rig.run (8);
+    CHECK_MSG (rig.note() == 45 && rig.peak > 1.0e-3f, "nothing was sounding to begin with");
+
+    rig.midi.clear();
+    rig.midi.addEvent (juce::MidiMessage::noteOff (1, 45), 3);
+    long allocations = allocationsDuring ([&] { rig.bypassed(); });
+    CHECK_MSG (rig.midi.isEmpty(), "the host's own note-off came out of a bypassed block");
+    CHECK (rig.audio.getMagnitude (0, rig.audio.getNumSamples()) == 0.0f);
+
+    rig.midi.addEvent (juce::MidiMessage::noteOn (1, 50, (juce::uint8) 100), 3);
+    allocations += allocationsDuring ([&] { rig.bypassed(); });
+    CHECK_MSG (rig.midi.isEmpty(), "the host's own note-on came out of a bypassed block");
+
+    rig.midi.clear();
+    allocations += allocationsDuring ([&] { rig.block(); });
+    CHECK_MSG (allocations == 0, juce::String (allocations) + " allocations going through bypass");
+
+    CHECK_MSG (rig.note() < 0, "string 0 still holds " + juce::String (rig.note()));
+    rig.run (8);
+    CHECK_MSG (rig.note() < 0, "string 0 took " + juce::String (rig.note()) + " back");
+
+    // Silence here is the instrument's own noise floor, as when nobody has played.
+    Rig untouched;
+    untouched.run (18);
+    CHECK_MSG (rig.peak <= 2.0f * untouched.peak + 1.0e-6f, "the chord came back at " + juce::String (rig.peak)
+                                                              + " over a floor of " + juce::String (untouched.peak));
+
+    // The modulation matrix counts held notes too.
+    CHECK_NEAR (rig.processor->getModMatrix().getSourceValue (ModSourceSlots::notesHeld), 0.0f, 1.0e-6f);
+}
+
+LUTHIER_TEST (MidiIntake, aNoteInTheFirstBlockAfterBypassSounds)
+{
+    Rig rig;
+    rig.midi.addEvent (juce::MidiMessage::noteOn (1, 45, (juce::uint8) 110), 0);
+    rig.block();
+    rig.run (4);
+
+    rig.midi.clear();
+    rig.bypassed();
+    rig.bypassed();
+
+    rig.midi.addEvent (juce::MidiMessage::noteOn (1, 52, (juce::uint8) 110), 5);
+    rig.block();
+    rig.run (4);
+    CHECK_MSG (rig.note() == 52, "string 0 holds " + juce::String (rig.note()));
+    CHECK (rig.peak > 1.0e-3f);
+    CHECK (rig.processor->getModMatrix().getSourceValue (ModSourceSlots::notesHeld) > 0.0f);
+}
+
+/*  The first block back can find the engine being rebuilt. The clean-up waits
+    for it, and the note played meanwhile is not cleaned up with the old one. */
+LUTHIER_TEST (MidiIntake, bypassCleanUpWaitsForTheEngineAndKeepsNewNotes)
+{
+    Rig rig;
+    auto secondString = [&rig] { return rig.processor->getEngine().getStringMidiNote (1); };
+    rig.midi.addEvent (juce::MidiMessage::noteOn (1, 45, (juce::uint8) 110), 0);
+    rig.midi.addEvent (juce::MidiMessage::noteOn (2, 50, (juce::uint8) 110), 0);
+    rig.block();
+    rig.run (4);
+    CHECK (rig.note() == 45 && secondString() == 50);
+
+    rig.midi.clear();
+    rig.bypassed();
+
+    {
+        EngineLockHeld held (*rig.processor);
+        CHECK (held.acquired);
+        rig.midi.addEvent (juce::MidiMessage::noteOn (1, 52, (juce::uint8) 110), 5);
+        rig.block();
+    }
+
+    rig.run (4);
+    CHECK_MSG (rig.note() == 52, "string 0 holds " + juce::String (rig.note()));
+    CHECK_MSG (secondString() < 0, "string 1 still holds " + juce::String (secondString()));
+}
+
+/*  The band keeps its own table of held notes. */
+LUTHIER_TEST (MidiIntake, theBandDoesNotHearAChordReleasedDuringBypass)
+{
+    auto chordAfter = [] (bool holdAnotherThroughBypass)
+    {
+        Rig rig;
+        setPlain (*rig.processor, ParamIDs::jamEnabled, 1.0f);
+
+        auto play = [&rig] (std::initializer_list<int> notes)
+        {
+            rig.midi.clear();
+            for (const int note : notes)
+                rig.midi.addEvent (juce::MidiMessage::noteOn (1, note, (juce::uint8) 100), 0);
+            rig.block();
+            rig.run (200);
+        };
+
+        if (holdAnotherThroughBypass)
+        {
+            play ({ 60, 64, 67 });
+            rig.midi.clear();
+            rig.bypassed();
+        }
+
+        play ({ 57, 61, 64 });
+
+        JamStatus status;
+        rig.processor->getJam().getStatusChannel().read (status);
+        return status.currentChord;
+    };
+
+    const auto expected = chordAfter (false);
+    const auto heard = chordAfter (true);
+    CHECK_MSG (JamChordFollower::isChord (expected), "the band heard no chord at all, so this proves nothing");
+    CHECK_MSG (heard == expected, "the band hears " + heard.toString() + ", not " + expected.toString());
+}
+
+/*  What a downstream instrument was given it must also be told to let go of,
+    once, when the plugin that feeds it is bypassed. */
+LUTHIER_TEST (MidiIntake, bypassReleasesTheNotesItSentToMidiOut)
+{
+    for (const bool passThrough : { true, false })
+    {
+        Rig rig (512);
+        auto& p = *rig.processor;
+        SongHead head;
+        p.setPlayHead (&head);
+
+        MidiOutConfig config;
+        config.enabled = config.rhythmEngine = config.stringActivity = true;
+        config.passThrough = passThrough;
+        config.channel = 9;
+        p.getRouting().setMidiOutConfig (config);
+        strumQuarters (p.getEngine().getRhythmEngine());
+
+        std::map<std::pair<int, int>, bool> held;   // channel, note
+        std::array<bool, 17> quiet {};
+
+        auto follow = [&]
+        {
+            for (const auto metadata : rig.midi)
+            {
+                const auto m = metadata.getMessage();
+
+                if (m.isNoteOn())            held[{ m.getChannel(), m.getNoteNumber() }] = true;
+                else if (m.isNoteOff())      held[{ m.getChannel(), m.getNoteNumber() }] = false;
+                else if (m.isAllNotesOff())
+                {
+                    quiet[(size_t) m.getChannel()] = true;
+                    for (auto& [key, on] : held)
+                        if (key.first == m.getChannel())
+                            on = false;
+                }
+            }
+        };
+
+        auto numHeld = [&] { int n = 0; for (const auto& [key, on] : held) n += on ? 1 : 0; return n; };
+
+        rig.midi.addEvent (juce::MidiMessage::controllerEvent (1, 64, 127), 0);
+        for (int note : { 40, 47, 52, 56, 59, 64 })
+            rig.midi.addEvent (juce::MidiMessage::noteOn (1, note, 0.8f), 0);
+        rig.block();
+        follow();
+
+        for (int b = 1; b < 6; ++b)
+        {
+            head.position = b * 512;
+            rig.midi.clear();
+            rig.block();
+            follow();
+        }
+
+        const int before = numHeld();
+        CHECK_MSG (before >= 6, "only " + juce::String (before) + " notes were out");
+
+        // An empty callback has no sample to send them on.
+        rig.midi.clear();
+        juce::AudioBuffer<float> empty (2, 0);
+        p.processBlockBypassed (empty, rig.midi);
+        CHECK (rig.midi.isEmpty());
+
+        rig.midi.addEvent (juce::MidiMessage::noteOn (4, 71, 0.8f), 0);
+        CHECK (allocationsDuring ([&] { rig.bypassed(); }) == 0);
+        follow();
+        CHECK_MSG (numHeld() == 0, juce::String (numHeld()) + " notes left on downstream");
+        CHECK_MSG (quiet[9], "the string activity channel was not told");
+        CHECK_MSG (quiet[16] == passThrough, "an unused channel was told, or an echoed one was not");
+
+        rig.midi.clear();
+        rig.midi.addEvent (juce::MidiMessage::noteOn (4, 71, 0.8f), 0);
+        rig.bypassed();
+        CHECK_MSG (rig.midi.isEmpty(), "a later bypassed block still sent MIDI");
+    }
+}

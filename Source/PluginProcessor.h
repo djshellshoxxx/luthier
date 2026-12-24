@@ -95,10 +95,7 @@ public:
     /** qa-polish QA-48: Luthier is an instrument with no main input, so "bypassed
         output bit-identical to no plugin" means silence, not whatever the buffer
         already held. */
-    void processBlockBypassed (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) override
-    {
-        buffer.clear();
-    }
+    void processBlockBypassed (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
 
     /** RT-SAFETY: invalid host clock fields replaced, and MIDI events a bounded
         copy trimmed (both 0 in a well-behaved session). */
@@ -1228,6 +1225,15 @@ private:
     std::array<int, ParamIDs::kNumMacros> macroParamIndex {};   // SPEC-SWEEP: MM-29, index into getParameters()
 
     int referenceHostSliceOffset = 0;
+
+    /** The MIDI bytes the host's buffer is known to hold without growing. */
+    int hostMidiReserve (const juce::MidiBuffer&) const noexcept;
+
+    // Host bypass, audio thread only.
+    bool bypassed = false;                  ///< the last callback was a bypassed one
+    bool bypassNotesOffPending = false;     ///< MIDI out has yet to be told
+    bool panicEngineAfterBypass = false;    ///< held until the engine's lock is
+    bool sendBypassNotesOff (juce::MidiBuffer&, int hostMidiBytes) noexcept;
     void processSlice (juce::AudioBuffer<float>&, juce::MidiBuffer&);
     std::atomic<int> reportedLatency { 0 };
 

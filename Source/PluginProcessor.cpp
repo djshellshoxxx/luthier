@@ -451,6 +451,7 @@ void LuthierAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
     deferredEngineMidi.prepare();
     deferredDirectMidi.prepare();
     resetRhythmMidiOnNextEngineBlock = false;
+    bypassed = bypassNotesOffPending = panicEngineAfterBypass = false;
     modMatrix.prepare (sampleRate, samplesPerBlock, apvts);
     transportWasRunning = false;
     midiCapture.prepare (sampleRate, 60.0);
@@ -1530,10 +1531,8 @@ void LuthierAudioProcessor::updateRoutingLatencyReport()
 }
 
 //==============================================================================
-void LuthierAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
+int LuthierAudioProcessor::hostMidiReserve (const juce::MidiBuffer& midi) const noexcept
 {
-    juce::ScopedNoDenormals noDenormals;
-    referenceHostSliceOffset = 0;
     auto contract = MidiCapacityContract::Unknown;
     if (wrapperType == wrapperType_Standalone) contract = MidiCapacityContract::Standalone;
     else if (wrapperType == wrapperType_VST3 || wrapperType == wrapperType_AudioUnit || wrapperType == wrapperType_AudioUnitv3)
@@ -1541,9 +1540,16 @@ void LuthierAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
 #if HAS_CLAP_JUCE_EXTENSIONS
     if (is_clap) contract = MidiCapacityContract::JuceWrapper;
 #endif
+    return hostMidiCapacity.lowerBound (midi, contract);
+}
+
+void LuthierAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
+{
+    juce::ScopedNoDenormals noDenormals;
+    referenceHostSliceOffset = 0;
     // Capture the guaranteed capacity before clear; input-used bytes are a safe
     // lower bound even for an unknown direct host with no reservation contract.
-    const int hostMidiBytes = hostMidiCapacity.lowerBound (midiMessages, contract);
+    const int hostMidiBytes = hostMidiReserve (midiMessages);
 
     // cpu-quality-modes 2.5 and 4: one level per block, and Luthier's own share
     // of the block's time stamped around all of it.
@@ -1613,6 +1619,57 @@ void LuthierAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
 
     sliceMidiOut.clear();
     applyDeclick (buffer);
+}
+
+void LuthierAudioProcessor::processBlockBypassed (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
+{
+    const int hostMidiBytes = hostMidiReserve (midiMessages);
+    const int numSamples = buffer.getNumSamples();
+    buffer.clear();
+
+    // The host's note-offs land here from now on and nothing plays them, so
+    // every note is let go of now. The engine's go when its lock is next held.
+    if (! std::exchange (bypassed, true))
+    {
+        deferredEngineMidi.reset();
+        deferredDirectMidi.reset();
+        previewHeldNotes = 0;
+        modMatrix.allNotesOff();
+        bypassNotesOffPending = panicEngineAfterBypass = true;
+    }
+
+    // As a disabled MIDI out: the input is not echoed, and only the rhythm
+    // notes still open downstream are released.
+    midiOutRouter.emitBounded (midiMessages, MidiOutConfig {}, engine.getStringActivity(), numSamples, hostMidiBytes);
+
+    if (bypassNotesOffPending && numSamples > 0)
+        bypassNotesOffPending = ! sendBypassNotesOff (midiMessages, hostMidiBytes);
+}
+
+/*  The router tracks only the rhythm notes it sent. Whatever the other sources
+    left on is ended by channel, on the channels those sources use. */
+bool LuthierAudioProcessor::sendBypassNotesOff (juce::MidiBuffer& midi, int hostMidiBytes) noexcept
+{
+    const auto config = routing.getMidiOutConfig();
+    bool allSent = true;
+
+    if (config.enabled)
+        for (int channel = 1; channel <= 16; ++channel)
+        {
+            const bool used = config.passThrough
+                || (config.stringActivity && channel == config.channel)
+                || (config.tunePlayback && channel < TuneMidiOptions {}.layerChannelBase + (int) LayerType::numTypes)
+                || (config.jamParts && (channel == config.jamDrumChannel || channel == config.jamBassChannel));
+
+            if (used)
+                for (const int controller : { 64, 123 })   // a held pedal would outlast all notes off
+                {
+                    const juce::uint8 bytes[] { (juce::uint8) (0xb0 | (channel - 1)), (juce::uint8) controller, 0 };
+                    allSent = BoundedMidi::add (midi, hostMidiBytes, bytes, 3, 0) && allSent;
+                }
+        }
+
+    return allSent;
 }
 
 //==============================================================================
@@ -1768,6 +1825,7 @@ void LuthierAudioProcessor::fadeInAfterStructuralChange()
 void LuthierAudioProcessor::processSlice (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
 {
     const int numSamples = buffer.getNumSamples();
+    const bool resumedFromBypass = std::exchange (bypassed, false);
     auto hostPosition = hostClock.read (getPlayHead());
 
     // The play head answers for the host block's first sample; a later slice of
@@ -2102,6 +2160,12 @@ void LuthierAudioProcessor::processSlice (juce::AudioBuffer<float>& buffer, juce
 
     if (jamOn)
     {
+        if (resumedFromBypass)   // the band's held chord is one of the notes bypass let go of
+        {
+            const juce::uint8 allNotesOff[] { 0xb0, 123, 0 };
+            BoundedMidi::add (jamNotes, allNotesOff, 3, 0);
+        }
+
         for (const auto metadata : midiMessages)
             if (const auto m = BoundedMidi::inspect (metadata); m.isNoteOnOrOff() || m.isAllNotesOff())
                 BoundedMidi::add (jamNotes, metadata.data, metadata.numBytes, metadata.samplePosition);
@@ -2142,6 +2206,11 @@ void LuthierAudioProcessor::processSlice (juce::AudioBuffer<float>& buffer, juce
         // queued commands (UW-5), both after the bridge so they have the last word
         // for this block and neither is ever written from the message thread.
         controllerStage.applyPending (engine.getMidiInterpreter());
+
+        // Before the queued commands: a mute or detune made during bypass stands.
+        if (std::exchange (panicEngineAfterBypass, false))
+            applyEngineCommand (EngineCommand::make (EngineCommand::Type::panic));
+
         applyPendingEngineCommands();
     }
 
