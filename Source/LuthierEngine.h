@@ -37,6 +37,7 @@
 #include "Model/Workshop/PartAcoustics.h"
 #include "DSP/Effects/EffectsChain.h"
 #include "ReferencePedals/Board.h"
+#include "ReferencePedals/DelayLine.h"
 #include "DSP/Effects/Saturation.h"
 #include "DSP/Effects/SecretEffect.h"
 #include "DSP/Amp/AmpEngine.h"
@@ -1004,6 +1005,7 @@ private:
     std::vector<float> eqMatchScratch;
     std::array<int, 13> pendingBassTechnique { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };   // SPEC-SWEEP BT-12
     std::vector<float> bodyIrInput;         // SPEC-SWEEP TM-6: the body's excitation, kept for the IR
+    reference::DelayLine bodyIrDelay;       // ... as late as the body model answers it
     juce::int64 hostBlockStart = 0;
     ChordSymbol lastCapturedChord;
     double lastCapturedBarFret = -2.0;

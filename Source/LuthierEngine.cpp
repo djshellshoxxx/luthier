@@ -173,6 +173,7 @@ void LuthierEngine::prepare (double sampleRate, int maxBlockSize)
     directSlice.ensureSize (2048);
     sliceMidi.ensureSize (2048);
     bodyIrInput.assign ((size_t) maxBlock, 0.0f);       // SPEC-SWEEP TM-6
+    bodyIrDelay.prepare (body.getMaxLatencySamples());
     eqMatchScratch.assign ((size_t) maxBlock, 0.0f);    // SPEC-SWEEP TM-28
     bodyBuffer.setSize (1, maxBlock, false, true, true);
     workBuffer.setSize (2, maxBlock, false, true, true);
@@ -238,6 +239,7 @@ void LuthierEngine::reset() noexcept
     secret.reset();
     master.reset();
     freezeOverlay.reset();
+    bodyIrDelay.reset();
 
     technique.reset();
     voicer.reset();
@@ -1326,6 +1328,7 @@ void LuthierEngine::panic() noexcept
     room.reset();
     master.reset();
     freezeOverlay.reset();
+    bodyIrDelay.reset();
     stringOutputs.fill (0.0);
 
     feedbackLoop.reset();
@@ -3314,12 +3317,20 @@ void LuthierEngine::processSubBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     const bool bodyActive = (body.getMode() != BodyEngine::Mode::Bypassed);
     validator.checkBodyCoupling (bodyActive, samplePosition);
 
-    // SPEC-SWEEP TM-6: an engaged body IR hears what the body model hears.
-    const bool bodyIrEngaged = bodyIrSlot != nullptr && bodyIrSlot->isEngaged()
-                               && numSamples <= (int) bodyIrInput.size();
+    // SPEC-SWEEP TM-6: an engaged body IR hears what the body model hears, as
+    // late as the model answers it. The line runs with the slot off too, so
+    // engaging it starts on the audio playing now.
+    const bool haveBodyIrInput = bodyIrSlot != nullptr && numSamples <= (int) bodyIrInput.size();
+    const bool bodyIrEngaged = haveBodyIrInput && bodyIrSlot->isEngaged();
 
-    if (bodyIrEngaged)
-        std::copy (bodyData, bodyData + numSamples, bodyIrInput.begin());
+    if (haveBodyIrInput)
+    {
+        const int bodyLatency = body.hasImpulseResponse() ? body.getLatencySamples() : 0;
+        const int bodyLatencyFade = juce::jmax (1, (int) (0.010 * sr));
+
+        for (int i = 0; i < numSamples; ++i)
+            bodyIrInput[(size_t) i] = (float) bodyIrDelay.processCrossfade ((double) bodyData[i], bodyLatency, bodyLatencyFade);
+    }
 
     {
         juce::dsp::AudioBlock<float> block (bodyBuffer);

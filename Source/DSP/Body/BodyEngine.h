@@ -133,6 +133,9 @@ public:
     /** Latency the convolution path adds, in samples. Reported to the host. */
     int getLatencySamples() const noexcept;
 
+    /** The most that can be until the next prepare, whatever the mode. */
+    int getMaxLatencySamples() const noexcept { return convolution.getLatency(); }
+
     //==========================================================================
     /*  cpu-quality-modes 2.1 / 2.3: the level's IR variant and modal cap. The
         modes that run are the eight lowest-frequency ones plus the rest by
