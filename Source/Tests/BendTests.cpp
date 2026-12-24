@@ -298,6 +298,8 @@ LUTHIER_TEST (Bend, aPreBendStartsFlatAndReleases)
         CHECK (! rig.engine->getString (string).hasSounded());
 
     rig.note (1, 7.0);
+    CHECK_MSG (std::abs (cents (rig.hz (1), rig.unbent (1, 7.0)) + 200.0) < 5.0,
+               "the attack sounds " + juce::String (cents (rig.hz (1), rig.unbent (1, 7.0)), 1) + " cents from the fret");
     rig.run (0.006);
     CHECK_MSG (rig.live (1) < -190.0, "the pre-bent note started at " + juce::String (rig.live (1), 1) + " cents");
 

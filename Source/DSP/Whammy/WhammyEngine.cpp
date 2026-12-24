@@ -37,6 +37,7 @@ void WhammyEngine::reset() noexcept
         s.snapTo (0.0);
 
     centOffsets.fill (0.0);
+    lockCents = 0.0;
 
     springEnv = 0.0;
     lastPosition = 0.0;
@@ -86,6 +87,13 @@ void WhammyEngine::setPosition (double normalised) noexcept
         p = 0.0;
 
     positionSmooth.setTarget (p);
+}
+
+void WhammyEngine::snapPosition (double normalised) noexcept
+{
+    setPosition (normalised);
+    positionSmooth.snapToTarget();
+    lastPosition = positionSmooth.getCurrent();
 }
 
 void WhammyEngine::setRange (double downSemitones, double upSemitones) noexcept
@@ -146,6 +154,8 @@ void WhammyEngine::updateBlock (int numSamples) noexcept
 
     lastPosition = pos;
 
+    lockCents = transposeLockEnabled && bridgeType == BridgeType::TransTrem ? 100.0 * (double) transposeLock : 0.0;
+
     // ---- map bar position to per-string offsets ------------------------------
     for (int s = 0; s < numStrings; ++s)
     {
@@ -154,10 +164,7 @@ void WhammyEngine::updateBlock (int numSamples) noexcept
         if (restrictToDown && p > 0.0)
             p = 0.0;
 
-        double semitones = (p < 0.0) ? p * downRange : p * upRange;
-
-        if (transposeLockEnabled && bridgeType == BridgeType::TransTrem)
-            semitones += (double) transposeLock;
+        const double semitones = (p < 0.0) ? p * downRange : p * upRange;
 
         // Both mappings are the same arithmetic in cents; the difference is that
         // a TransTrem applies the SAME RATIO to every string, while a vintage trem
@@ -166,7 +173,7 @@ void WhammyEngine::updateBlock (int numSamples) noexcept
         // detune a chord.
         if (bridgeType == BridgeType::TransTrem)
         {
-            centOffsets[(size_t) s] = semitones * 100.0;
+            centOffsets[(size_t) s] = semitones * 100.0 + lockCents;
         }
         else
         {

@@ -207,6 +207,7 @@ void LuthierEngine::reset() noexcept
     body.reset();
     pickups.reset();
     whammy.reset();
+    whammyStarted = false;
     playingNoise.reset();
     fretBuzzModel.reset();
     slide.reset();
@@ -1187,7 +1188,7 @@ void LuthierEngine::runStability (int numSamples) noexcept
     {
         levels[(size_t) s] = strings[(size_t) s].getLevel();
         bends[(size_t) s] = midi.getStringBendCents (s);
-        whammyCents[(size_t) s] = whammy.getCentOffset (s);
+        whammyCents[(size_t) s] = whammy.getBarCents (s);
         capo[(size_t) s] = tuning.getCapoFretFor (s);
     }
 
@@ -1731,6 +1732,32 @@ void LuthierEngine::triggerNote (const NoteOnEvent& e) noexcept
 
     // TECHNIQUES: muting-rhythm.md 4 (the strike's mute), microtonal-bends 4, cascade.
     techniqueStrike (e, s, slapStrike.strike);
+
+    // The note's pitch is the interpreter's. The bar and a technique's bend are added
+    // at the next block, so a note struck under either started without them.
+    if (! slide.isUnderBar (s))
+    {
+        const double interpreted = midi.getStringBendCents (s);
+        const double cents = onsetBendCents (s);
+        const double missing = cents - (firingRiff ? 0.0 : interpreted);   // a riff's note has no wheel in it
+
+        if (e.slideFromFret >= 0.0 && e.slideSeconds > 0.0)
+        {
+            if (cents != interpreted || missing != 0.0)
+            {
+                const double target = str.getTargetFrequency();
+                str.snapToFrequency (tuning.computeFrequency (s, e.slideFromFret, cents));
+                str.startSlide (e.slideSeconds);
+                str.setTargetFrequency (target * centsToRatio (missing));
+            }
+        }
+        else if (missing != 0.0)
+        {
+            const double target = str.getTargetFrequency();
+            str.snapToFrequency (e.pitchHz * centsToRatio (missing));
+            str.setTargetFrequency (target * centsToRatio (missing));
+        }
+    }
 
     // ---- build the excitation ---------------------------------------------------
     // strum-dynamics 5: a strum's striker stands in for the pick on this
@@ -2545,7 +2572,15 @@ void LuthierEngine::advanceRealism (int numSamples) noexcept
 //==============================================================================
 void LuthierEngine::updatePerBlockModulation (int numSamples) noexcept
 {
-    whammy.setPosition (midi.getWhammyPosition());
+    // S12: the knob is where the bar rests, a controller moves it from there. A
+    // render starts with the bar where it is, not on its way there.
+    const double bar = juce::jlimit (-1.0, 1.0, whammyKnob + midi.getWhammyPosition());
+
+    if (std::exchange (whammyStarted, true))
+        whammy.setPosition (bar);
+    else
+        whammy.snapPosition (bar);
+
     whammy.updateBlock (numSamples);
 
     runStability (numSamples);   // tuning-stability.md 5

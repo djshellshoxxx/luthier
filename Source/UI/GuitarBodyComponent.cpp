@@ -951,7 +951,7 @@ WhammyPopover::WhammyPopover (LuthierAudioProcessor& p)
     };
 
     addKnob (position,  "Arm",     ParamIDs::whammyPos,
-             "Where the arm is right now. Centre is at rest.");
+             "Where the arm rests. A MIDI controller moves it from there.");
     addKnob (downRange, "Down",    ParamIDs::whammyDown,
              "How far down the arm bends, in semitones.");
     addKnob (upRange,   "Up",      ParamIDs::whammyUp,

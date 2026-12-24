@@ -206,6 +206,9 @@ public:
     BodyEngine&      getBodyEngine() noexcept      { return body; }
     PickupEngine&    getPickupEngine() noexcept    { return pickups; }
     WhammyEngine&    getWhammyEngine() noexcept    { return whammy; }
+
+    /** Where the bar rests, -1 to +1; a controller's movement adds to it. Audio thread. */
+    void setWhammyKnob (double position) noexcept  { whammyKnob = juce::jlimit (-1.0, 1.0, position); }
     GuitarCircuit&   getGuitarCircuit() noexcept   { return circuit; }
     PlayingNoise&    getPlayingNoise() noexcept    { return playingNoise; }
     const PlayingNoise& getPlayingNoise() const noexcept { return playingNoise; }
@@ -940,6 +943,8 @@ private:
     BodyEngine body;
     PickupEngine pickups;
     WhammyEngine whammy;
+    double whammyKnob = 0.0;        // audio thread; where the bar rests
+    bool whammyStarted = false;     // false until the first block after a reset
 
     // --- signal chain ---------------------------------------------------------
     GuitarCircuit circuit;
@@ -1069,6 +1074,10 @@ private:
     bool techniqueNoteOff (int s) noexcept;
     double techniqueFret (int s) const noexcept;
     double techniqueBendCents (int s, double interpreterBend) noexcept;
+
+    /** What bends a string right now beyond its fret: the wheel or the technique
+        that stands in for it, and the bar. */
+    double onsetBendCents (int s) noexcept;
     void playTapEvent (const TapEvent& e) noexcept;
 
     /** Applies one of the slap's due actions (a strike, a palm slap, a body tap). */

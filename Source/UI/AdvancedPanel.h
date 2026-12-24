@@ -423,6 +423,7 @@ private:
 
     std::unique_ptr<LuthierChoice> bridgeType;
     std::unique_ptr<LuthierKnob> whammyPos, whammyDown, whammyUp, whammySprings, transposeLock;
+    std::unique_ptr<juce::ParameterAttachment> bridgeFollower;   // after the knobs it enables
 
     std::unique_ptr<PedalRack> preRack, postRack;
     std::unique_ptr<LuthierKnob> fxSaturation;   // FEAT-SAT

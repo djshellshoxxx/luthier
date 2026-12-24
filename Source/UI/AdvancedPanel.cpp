@@ -690,13 +690,30 @@ void AdvancedPanel::buildColumn1()
                "slack strings further than the tight ones. A transposing tremolo applies the same "
                "ratio to every string, so chords stay in tune.");
 
-    addKnob (whammyPos, "Whammy", ParamIDs::whammyPos, "Bar position");
+    addKnob (whammyPos, "Whammy", ParamIDs::whammyPos,
+             "Where the bar rests. A MIDI controller moves it from there");
     addKnob (whammyDown, "Down Range", ParamIDs::whammyDown, "Semitones at full dive");
     addKnob (whammyUp, "Up Range", ParamIDs::whammyUp, "Semitones at full pull-up");
     addKnob (whammySprings, "Springs", ParamIDs::whammySprings,
              "Locking tremolo only: the spring cavity ringing as the bar snaps back");
     addKnob (transposeLock, "Transpose", ParamIDs::transposeLock,
              "Transposing-tremolo detente: locks the bar at a whole number of semitones");
+
+    // A hardtail has no arm, one bridge has springs to hear and one has detents.
+    if (auto* bridge = processor.getState().getParameter (ParamIDs::bridgeType))
+    {
+        bridgeFollower = std::make_unique<juce::ParameterAttachment> (*bridge, [this] (float value)
+        {
+            const auto fitted = (WhammyEngine::BridgeType) juce::roundToInt (value);
+
+            for (auto* knob : { whammyPos.get(), whammyDown.get(), whammyUp.get() })
+                knob->setEnabled (fitted != WhammyEngine::BridgeType::Fixed);
+
+            whammySprings->setEnabled (fitted == WhammyEngine::BridgeType::FloydRose);
+            transposeLock->setEnabled (fitted == WhammyEngine::BridgeType::TransTrem);
+        });
+        bridgeFollower->sendInitialUpdate();
+    }
 }
 
 //==============================================================================

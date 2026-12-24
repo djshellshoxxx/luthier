@@ -239,6 +239,13 @@ strings.
 | Transposing Tremolo | -12 / +5 st | chords stay in tune |
 | Vintage Vibrato | -1 / +0.5 st | gentle |
 
+The Whammy knob, and host automation of it, is where the bar rests. A MIDI
+controller (CC 2 as shipped) moves the bar from there, and the two together stop at
+the bar's ends. A controller at its centre leaves the knob in charge.
+
+**Transpose** locks a Transposing Tremolo at a whole number of semitones; the bar
+still moves from the new pitch. The other bridges have no such lock.
+
 The ranges are each bridge's usual travel; the **Down Range** and **Up Range**
 knobs set the actual range.
 

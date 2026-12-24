@@ -2053,7 +2053,11 @@ void ParameterBridge::applyToEngine() noexcept
     auto& wham = engine.getWhammyEngine();
     wham.setRange (value (ParamIDs::whammyDown), value (ParamIDs::whammyUp));
     wham.setSpringAmount (value (ParamIDs::whammySprings));
-    wham.setTransposeLock ((int) value (ParamIDs::transposeLock));
+    engine.setWhammyKnob (value (ParamIDs::whammyPos));
+
+    const int transposeLock = juce::roundToInt (value (ParamIDs::transposeLock));
+    wham.setTransposeLock (transposeLock);
+    wham.setTransposeLockEnabled (transposeLock != 0);
 
     // ---- guitar circuit (volume-knob-interaction.md) ------------------------------
     {
