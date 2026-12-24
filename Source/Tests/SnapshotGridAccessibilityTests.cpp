@@ -189,6 +189,8 @@ LUTHIER_TEST (SnapshotGridAccessibility, oneTabStopTracksSelectionAndScrollsInto
     before.setBounds (0, 0, 245, 24);
     viewport.setBounds (0, 28, 257, 76);
     viewport.setScrollBarsShown (true, false);
+    // juce::Viewport is itself a Tab stop. Take it out so the walk below counts only the bank's.
+    viewport.setWantsKeyboardFocus (false);
     after.setBounds (0, 108, 245, 24);
     grid.setSize (245, SnapshotGrid::preferredHeightForWidth (245));
     viewport.setViewedComponent (&grid, false);
