@@ -916,10 +916,12 @@ private:
     /** restoreState's controller profile (controllers.md, CT-2). */
     void restoreControllerProfile (const juce::DynamicObject& root, bool presetLoaded);
 
-    /** Measures the block the matrix's envelope followers watch. */
-    void buildModBlockContext (const juce::AudioBuffer<float>& output,
-                               int numSamples, ModBlockContext& context,
+    /** What the matrix needs to know about the block it is about to modulate. */
+    void buildModBlockContext (ModBlockContext& context,
                                const juce::Optional<HostClockGuard::PositionInfo>& hostPosition) noexcept;
+
+    /** Measures the finished slice for the next one's envelope followers. */
+    void measureFollowerLevels (const juce::AudioBuffer<float>& mainOut, int numSamples, bool engineRendered) noexcept;
 
     //==========================================================================
     juce::AudioProcessorValueTreeState apvts;
@@ -1427,6 +1429,13 @@ private:
     std::atomic<uint32_t> referencePositionGestures { 0 };
 
     EngineRenderContinuity engineContinuity;
+
+    /*  What the 'main output' and 'pickup' followers read: the last slice's
+        levels. The buffer a host hands in is not Luthier's output - it is
+        silence in the standalone app, the sidechain where one is connected.
+        Audio thread, and prepare / release. */
+    struct FollowerLevel { double peak = 0.0, meanSquare = 0.0; };
+    FollowerLevel lastMainLevel, lastPickupLevel;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LuthierAudioProcessor)
 };

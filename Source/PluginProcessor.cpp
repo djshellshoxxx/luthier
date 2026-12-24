@@ -453,6 +453,7 @@ void LuthierAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
     resetRhythmMidiOnNextEngineBlock = false;
     bypassed = bypassNotesOffPending = panicEngineAfterBypass = false;
     modMatrix.prepare (sampleRate, samplesPerBlock, apvts);
+    lastMainLevel = lastPickupLevel = {};
     transportWasRunning = false;
     midiCapture.prepare (sampleRate, 60.0);
     performanceCapture.prepare (sampleRate);
@@ -583,6 +584,7 @@ void LuthierAudioProcessor::releaseResources()
     deferredDirectMidi.reset();
     resetRhythmMidiOnNextEngineBlock = false;
     modMatrix.reset();
+    lastMainLevel = lastPickupLevel = {};
     killSwitch.reset();
     previewPlayer.dropAll();   // preset-browser-previews 4.1
     monitorMix.reset();
@@ -2190,7 +2192,7 @@ void LuthierAudioProcessor::processSlice (juce::AudioBuffer<float>& buffer, juce
 
     {
         ModBlockContext modContext;
-        buildModBlockContext (buffer, numSamples, modContext, hostPosition);
+        buildModBlockContext (modContext, hostPosition);
         modMatrix.processBlock (numSamples, modContext);
     }
 
@@ -2639,6 +2641,9 @@ void LuthierAudioProcessor::processSlice (juce::AudioBuffer<float>& buffer, juce
         }
     }
 
+    // The main output is final here.
+    measureFollowerLevels (getBusBuffer (buffer, false, 0), numSamples, engineLock.isLocked());
+
     // ---- MIDI out --------------------------------------------------------------
     // Always called: when MIDI out is off it clears the buffer, which is what
     // stops the host's own events leaking back out as an accidental echo.
@@ -2721,9 +2726,7 @@ void LuthierAudioProcessor::feedModulationSources (const juce::MidiBuffer& midi)
             modMatrix.setMacroValue (m, (double) modMatrix.apply (macroParamIndex[(size_t) m], raw->load()));
 }
 
-void LuthierAudioProcessor::buildModBlockContext (const juce::AudioBuffer<float>& output,
-                                                  int numSamples,
-                                                  ModBlockContext& context,
+void LuthierAudioProcessor::buildModBlockContext (ModBlockContext& context,
                                                   const juce::Optional<HostClockGuard::PositionInfo>& hostPosition) noexcept
 {
     context.bpm = engine.getTempoBpm();   // blockTempo, unless the tune's or the band's own clock leads
@@ -2747,36 +2750,54 @@ void LuthierAudioProcessor::buildModBlockContext (const juce::AudioBuffer<float>
     // would mean rendering it before deciding how to modulate it, which is
     // circular; one block of lag is what every envelope follower in a plugin
     // chain has, and at control rate it is inaudible.
-    double peak = 0.0, sumSquares = 0.0;
-    const int channels = juce::jmin (2, output.getNumChannels());
-
-    for (int ch = 0; ch < channels; ++ch)
-    {
-        const auto* data = output.getReadPointer (ch);
-
-        for (int i = 0; i < numSamples; ++i)
-        {
-            const double v = (double) data[i];
-            peak = juce::jmax (peak, std::abs (v));
-            sumSquares += v * v;
-        }
-    }
-
-    const double sampleCount = juce::jmax (1.0, (double) (numSamples * juce::jmax (1, channels)));
-
-    context.mainOutputPeak = peak;
-    context.mainOutputMeanSquare = sumSquares / sampleCount;
-
-    // The pickup tap is the DI, which the routing taps already carry when it is
-    // being rendered; when it is not, the main output stands in for it.
-    context.pickupPeak = peak;
-    context.pickupMeanSquare = context.mainOutputMeanSquare;
+    context.mainOutputPeak = lastMainLevel.peak;
+    context.mainOutputMeanSquare = lastMainLevel.meanSquare;
+    context.pickupPeak = lastPickupLevel.peak;
+    context.pickupMeanSquare = lastPickupLevel.meanSquare;
 
     context.sidechainPeak = routing.getSidechainLevel();
     context.sidechainMeanSquare = context.sidechainPeak * context.sidechainPeak * 0.5;
 
     for (int st = 0; st < kMaxStrings; ++st)
         context.perStringPeak[(size_t) st] = engine.getStringLevel (st);
+}
+
+void LuthierAudioProcessor::measureFollowerLevels (const juce::AudioBuffer<float>& mainOut,
+                                                   int numSamples, bool engineRendered) noexcept
+{
+    if (numSamples <= 0)
+        return;   // a callback with no audio says nothing about the level
+
+    auto measure = [] (const float* const* data, int channels, int samples) noexcept
+    {
+        FollowerLevel level;
+
+        for (int ch = 0; ch < channels; ++ch)
+            for (int i = 0; i < samples; ++i)
+            {
+                const double v = (double) data[ch][i];
+                level.peak = juce::jmax (level.peak, std::abs (v));
+                level.meanSquare += v * v;
+            }
+
+        level.meanSquare /= juce::jmax (1.0, (double) channels * samples);
+        return level;
+    };
+
+    lastMainLevel = measure (mainOut.getArrayOfReadPointers(), mainOut.getNumChannels(), numSamples);
+
+    // The pickup is the DI, which the routing taps carry while it is being
+    // rendered; when it is not, the main output stands in for it. A slice that
+    // could not have the engine rendered no DI, so the last level stands.
+    const auto& taps = engine.getTapBuffers();
+
+    if (! taps.isAuxWanted (AuxBus::di))
+        lastPickupLevel = lastMainLevel;
+    else if (engineRendered && taps.getNumSamples() > 0)
+    {
+        const float* const di[] { taps.auxRead ((int) AuxBus::di, 0) };   // mono, on both sides
+        lastPickupLevel = measure (di, 1, taps.getNumSamples());
+    }
 }
 
 //==============================================================================
