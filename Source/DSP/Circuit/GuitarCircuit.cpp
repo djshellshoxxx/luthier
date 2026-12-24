@@ -353,13 +353,22 @@ double GuitarCircuit::findResonantPeakHz (const CircuitComponents& p) noexcept
 void GuitarCircuit::prepare (double sampleRate) noexcept
 {
     sr = juce::jmax (8000.0, sampleRate);
+    samplesPerStep = juce::jmax (1, juce::roundToInt (sr * constants::kParamSmoothSeconds / kGlideSteps));
     built = false;
+    parts = target;
     rebuild();
     reset();
 }
 
 void GuitarCircuit::reset() noexcept
 {
+    if (stepsLeft > 0)
+    {
+        stepsLeft = 0;
+        parts = target;
+        rebuild();
+    }
+
     history.fill (0.0);
     voltage.fill (0.0);
     node.fill (0.0);
@@ -368,10 +377,66 @@ void GuitarCircuit::reset() noexcept
 
 void GuitarCircuit::setComponents (const CircuitComponents& newParts) noexcept
 {
-    if (built && newParts == parts)
+    if (built && newParts == target)
         return;
 
-    parts = newParts;
+    auto next = newParts;
+
+    if (built && ! isAtRest())
+    {
+        next.volume = parts.volume;
+        next.tone = parts.tone;
+
+        if (newParts.volume != target.volume || newParts.tone != target.tone)
+        {
+            // Automation retargets a glide already under way without holding up its next step.
+            if (stepsLeft == 0)
+                samplesToStep = samplesPerStep;
+
+            stepsLeft = kGlideSteps;
+            volumeStep = (newParts.volume - parts.volume) / kGlideSteps;
+            toneStep = (newParts.tone - parts.tone) / kGlideSteps;
+        }
+    }
+    else
+    {
+        stepsLeft = 0;
+    }
+
+    target = newParts;
+
+    if (! built || next != parts)
+    {
+        parts = next;
+        rebuild();
+    }
+}
+
+bool GuitarCircuit::isAtRest() const noexcept
+{
+    double held = std::abs (toneState);
+
+    for (double j : history)  held += std::abs (j);
+    for (double v : node)     held += std::abs (v);
+
+    return held == 0.0;
+}
+
+void GuitarCircuit::stepGlide() noexcept
+{
+    samplesToStep = samplesPerStep;
+
+    if (--stepsLeft > 0)
+    {
+        parts.volume += volumeStep;
+        parts.tone += toneStep;
+    }
+    else
+    {
+        parts.volume = target.volume;
+        parts.tone = target.tone;
+    }
+
     rebuild();
 }
 
@@ -564,6 +629,9 @@ void GuitarCircuit::carryState (const Netlist& previous, const std::array<double
 //==============================================================================
 double GuitarCircuit::process (double emf) noexcept
 {
+    if (stepsLeft > 0 && --samplesToStep <= 0)
+        stepGlide();
+
     double out = emf;
 
     if (passThrough)

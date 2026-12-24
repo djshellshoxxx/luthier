@@ -117,9 +117,61 @@ LUTHIER_TEST (CircuitContinuity, aChangeOfTopologyKeepsWhatTheNetworkHolds)
             }
 
             // The note is 1 at its crest. A new load does ring a real coil a
-            // little - under 4 % of the note - and that much is the circuit's.
-            CHECK_MSG (worst < 0.04, juce::String (m.name) + " at " + juce::String (sr, 0) + " Hz: the output left the two settings by "
+            // little - 2 % of the note - and that much is the circuit's.
+            CHECK_MSG (worst < 0.025, juce::String (m.name) + " at " + juce::String (sr, 0) + " Hz: the output left the two settings by "
                                        + juce::String (worst, 4) + " of the note");
+        }
+}
+
+/*  A knob is a ramp (engine.md rule 4), so a move of a few percent steps no
+    harder than twice the note itself does. */
+LUTHIER_TEST (CircuitContinuity, aKnobMoveStepsNoHarderThanTwiceTheNote)
+{
+    for (double sr : kRates)
+        for (const auto& m : moves())
+        {
+            const int changeAt = crestAfterASecond (sr);
+            const int total = changeAt + (int) (sr * 0.05);
+            const auto r = renderMove (m, sr, changeAt, total);
+
+            const double steady = juce::jmax (largestStep (r.before, changeAt, total), largestStep (r.after, changeAt, total));
+            const double step = largestStep (r.moved, changeAt, total);
+
+            // The network calls anything under 1 k a wire, so a 500 k pot meets
+            // ground from 0.2 % of the note (-54 dB): one step, that size at any rate.
+            const bool meetsGround = m.from.volume == 0.0 || m.to.volume == 0.0;
+            const double allowed = juce::jmax (2.0 * steady, meetsGround ? 0.0025 : 0.0);
+
+            CHECK_MSG (step <= allowed, juce::String (m.name) + " at " + juce::String (sr, 0) + " Hz: stepped "
+                                               + juce::String (step / steady, 2) + " times the note's own step");
+        }
+}
+
+/*  The ramp ends on the value asked for, bit for bit, and an idle network does
+    not ramp at all: a render starts at its settings. */
+LUTHIER_TEST (CircuitContinuity, aMoveSettlesExactlyOnItsTarget)
+{
+    for (double sr : kRates)
+        for (const auto& m : moves())
+        {
+            GuitarCircuit circuit;
+            circuit.prepare (sr);
+            circuit.setComponents (m.from);
+            CHECK (circuit.getComponents() == m.from);
+
+            for (int i = 0; i < 2000; ++i)
+                circuit.process (note (i, sr));
+
+            // Set again every block, as the engine does.
+            for (int i = 0; i < (int) (sr * 0.03); ++i)
+            {
+                if (i % 64 == 0)
+                    circuit.setComponents (m.to);
+
+                circuit.process (note (2000 + i, sr));
+            }
+
+            CHECK_MSG (circuit.getComponents() == m.to, juce::String (m.name) + " did not settle at " + juce::String (sr, 0) + " Hz");
         }
 }
 
@@ -191,5 +243,5 @@ LUTHIER_TEST (CircuitContinuity, automatingAcrossTheTopologiesIsBoundedAndDoesNo
     }
 
     CHECK_MSG (allocationsOnThisThread() == before, "the circuit allocated");
-    CHECK_MSG (std::isfinite (peak) && peak < 4.0, "the output reached " + juce::String (peak, 3) + " from a note of 1");
+    CHECK_MSG (std::isfinite (peak) && peak < 2.0, "the output reached " + juce::String (peak, 3) + " from a note of 1");
 }

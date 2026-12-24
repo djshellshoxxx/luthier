@@ -91,8 +91,14 @@ public:
 
     /*  Takes a new set of components and rebuilds the discrete network if
         anything changed. No allocation: callable from the audio thread between
-        blocks, which is where the parameter bridge runs. */
+        blocks, which is where the parameter bridge runs.
+
+        While the network carries a signal, volume and tone glide to their new
+        positions over 20 ms (engine.md rule 4) and end on them exactly; at rest,
+        and for every other component, the change is immediate. */
     void setComponents (const CircuitComponents& components) noexcept;
+
+    /** What the network is built from now: mid-glide, not yet what was asked for. */
     const CircuitComponents& getComponents() const noexcept { return parts; }
 
     /** One sample of pickup EMF in, one sample at the amp input out. */
@@ -169,6 +175,16 @@ private:
     double sr = 48000.0;
     CircuitComponents parts;
     bool built = false;
+
+    // The volume and tone glide: each step is one rebuild, so their number is
+    // fixed in time, not in samples.
+    static constexpr int kGlideSteps = 128;
+    CircuitComponents target;
+    double volumeStep = 0.0, toneStep = 0.0;
+    int stepsLeft = 0, samplesToStep = 0, samplesPerStep = 1;
+
+    bool isAtRest() const noexcept;
+    void stepGlide() noexcept;
 
     Netlist net;
     std::array<std::array<double, kNodes>, kNodes> inverse {};
