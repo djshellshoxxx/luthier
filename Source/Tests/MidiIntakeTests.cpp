@@ -856,3 +856,77 @@ LUTHIER_TEST (MidiIntake, bypassReleasesTheNotesItSentToMidiOut)
         CHECK_MSG (rig.midi.isEmpty(), "a later bypassed block still sent MIDI");
     }
 }
+
+//==============================================================================
+/*  A tap is measured on the message thread; the tempo the audio thread renders
+    with is the audio thread's to write. */
+LUTHIER_TEST (MidiIntake, aTapLeavesTheEngineTempoToTheAudioThread)
+{
+    Rig rig;
+    auto& p = *rig.processor;
+    rig.run (1);
+    const double before = p.getEngine().getTempoBpm();
+
+    for (int i = 0; i < 5; ++i)
+        p.tapTempoAt (100.0 + i * (60.0 / 90.0));
+
+    CHECK_NEAR (p.getEffectiveTempo(), 90.0, 0.5);
+    CHECK_NEAR (p.getEngine().getTempoBpm(), before, 1.0e-9);
+
+    rig.run (1);
+    CHECK_NEAR (p.getEngine().getTempoBpm(), 90.0, 0.5);
+}
+
+/*  A tune on its own clock drives the rhythm engine and the synced effects; a
+    synced LFO belongs on the same beat. */
+LUTHIER_TEST (MidiIntake, syncedModulationFollowsTheTunesOwnClock)
+{
+    Rig rig;
+    auto& p = *rig.processor;
+
+    Tune tune;
+    tune.meta.tempoBpm = 180.0;
+    TuneSection section;
+    section.lengthBars = 8;
+    ChordCell cell;
+    ProgressionError error = ProgressionError::none;
+    parseChordSymbol ("Am", cell, error);
+    cell.durationBeats = 32.0;
+    section.chords = { cell };
+    tune.addSection (section);
+    p.getTuneSession().newTune (tune);
+
+    auto& lfo = p.getModMatrix().getLfo (0);
+    lfo.setSynced (true);
+    lfo.setSyncDivision (ModSyncDivision::quarter);
+
+    auto cyclesOver = [&] (double seconds)
+    {
+        int cycles = 0;
+        float previous = p.getModMatrix().getSourceValue (ModSourceSlots::lfoBase);
+
+        for (int b = 0; b < (int) (seconds * kSr / 256.0); ++b)
+        {
+            if (b % 6 == 0)
+                p.serviceTune();
+
+            rig.run (1);
+            const float now = p.getModMatrix().getSourceValue (ModSourceSlots::lfoBase);
+            cycles += previous < 0.0f && now >= 0.0f ? 1 : 0;
+            previous = now;
+        }
+
+        return cycles;
+    };
+
+    // Stopped, the plugin's own 120 bpm: two cycles a second.
+    const int stopped = cyclesOver (3.0);
+    CHECK_MSG (stopped >= 5 && stopped <= 7, juce::String (stopped) + " cycles in 3 s at 120 bpm");
+
+    p.getTunePlayer().play();
+    cyclesOver (0.5);
+    CHECK_NEAR (p.getEngine().getTempoBpm(), 180.0, 1.0e-6);
+
+    const int playing = cyclesOver (3.0);
+    CHECK_MSG (playing >= 8 && playing <= 10, juce::String (playing) + " cycles in 3 s at the tune's 180 bpm");
+}

@@ -2726,7 +2726,7 @@ void LuthierAudioProcessor::buildModBlockContext (const juce::AudioBuffer<float>
                                                   ModBlockContext& context,
                                                   const juce::Optional<HostClockGuard::PositionInfo>& hostPosition) noexcept
 {
-    context.bpm = blockTempo;
+    context.bpm = engine.getTempoBpm();   // blockTempo, unless the tune's or the band's own clock leads
     context.positionBeats = -1.0;
     context.transportRunning = false;
 
@@ -3301,12 +3301,10 @@ void LuthierAudioProcessor::tapTempoAt (double now)
         jam.tapAtSample (jam.getSampleClock() + (int64_t) std::llround (juce::jmin (sinceBlock, 1000.0) * 0.001 * currentSampleRate));
     }
 
-    if (tapTempo.tap (now))
-    {
-        // live-performance 5: a tapped tempo drives the rhythm engine when the
-        // host is stopped, so the engine is told about it straight away.
-        engine.setTempoBpm (getEffectiveTempo());
-    }
+    // live-performance 5: a tapped tempo drives the rhythm engine when the host
+    // is stopped. The engine's tempo belongs to the audio thread, which reads
+    // the tap at its next block.
+    tapTempo.tap (now);
 }
 
 double LuthierAudioProcessor::getEffectiveTempo() const noexcept
