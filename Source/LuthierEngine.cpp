@@ -752,7 +752,7 @@ void LuthierEngine::rebuildBodyCoupling()
     for (int s = 0; s < numStrings; ++s)
         z0[(size_t) s] = strings[(size_t) s].getPhysical().waveImpedance;
 
-    const auto& cfg = body.getBodyConfig();
+    const auto& cfg = body.getStagedBodyConfig();
     const auto chambering = chamberingFor (cfg.shape);
 
     bridgeCoupling = hasPartsOverride
@@ -762,6 +762,18 @@ void LuthierEngine::rebuildBodyCoupling()
 
     bodyCoupling.stage (bodyCoupling.design (cfg, chambering, bridgeCoupling, z0.data(), numStrings));
     environment.setChambering (chambering);
+}
+
+void LuthierEngine::restageBody (const BodyConfig& cfg)
+{
+    body.stageBodyConfig (cfg);
+    rebuildBodyCoupling();
+
+    // Size and age choose between a body's responses, and most moves stay on the
+    // one that is loaded.
+    if (body.getMode() == BodyEngine::Mode::Convolution || body.getMode() == BodyEngine::Mode::Hybrid)
+        if (const auto file = IrLibrary::findBodyIr (cfg); file.existsAsFile())
+            body.loadImpulseResponse (file);
 }
 
 BodyCouplingScaling LuthierEngine::getBodyCouplingScaling() const noexcept

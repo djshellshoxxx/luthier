@@ -795,6 +795,8 @@ public:
     {
         if (structuralPending.load (std::memory_order_acquire))
             triggerAsyncUpdate();
+        else
+            followBodyControls();
     }
 
     /** True while a structural change is pending. */
@@ -824,6 +826,8 @@ public:
         cancelPendingUpdate();
         if (structuralPending.load (std::memory_order_acquire))
             handleAsyncUpdate();
+
+        followBodyControls();
     }
 
     /** A preset has just written its pedal types AND their parameters: build
@@ -902,6 +906,12 @@ public:
 private:
     void handleAsyncUpdate() override;
     void applyStructural();
+
+    /*  The body's dimensions rebuild its modes, so they are followed at the
+        message thread's timer rate and only once one has moved by enough to
+        hear. They can be modulated: an LFO would otherwise ask every block. */
+    void followBodyControls();
+    void readBodyDimensions (BodyConfig& cfg) const noexcept;
 
     /** Reads every structural selection into its cache; true if any moved. */
     bool readStructuralValues() noexcept;
@@ -1008,6 +1018,8 @@ private:
     int lastPickupType[PickupEngine::kMaxPickups] = { -1, -1, -1 };
     int lastPickupMagnet[PickupEngine::kMaxPickups] = { -1, -1, -1 };
     int lastSlotType[2][EffectsChain::kNumSlots] = {};
+    // Set by the structural pass, and pushed between passes when they move.
+    float lastConcertA = 0.0f, lastIntonation = 0.0f, lastRealismDetune = 0.0f, lastSpeakerAge = 0.0f;
     bool structuralInitialised = false;
 
     std::atomic<bool> structuralPending { false };

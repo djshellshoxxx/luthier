@@ -159,6 +159,7 @@ void BodyEngine::rebuildModalBank (const BodyConfig& cfg)
     const juce::ScopedLock sl (rebuildLock);
 
     BodyModels::buildModes (cfg, buildScratch);
+    stagedConfig = cfg;
 
     stagedCount = juce::jmin ((int) buildScratch.size(), BodyModels::kMaxModes);
 
@@ -212,6 +213,7 @@ void BodyEngine::applyStagedBank() noexcept
         return;
     }
 
+    config = stagedConfig;
     numActiveModes = stagedCount;
 
     for (int i = 0; i < numActiveModes; ++i)

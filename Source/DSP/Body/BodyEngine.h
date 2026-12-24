@@ -80,9 +80,14 @@ public:
         stageBodyConfig builds the bank on the message thread, commitStagedConfig
         adopts it on the audio thread with only a bounded copy and a try-lock. */
 
-    /** Message thread: builds and stages the modal bank for cfg without touching
-        the live config or active bank. Pairs with commitStagedConfig. */
+    /** Message thread: builds and stages cfg and its modal bank without touching
+        the live ones; the audio thread adopts both together at its next block, or
+        in commitStagedConfig. */
     void stageBodyConfig (const BodyConfig& cfg);
+
+    /** Message thread: the last configuration set or staged, which is where the
+        body is or is about to be. getBodyConfig() is the audio thread's. */
+    const BodyConfig& getStagedBodyConfig() const noexcept { return stagedConfig; }
 
     /** Audio thread: adopts cfg (a bounded POD copy) and swaps in the bank that
         stageBodyConfig already built - a try-lock and a fixed-size copy only, no
@@ -201,6 +206,7 @@ private:
 
     std::array<BodyMode, BodyModels::kMaxModes> stagedModes {};
     int stagedCount = 0;
+    BodyConfig stagedConfig;                  ///< what stagedModes was built from
     std::atomic<bool> stagedReady { false };
 
     std::vector<BodyMode> buildScratch;

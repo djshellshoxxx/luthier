@@ -590,6 +590,11 @@ public:
 
     /** Re-designs the bank from the body, the bridge and the strings. Message thread. */
     void rebuildBodyCoupling();
+
+    /** The same body at other dimensions, without parking the audio: the modes,
+        the bridge's view of them and an impulse response of its own if it has one
+        are built here and taken at the audio thread's next block. Message thread. */
+    void restageBody (const BodyConfig& cfg);
     void applyRealismStringInfo (int stringIndex, const StringSpec& spec) noexcept;   // REALISM-A
 
     /** The bridge the bank was last designed with. */

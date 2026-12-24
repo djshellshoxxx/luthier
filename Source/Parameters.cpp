@@ -1679,6 +1679,12 @@ JamSettings ParameterBridge::readJam() const noexcept
 // ==== END FEAT-JAM params ====
 
 //==============================================================================
+namespace
+{
+    /** The same few cents off on every load. */
+    constexpr juce::uint64 kRealismDetuneSeed = 0x9E3779B9ull;
+}
+
 void ParameterBridge::applyToEngine() noexcept
 {
     // ---- macros ---------------------------------------------------------------
@@ -1805,9 +1811,50 @@ void ParameterBridge::applyToEngine() noexcept
 
     pickups.setPiezoMicBlend (value (ParamIDs::piezoMicBlend));
 
+    const bool coilTap = value (ParamIDs::coilTap) > 0.5f;
+
     for (int slot = 0; slot < PickupEngine::kMaxPickups; ++slot)
     {
         pickups.setPickupVolume (slot, value (pickupVolumeIds[(size_t) slot].c_str()));
+        pickups.setCoilTapped (slot, coilTap);
+    }
+
+    // ---- set by the structural pass too, but no reason to run one ------------------
+    if (structuralInitialised)
+    {
+        auto moved = [] (float& last, float now) noexcept
+        {
+            const bool m = last != now;
+            last = now;
+            return m;
+        };
+
+        auto& tuning = engine.getTuningEngine();
+
+        if (moved (lastConcertA, value (ParamIDs::concertA)))
+            tuning.setConcertA (lastConcertA);
+
+        if (moved (lastIntonation, value (ParamIDs::intonationErr)))
+            for (int s = 0; s < engine.getNumStrings(); ++s)
+                tuning.setIntonationSlope (s, lastIntonation);
+
+        if (moved (lastRealismDetune, value (ParamIDs::realismDetune)))
+            tuning.randomiseRealismDetune (lastRealismDetune, kRealismDetuneSeed);
+
+        if (const bool drift = value (ParamIDs::tuningDrift) > 0.5f; drift != tuning.isDriftEnabled())
+            tuning.setDriftEnabled (drift);
+
+        if (const bool fretless = value (ParamIDs::fretless) > 0.5f; fretless != engine.isFretless())
+            engine.setFretless (fretless);
+
+        if (moved (lastSpeakerAge, value (ParamIDs::cabSpeakerAge)))
+        {
+            auto& cab = engine.getCabinetEngine();
+            auto a = cab.getConfigA(), b = cab.getConfigB();
+            a.speakerAge = b.speakerAge = lastSpeakerAge;
+            cab.setConfigA (a);
+            cab.setConfigB (b);
+        }
     }
 
     // ---- performance -------------------------------------------------------------
@@ -2584,6 +2631,33 @@ void ParameterBridge::applyAllNow()
         onStructureApplied();
 }
 
+void ParameterBridge::readBodyDimensions (BodyConfig& cfg) const noexcept
+{
+    cfg.scaleWidth = value (ParamIDs::bodyWidth);
+    cfg.scaleDepth = value (ParamIDs::bodyDepth);
+    cfg.topThicknessMm = value (ParamIDs::bodyTopThick);
+    cfg.soundHoleScale = value (ParamIDs::bodySoundhole);
+    cfg.age = value (ParamIDs::bodyAge);
+}
+
+void ParameterBridge::followBodyControls()
+{
+    // A structural pass on its way reads them all itself.
+    if (! structuralInitialised || structuralPending.load (std::memory_order_acquire))
+        return;
+
+    const auto now = engine.getBodyEngine().getStagedBodyConfig();
+    auto wanted = now;
+    readBodyDimensions (wanted);
+
+    auto moved = [] (double a, double b) { return std::abs (a - b) > 1.0e-3; };
+
+    if (moved (now.scaleWidth, wanted.scaleWidth) || moved (now.scaleDepth, wanted.scaleDepth)
+        || moved (now.topThicknessMm, wanted.topThicknessMm) || moved (now.soundHoleScale, wanted.soundHoleScale)
+        || moved (now.age, wanted.age))
+        engine.restageBody (wanted);
+}
+
 void ParameterBridge::applyStructural()
 {
     const bool firstTime = ! structuralInitialised;
@@ -2609,7 +2683,8 @@ void ParameterBridge::applyStructural()
 
     engine.getTuningEngine().setTemperament (
         (Temperament) juce::jlimit (0, (int) Temperament::NumTemperaments - 1, lastTemperament));
-    engine.getTuningEngine().setConcertA (value (ParamIDs::concertA));
+    lastConcertA = value (ParamIDs::concertA);
+    engine.getTuningEngine().setConcertA (lastConcertA);
 
     /*  ambiguity-resolutions 4.5. The choice index is the fret, because entry 0
         is "Off" and entry n is "Fret n" - so no mapping table can drift out of
@@ -2617,10 +2692,13 @@ void ParameterBridge::applyStructural()
     engine.getTuningEngine().setCapoFret ((int) value (ParamIDs::capoFret));
     engine.getTuningEngine().setDriftEnabled (value (ParamIDs::tuningDrift) > 0.5f);
 
-    for (int s = 0; s < engine.getNumStrings(); ++s)
-        engine.getTuningEngine().setIntonationSlope (s, value (ParamIDs::intonationErr));
+    lastIntonation = value (ParamIDs::intonationErr);
 
-    engine.getTuningEngine().randomiseRealismDetune (value (ParamIDs::realismDetune), 0x9E3779B9ull);
+    for (int s = 0; s < engine.getNumStrings(); ++s)
+        engine.getTuningEngine().setIntonationSlope (s, lastIntonation);
+
+    lastRealismDetune = value (ParamIDs::realismDetune);
+    engine.getTuningEngine().randomiseRealismDetune (lastRealismDetune, kRealismDetuneSeed);
 
     engine.setStringMaterial ((StringMaterial) juce::jlimit (0, (int) StringMaterial::NumMaterials - 1, lastStringMaterial));
     engine.setStringGauge ((StringGauge) juce::jlimit (0, (int) StringGauge::NumGauges - 1, lastStringGauge));
@@ -2633,11 +2711,7 @@ void ParameterBridge::applyStructural()
         cfg.topWood = (Wood) juce::jlimit (0, (int) Wood::NumWoods - 1, lastTopWood);
         cfg.backWood = (Wood) juce::jlimit (0, (int) Wood::NumWoods - 1, lastBackWood);
         cfg.sideWood = cfg.backWood;
-        cfg.scaleWidth = value (ParamIDs::bodyWidth);
-        cfg.scaleDepth = value (ParamIDs::bodyDepth);
-        cfg.topThicknessMm = value (ParamIDs::bodyTopThick);
-        cfg.soundHoleScale = value (ParamIDs::bodySoundhole);
-        cfg.age = value (ParamIDs::bodyAge);
+        readBodyDimensions (cfg);
         engine.getBodyEngine().setBodyConfig (cfg);
         engine.rebuildBodyCoupling();   // body-coupling.md 3: one body, two views (REALISM-A)
 
@@ -2705,7 +2779,7 @@ void ParameterBridge::applyStructural()
         a.mic = (MicType) juce::jlimit (0, (int) MicType::NumMics - 1, lastMicType);
         a.position = (MicPosition) juce::jlimit (0, (int) MicPosition::NumPositions - 1, lastMicPos);
         a.distance = (MicDistance) juce::jlimit (0, (int) MicDistance::NumDistances - 1, lastMicDist);
-        a.speakerAge = value (ParamIDs::cabSpeakerAge);
+        a.speakerAge = lastSpeakerAge = value (ParamIDs::cabSpeakerAge);
         engine.getCabinetEngine().setConfigA (a);
 
         CabinetConfig b = a;
