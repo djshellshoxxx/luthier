@@ -23,7 +23,10 @@ them with a search box. The defaults are below.
 | `P` | Panic - stop every string immediately |
 | `T` | Tap tempo |
 | `\` | Kill switch |
-| `S` | Slide mode on or off |
+| `A` | Turn Performance Assist on or off |
+| `J` | Jam band: start or stop |
+| `Shift + J` | Jam band: fill |
+| `Alt + J` | Jam band: arm or disarm |
 | `Ctrl + [` / `Ctrl + ]` | Previous / next workspace tab (Advanced Mode only) |
 
 ## Presets and snapshots
@@ -41,7 +44,6 @@ them with a search box. The defaults are below.
 |---|---|
 | `Ctrl + N` | New preset (loads Init) |
 | `Ctrl + O` | Preset browser |
-| `Ctrl + N` | New preset (loads Init) |
 | `Ctrl + S` | Save the current preset |
 | `Ctrl + Shift + S` | Save As |
 | `Ctrl + G` | Save the guitar as a `.luthierguitar` file |

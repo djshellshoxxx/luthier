@@ -83,7 +83,7 @@ here.
   `build/pluginval.log`.
 - **CI scripts**: `scripts/ci_build.sh validate` runs pluginval on the VST3 (and the AU on
   macOS) and clap-validator on the CLAP. Strictness defaults to 5
-  (`PLUGINVAL_STRICTNESS`); pluginval defaults to `v1.0.4` and clap-validator to `0.3.2`
+  (`PLUGINVAL_STRICTNESS`); pluginval defaults to `v1.0.4` and clap-validator to `0.4.1`
   there. `SKIP_VALIDATORS=1` skips the step. On Windows use `scripts/ci_build.ps1 -Step
   validate`. `validate-diagnostic` is a VST3 and CLAP only variant.
 - The CI workflow in `.github/workflows/build.yml` runs the validators on every push and
