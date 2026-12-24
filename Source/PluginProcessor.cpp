@@ -1457,8 +1457,11 @@ void LuthierAudioProcessor::writeGuitarParameters (const DerivedAcoustics& d, bo
     write (ParamIDs::bodyDepth, d.body.scaleDepth);
     write (ParamIDs::bodyAge, d.body.age);
 
-    if (d.body.topThicknessMm > 0.0)
-        write (ParamIDs::bodyTopThick, d.body.topThicknessMm);
+    // A guitar with no top part has the stock top, not the last guitar's.
+    if (auto* top = apvts.getParameter (ParamIDs::bodyTopThick))
+        write (ParamIDs::bodyTopThick, d.body.topThicknessMm > 0.0
+                                         ? d.body.topThicknessMm
+                                         : (double) top->convertFrom0to1 (Parameters::referenceDefault (*top)));
 
     for (int slot = 0; slot < juce::jmin (3, d.numPickups); ++slot)
     {

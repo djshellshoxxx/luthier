@@ -387,6 +387,56 @@ LUTHIER_TEST (GuitarOverlay, movingTheseControlsDoesNotAllocateOnTheAudioThread)
 }
 
 //==============================================================================
+/*  A guitar with no top part has its own top thickness, whatever was loaded
+    before it. */
+LUTHIER_TEST (GuitarOverlay, aGuitarWithoutATopDoesNotInheritTheLastOnes)
+{
+    Rig fresh (GuitarType::Stratocaster);
+    CHECK (fresh.processor.getCurrentGuitar().get (GuitarSlot::top) == nullptr);
+
+    Rig after (GuitarType::LesPaul);
+    CHECK (after.processor.getCurrentGuitar().get (GuitarSlot::top) != nullptr);
+    CHECK_NEAR (after.get (ParamIDs::bodyTopThick), 4.0, 1.0e-6);
+    after.pickGuitar (GuitarType::Stratocaster);
+    after.blocks (2);
+
+    CHECK_NEAR (after.engine().getBodyEngine().getBodyConfig().topThicknessMm,
+                fresh.engine().getBodyEngine().getBodyConfig().topThicknessMm, 1.0e-9);
+    CHECK_NEAR (after.get (ParamIDs::bodyTopThick), 2.8, 1.0e-6);
+
+    // The modes with it.
+    auto& a = after.engine().getBodyEngine();
+    auto& f = fresh.engine().getBodyEngine();
+    CHECK (a.getNumModes() == f.getNumModes());
+
+    for (int m = 0; m < juce::jmin (a.getNumModes(), f.getNumModes()); ++m)
+        CHECK_NEAR (a.getModes()[m].frequencyHz, f.getModes()[m].frequencyHz, 1.0e-6);
+}
+
+/*  A saved session or preset keeps the thickness it was saved with, the one an
+    earlier version left behind included. */
+LUTHIER_TEST (GuitarOverlay, aSavedTopThicknessSurvivesARestore)
+{
+    for (float saved : { 4.0f, 1.9f })
+    {
+        Rig source (GuitarType::Stratocaster);
+        source.set (ParamIDs::bodyTopThick, saved);
+        source.settle();
+
+        juce::MemoryBlock state;
+        source.processor.getStateInformation (state);
+
+        Rig restored (GuitarType::LesPaul);
+        restored.processor.setStateInformation (state.getData(), (int) state.getSize());
+        restored.settle();
+
+        CHECK (restored.processor.getCurrentGuitar().get (GuitarSlot::top) == nullptr);
+        CHECK_NEAR (restored.get (ParamIDs::bodyTopThick), source.get (ParamIDs::bodyTopThick), 1.0e-6);
+        CHECK_NEAR (restored.engine().getBodyEngine().getBodyConfig().topThicknessMm, source.get (ParamIDs::bodyTopThick), 1.0e-6);
+    }
+}
+
+//==============================================================================
 /*  While a pickup is dragged, only its place changes: the tap, and a magnet or
     type picked over the part's, stay. */
 LUTHIER_TEST (GuitarOverlay, aPickupDragKeepsTheTapAndTheMagnet)
