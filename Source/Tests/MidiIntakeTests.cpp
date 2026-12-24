@@ -194,6 +194,25 @@ namespace
         }
     };
 
+    /** One chord for eight bars at 120 bpm, a note of the melody held over it. */
+    Tune oneLongChord()
+    {
+        Tune tune;
+        tune.meta.tempoBpm = 120.0;
+        TuneSection section;
+        section.lengthBars = 8;
+        ChordCell cell;
+        ProgressionError error = ProgressionError::none;
+        parseChordSymbol ("Am", cell, error);
+        cell.durationBeats = 32.0;
+        section.chords = { cell };
+        MelodyTrack melody;
+        melody.notes.push_back (MelodyNote::make (0.0, 32.0, 76, 100));
+        section.melody = melody;
+        tune.addSection (section);
+        return tune;
+    }
+
     /** Down-strums on every beat, exactly in time. */
     void strumQuarters (RhythmEngine& rhythm)
     {
@@ -854,6 +873,238 @@ LUTHIER_TEST (MidiIntake, bypassReleasesTheNotesItSentToMidiOut)
         rig.midi.addEvent (juce::MidiMessage::noteOn (4, 71, 0.8f), 0);
         rig.bypassed();
         CHECK_MSG (rig.midi.isEmpty(), "a later bypassed block still sent MIDI");
+    }
+}
+
+/*  The engine's panic after bypass also drops the notes a tune is holding. They
+    are written once for a whole chord, so the tune has to send them again. */
+LUTHIER_TEST (MidiIntake, aTuneTakesItsHeldNotesUpAgainAfterBypass)
+{
+    for (const bool hostPlays : { false, true })
+    {
+        const juce::String clock = hostPlays ? "on the host's clock: " : "on its own clock: ";
+        Rig rig;
+        auto& p = *rig.processor;
+        SongHead head;
+        head.playing = hostPlays;
+        p.setPlayHead (&head);
+
+        MidiOutConfig config;
+        config.enabled = config.stringActivity = config.tunePlayback = true;
+        config.passThrough = false;
+        config.channel = 9;   // the strings struck; the tune's own notes are on 1 and 2
+        p.getRouting().setMidiOutConfig (config);
+
+        p.getTuneSession().newTune (oneLongChord());
+        strumQuarters (p.getEngine().getRhythmEngine());
+
+        std::map<std::pair<int, int>, bool> held;   // channel, note
+        int blocks = 0, struck = 0;
+
+        auto follow = [&]
+        {
+            for (const auto metadata : rig.midi)
+            {
+                const auto m = metadata.getMessage();
+
+                if (m.getChannel() == 9)
+                    struck += m.isNoteOn() ? 1 : 0;
+                else if (m.isNoteOnOrOff())
+                    held[{ m.getChannel(), m.getNoteNumber() }] = m.isNoteOn();
+                else if (m.isAllNotesOff())
+                    for (auto& [key, on] : held)
+                        on = on && key.first != m.getChannel();
+            }
+        };
+
+        auto step = [&] (bool inBypass)
+        {
+            head.position = (int64_t) blocks++ * 256;
+            rig.midi.clear();
+            if (inBypass) rig.bypassed(); else rig.block();
+            follow();
+        };
+
+        auto struckOver = [&] (double beats)
+        {
+            struck = 0;
+            for (int b = 0; b < (int) (beats * kSamplesPerBeat / 256.0); ++b)
+            {
+                if (b % 6 == 0)
+                    p.serviceTune();
+                step (false);
+            }
+            return struck;
+        };
+
+        p.getTunePlayer().play();
+        struckOver (1.0);
+        const int before = struckOver (4.0);
+        const auto heldBefore = held;
+        CHECK_MSG (before >= 12 && heldBefore.size() >= 4, clock + juce::String (before) + " strings struck in four beats, "
+                                                             + juce::String ((int) heldBefore.size()) + " notes sent on");
+
+        step (true);
+        for (const auto& [key, on] : held)
+            CHECK_MSG (! on, clock + "note " + juce::String (key.second) + " was left on downstream");
+
+        CHECK (allocationsDuring ([&] { step (false); }) == 0);
+        CHECK_MSG (held == heldBefore, clock + "the tune's held notes did not come back downstream");
+
+        const int after = struckOver (4.0);
+        CHECK_MSG (after >= before / 2, clock + juce::String (after) + " strings struck in the four beats after bypass, "
+                                          + juce::String (before) + " before it");
+    }
+}
+
+/*  In a count-in the tune holds nothing yet, wherever it is about to start. */
+LUTHIER_TEST (MidiIntake, bypassDuringACountInDoesNotStartTheTuneEarly)
+{
+    Rig rig;
+    auto& p = *rig.processor;
+
+    MidiOutConfig config;
+    config.enabled = config.tunePlayback = true;
+    config.passThrough = false;
+    p.getRouting().setMidiOutConfig (config);
+
+    p.getTuneSession().newTune (oneLongChord());
+    rig.run (1);
+    p.getTunePlayer().seek (8.0);
+    p.getTunePlayer().setCountInBars (1);
+    p.getTunePlayer().play();
+
+    auto notesOver = [&] (double beats)
+    {
+        int notes = 0;
+        for (int b = 0; b < (int) (beats * kSamplesPerBeat / 256.0); ++b)
+        {
+            rig.run (1);
+            for (const auto metadata : rig.midi)
+                notes += metadata.getMessage().isNoteOn() ? 1 : 0;
+        }
+        return notes;
+    };
+
+    CHECK (notesOver (1.0) == 0);
+    CHECK (p.getTunePlayer().isCountingIn());
+    rig.midi.clear();
+    rig.bypassed();
+    CHECK_MSG (notesOver (2.5) == 0, "the tune came in during its count-in");
+    CHECK (p.getTunePlayer().isCountingIn());
+    CHECK_MSG (notesOver (1.0) >= 4, "the tune did not come in after its count-in");
+}
+
+/*  A tap and a technique's pedal or keyswitch are held in tables of their own.
+    A note-off lost to bypass, or lost for good and cleared with Panic, must not
+    leave them down. */
+LUTHIER_TEST (MidiIntake, aTapWhoseNoteOffWasLostIsLetGo)
+{
+    for (const bool withPanic : { false, true })
+    {
+        const juce::String how = withPanic ? "after Panic: " : "after bypass: ";
+        Rig rig;
+        auto& p = *rig.processor;
+        auto& engine = p.getEngine();
+        const auto& tap = engine.getTechniqueLayer().tap;
+        setPlain (p, ParamIDs::tapArmed, 1.0f);
+        setPlain (p, ParamIDs::tapSource, 0.0f);   // a MIDI channel of its own
+        setPlain (p, ParamIDs::tapChannel, 2.0f);
+        rig.run (2);
+
+        // Fret 5 of the low string, tapped at fret 12.
+        rig.midi.addEvent (juce::MidiMessage::noteOn (1, 45, (juce::uint8) 100), 0);
+        rig.block();
+        rig.run (8);
+        rig.midi.addEvent (juce::MidiMessage::noteOn (2, 52, (juce::uint8) 100), 0);
+        rig.block();
+        rig.run (8);
+        CHECK_MSG (tap.isTapping (0), how + "nothing was tapped to begin with");
+
+        if (withPanic)
+        {
+            p.panic();
+        }
+        else
+        {
+            rig.midi.addEvent (juce::MidiMessage::noteOff (2, 52), 0);
+            rig.midi.addEvent (juce::MidiMessage::noteOff (1, 45), 0);
+            rig.bypassed();
+        }
+
+        rig.run (2);
+        for (int s = 0; s < engine.getNumStrings(); ++s)
+            CHECK_MSG (! tap.isTapping (s), how + "string " + juce::String (s) + " is still tapped");
+
+        rig.midi.addEvent (juce::MidiMessage::noteOn (1, 43, (juce::uint8) 100), 0);
+        rig.block();
+        rig.run (8);
+        const double expected = engine.getTuningEngine().computeFrequency (0, 3.0, 0.0);
+        const double cents = 1200.0 * std::log2 (engine.getStringFrequency (0) / expected);
+        CHECK_MSG (std::abs (cents) < 10.0, how + "fret 3 sounds " + juce::String (cents, 0) + " cents away");
+    }
+}
+
+LUTHIER_TEST (MidiIntake, aTechniqueSwitchReleasedDuringBypassIsUp)
+{
+    auto send = [] (Rig& rig, const juce::MidiMessage& message)
+    {
+        rig.midi.clear();
+        rig.midi.addEvent (message, 0);
+        rig.block();
+        rig.run (40);
+    };
+
+    auto releaseInBypass = [] (Rig& rig, const juce::MidiMessage& message)
+    {
+        rig.midi.clear();
+        rig.midi.addEvent (message, 0);
+        rig.bypassed();
+        rig.run (40);
+    };
+
+    {   // the tap keyswitch, which takes the notes played under it
+        Rig rig;
+        setPlain (*rig.processor, ParamIDs::tapArmed, 1.0f);
+        setPlain (*rig.processor, ParamIDs::tapSource, 1.0f);
+        rig.run (2);
+        send (rig, juce::MidiMessage::noteOn (1, TechniqueKeyswitch::tap, (juce::uint8) 100));
+        releaseInBypass (rig, juce::MidiMessage::noteOff (1, TechniqueKeyswitch::tap));
+        send (rig, juce::MidiMessage::noteOn (1, 45, (juce::uint8) 100));
+        CHECK_MSG (rig.note() == 45, "the note was taken as a tap");
+    }
+
+    {   // the slap pedal: only its edges count, so a stale "down" swallows the next press
+        Rig rig;
+        auto& p = *rig.processor;
+        const auto& slap = p.getEngine().getSlapEngine();
+        setPlain (p, ParamIDs::slapArmed, 1.0f);
+        setPlain (p, ParamIDs::slapTrigger, 1.0f);
+        rig.run (2);
+        const int cc = slap.getSettings().triggerCc;
+        send (rig, juce::MidiMessage::controllerEvent (1, cc, 127));
+        CHECK (slap.isModifierHeld());
+        releaseInBypass (rig, juce::MidiMessage::controllerEvent (1, cc, 0));
+        CHECK (! slap.isModifierHeld());
+        send (rig, juce::MidiMessage::controllerEvent (1, cc, 127));
+        CHECK_MSG (slap.isModifierHeld(), "the first press of the slap pedal after bypass did nothing");
+    }
+
+    {   // the scrape pedal, likewise
+        Rig rig;
+        auto& p = *rig.processor;
+        const auto& scrape = p.getEngine().getScrapeEngine();
+        setPlain (p, ParamIDs::scrapeArmed, 1.0f);
+        setPlain (p, ParamIDs::scrapeTrigger, 1.0f);
+        rig.run (2);
+        const int cc = scrape.getSettings().triggerCc;
+        send (rig, juce::MidiMessage::controllerEvent (1, cc, 127));
+        const auto fired = scrape.getFiredCount();
+        CHECK (fired > 0);
+        releaseInBypass (rig, juce::MidiMessage::controllerEvent (1, cc, 0));
+        CHECK (scrape.getFiredCount() == fired);
+        send (rig, juce::MidiMessage::controllerEvent (1, cc, 127));
+        CHECK_MSG (scrape.getFiredCount() > fired, "the first press of the scrape pedal after bypass did nothing");
     }
 }
 

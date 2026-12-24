@@ -1370,6 +1370,10 @@ void LuthierEngine::panic() noexcept
     ebowDriver.reset();
     scrape.stopAll();
     slap.reset();
+
+    // A tap waiting for its note-off, a keyswitch or a pedal still down.
+    techniqueTriggers.reset();
+    techniqueLayer.tap.reset();
     numScheduled = 0;
     forgetParkedMidi.store (true, std::memory_order_release);
 

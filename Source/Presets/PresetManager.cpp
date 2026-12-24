@@ -271,8 +271,7 @@ void PresetManager::refresh()
         }
     }
 
-    // Released last, so a concurrent audio-thread isScanned() only sees `true`
-    // once `presets` is fully built.
+    // Set last, so isScanned() is only true once `presets` is fully built.
     scanned.store (true);
     sendChangeMessage();
 }
