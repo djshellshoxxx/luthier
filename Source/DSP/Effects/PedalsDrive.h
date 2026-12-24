@@ -100,7 +100,7 @@ private:
     Biquad filterL, filterR;
     Lfo lfo;
     ExpSmoother sweep;
-    double lastFreq = 0.0;
+    double lastFreq = 0.0, lastQ = 0.0;
 };
 
 //==============================================================================
@@ -128,7 +128,7 @@ private:
 
     EnvelopeFollower follower;
     Biquad filterL, filterR;
-    double lastFreq = 0.0;
+    double lastFreq = 0.0, lastQ = 0.0;
 };
 
 //==============================================================================

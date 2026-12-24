@@ -448,3 +448,46 @@ LUTHIER_TEST (RackPedalMemory, aPreDelayMoveDoesNotClick)
     const double across = largestStep (out[1], (int) kSr / 2, (int) kSr);
     CHECK_MSG (across < 2.0 * steady, "steps " + juce::String (across, 5) + " against a steady " + juce::String (steady, 5));
 }
+
+//==============================================================================
+//  Filter Q
+//==============================================================================
+LUTHIER_TEST (RackPedalMemory, aFilterQTurnIsHeardWithTheSweepStandingStill)
+{
+    struct Filter { PedalType type; int q; double from, to; };
+
+    for (const auto& f : { Filter { PedalType::Wah, 2, 1.0, 12.0 }, Filter { PedalType::EnvelopeFilter, 3, 1.0, 10.0 } })
+    {
+        // A square wave holds the envelope filter's follower still.
+        for (double hz : { 480.0, 960.0, 1920.0 })
+        {
+            double level[2] {};
+
+            for (int turned = 0; turned < 2; ++turned)
+            {
+                auto pedal = Pedal::create (f.type);
+                pedal->prepare (kSr, kBlock);
+                pedal->setExpression (0.5);
+                pedal->setParameterValue (f.q, turned != 0 ? f.from : f.to);
+                pedal->reset();
+
+                Stereo s ((int) (2.0 * kSr));
+
+                for (int i = 0; i < s.size(); ++i)
+                    s.l[(size_t) i] = s.r[(size_t) i] = std::fmod (i * hz / kSr, 1.0) < 0.5 ? 0.02 : -0.02;
+
+                run (*pedal, s, [&] (int o)
+                {
+                    if (o >= (int) kSr)
+                        pedal->setParameterValue (f.q, f.to);
+                });
+
+                level[turned] = energy (s, (int) (1.5 * kSr), s.size());
+            }
+
+            const double off = 10.0 * std::log10 (level[1] / level[0]);
+            CHECK_MSG (std::abs (off) < 0.1, juce::String (Pedal::getTypeName (f.type)) + " at " + juce::String (hz, 0)
+                         + " Hz is " + juce::String (off, 2) + " dB from the Q it was turned to");
+        }
+    }
+}
