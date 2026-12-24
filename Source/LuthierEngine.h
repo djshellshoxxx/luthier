@@ -1120,6 +1120,10 @@ private:
     std::atomic<double> inputGainTarget { 1.0 }, outputMixTarget { 1.0 }, widthTarget { 1.0 };
     double inputGainNow = 1.0, outputMixNow = 1.0, widthNow = 1.0;
     std::vector<double> dryBuffer;
+    reference::DelayLine dryDelay;   ///< holds the DI back by getRigLatencySamples()
+
+    /** What the stages between the DI tap and the wet/dry mix add. */
+    int getRigLatencySamples() const noexcept;
 
     double bodyAmount = 0.22;
     int    oversamplingFactor = 4;

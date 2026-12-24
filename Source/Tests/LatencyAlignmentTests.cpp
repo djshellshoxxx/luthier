@@ -102,6 +102,63 @@ namespace
 
         return best;
     }
+
+    /** The engine re-amping `in` (routing-io 5B): the DI is then exactly `in`. */
+    template <typename Before>
+    std::vector<float> reamp (LuthierEngine& engine, const std::vector<float>& in, int block, Before&& beforeBlock)
+    {
+        std::vector<float> out (in.size(), 0.0f);
+        juce::AudioBuffer<float> buffer (2, block);
+        juce::MidiBuffer midi;
+
+        for (int o = 0; o + block <= (int) in.size(); o += block)
+        {
+            beforeBlock (o);
+            const float* channels[2] = { in.data() + o, in.data() + o };
+            engine.setSidechainInput (channels, 2, block);
+            buffer.clear();
+            engine.processBlock (buffer, midi);
+            std::copy (buffer.getReadPointer (0), buffer.getReadPointer (0) + block, out.begin() + o);
+        }
+
+        return out;
+    }
+
+    void makeLinearRig (LuthierEngine& engine, int block, double mix)
+    {
+        engine.prepare (kSr, block);
+        engine.setSidechainToAmp (true);
+        engine.getRoomEngine().setEnabled (false);
+
+        auto& amp = engine.getAmpEngine();
+        amp.setModel (AmpModel::AcousticDI);
+        amp.setGain (0.0);
+        amp.setMaster (0.5);
+
+        auto& cabinet = engine.getCabinetEngine();
+        const auto ir = unitResponse();
+        cabinet.setDualMicEnabled (false);
+        cabinet.setPlacementBypassed (0, true);
+        cabinet.loadImpulseResponse (0, ir.data(), (int) ir.size(), kSr);
+
+        engine.setOutputMix (mix);
+        engine.reset();
+    }
+
+    int rigLatency (const LuthierEngine& engine)
+    {
+        return engine.getLatencySamples() - engine.getLatencySamples (AuxBus::di);
+    }
+
+    float largestStep (const std::vector<float>& x, size_t from, size_t to)
+    {
+        float largest = 0.0f;
+
+        for (size_t i = juce::jmax ((size_t) 1, from); i < juce::jmin (x.size(), to); ++i)
+            largest = juce::jmax (largest, std::abs (x[i] - x[i - 1]));
+
+        return largest;
+    }
 }
 
 //==============================================================================
@@ -322,4 +379,104 @@ LUTHIER_TEST (LatencyAlignment, theBodySlotArrivesWithTheBody)
     lag = lagBetween (convolved, modal, 700, strength);
     CHECK_MSG (strength > 0.99 && lag == -bodyLatency, "in Modal mode the body IR is " + juce::String (lag)
                                                          + " samples from where it is in Convolution mode (r " + juce::String (strength, 3) + ")");
+}
+
+//==============================================================================
+LUTHIER_TEST (LatencyAlignment, theDrySideArrivesWithTheRig)
+{
+    for (int block : { 64, 512, 1024 })
+    {
+        std::vector<float> in (16384, 0.0f);
+        in[8192] = 0.05f;
+
+        for (double mix : { 0.0, 1.0 })
+        {
+            LuthierEngine engine;
+            makeLinearRig (engine, block, mix);
+
+            // With no oversampling the wet path is a whole number of samples late.
+            engine.getAmpEngine().setOversamplingFactor (1);
+            CHECK (rigLatency (engine) >= juce::jmax (block, 128));
+
+            auto out = reamp (engine, in, block, [] (int) {});
+            const int measured = arrivalOf (out).at - 8192;
+
+            CHECK_MSG (std::abs (measured - rigLatency (engine)) <= (mix > 0.0 ? 1 : 0),
+                       "block " + juce::String (block) + ", mix " + juce::String (mix) + ": arrived after "
+                         + juce::String (measured) + ", reported " + juce::String (rigLatency (engine)));
+        }
+
+        // The usual 4x amp, and a pedal that is late too.
+        LuthierEngine engine;
+        makeLinearRig (engine, block, 0.0);
+        engine.getAmpEngine().setOversamplingFactor (4);
+        engine.getPreEffects().setSlotType (0, PedalType::Boost);
+        const int late = rigLatency (engine);
+        CHECK (late >= juce::jmax (block, 128) + 72 + 10);   // cabinet, look-ahead, amp and pedal oversampling
+
+        const int measured = arrivalOf (reamp (engine, in, block, [] (int) {})).at - 8192;
+        CHECK_MSG (measured == late, "with a latent pedal the DI arrived after " + juce::String (measured)
+                                       + ", reported " + juce::String (late));
+    }
+}
+
+LUTHIER_TEST (LatencyAlignment, theDrySideFollowsALatentPedalWithoutAStep)
+{
+    constexpr int block = 256, total = 72 * 1024;
+    std::vector<float> in ((size_t) total);
+
+    for (int i = 0; i < total; ++i)
+        in[(size_t) i] = 0.2f * (float) std::sin (juce::MathConstants<double>::twoPi * 1000.0 * i / kSr);
+
+    LuthierEngine engine;
+    makeLinearRig (engine, block, 0.0);
+    const int without = rigLatency (engine);
+    int with = 0;
+
+    const auto out = reamp (engine, in, block, [&] (int o)
+    {
+        if (o == 24 * 1024) engine.getPreEffects().setSlotType (0, PedalType::Boost);
+        if (o == 25 * 1024) with = rigLatency (engine);
+        if (o == 48 * 1024) engine.getPreEffects().setSlotType (0, PedalType::None);
+    });
+
+    CHECK (with > without);
+    const float natural = largestStep (in, 0, in.size());
+    CHECK_MSG (largestStep (out, 12 * 1024, out.size()) < natural * 1.1f,
+               "the DI stepped by " + juce::String (largestStep (out, 12 * 1024, out.size()), 5)
+                 + " against the tone's own " + juce::String (natural, 5));
+
+    // Before, with and after the pedal, the DI is as late as the rig says. One
+    // sample would be 0.026 here; the master's 5 Hz DC block is 0.001.
+    for (auto [from, late] : { std::pair<int, int> { 18 * 1024, without }, { 40 * 1024, with }, { 64 * 1024, without } })
+    {
+        float worst = 0.0f;
+
+        for (int i = from; i < from + 4096; ++i)
+            worst = juce::jmax (worst, std::abs (out[(size_t) i] - in[(size_t) (i - late)]));
+
+        CHECK_MSG (worst < 0.004f, "from " + juce::String (from) + " the DI is " + juce::String (worst, 4) + " off the tone "
+                                     + juce::String (late) + " samples ago");
+    }
+}
+
+LUTHIER_TEST (LatencyAlignment, panicSilencesTheDelayedDrySide)
+{
+    constexpr int block = 512;
+    std::vector<float> in (64 * block, 0.0f);
+
+    for (int i = 0; i < 32 * block; ++i)
+        in[(size_t) i] = 0.2f * (float) std::sin (juce::MathConstants<double>::twoPi * 200.0 * i / kSr);
+
+    LuthierEngine engine;
+    makeLinearRig (engine, block, 0.0);
+
+    const auto out = reamp (engine, in, block, [&] (int o)
+    {
+        if (o == 32 * block) engine.panic();
+    });
+
+    CHECK (arrivalOf ({ out.begin(), out.begin() + 32 * block }).peak > 0.1f);
+    const float left = arrivalOf ({ out.begin() + 32 * block, out.end() }).peak;
+    CHECK_MSG (left < 1.0e-4f, "the DI went on for its delay after a panic: " + juce::String (left, 4));
 }

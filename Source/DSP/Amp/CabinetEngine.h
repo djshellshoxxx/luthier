@@ -156,6 +156,9 @@ public:
 
     int getLatencySamples() const noexcept;
 
+    /** The most that can be until the next prepare, whatever is loaded. */
+    int getMaxLatencySamples() const noexcept { return juce::jmax (pathA.convolution.getLatency(), pathB.convolution.getLatency()); }
+
     /** cpu-quality-modes 2.3: each mic's IR variant for the level. Audio thread. */
     void setQualityLevel (const QualityProfile& profile, bool hard) noexcept;
 

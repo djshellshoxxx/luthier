@@ -175,6 +175,9 @@ void LuthierEngine::prepare (double sampleRate, int maxBlockSize)
     bodyIrInput.assign ((size_t) maxBlock, 0.0f);       // SPEC-SWEEP TM-6
     bodyIrDelay.prepare (body.getMaxLatencySamples());
     eqMatchScratch.assign ((size_t) maxBlock, 0.0f);    // SPEC-SWEEP TM-28
+    // Every stage getRigLatencySamples() counts, at the most it can be.
+    dryDelay.prepare (cabinet.getMaxLatencySamples() + reference::kMaxLatencySamp
+                      + (2 * EffectsChain::kNumSlots + 1) * Oversampler::latencyFor (8));
     bodyBuffer.setSize (1, maxBlock, false, true, true);
     workBuffer.setSize (2, maxBlock, false, true, true);
     wetDryBuffer.setSize (2, maxBlock, false, true, true);
@@ -239,6 +242,7 @@ void LuthierEngine::reset() noexcept
     secret.reset();
     master.reset();
     freezeOverlay.reset();
+    dryDelay.reset();
     bodyIrDelay.reset();
 
     technique.reset();
@@ -1328,6 +1332,7 @@ void LuthierEngine::panic() noexcept
     room.reset();
     master.reset();
     freezeOverlay.reset();
+    dryDelay.reset();
     bodyIrDelay.reset();
     stringOutputs.fill (0.0);
 
@@ -3649,12 +3654,16 @@ void LuthierEngine::processSubBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
     /*  The tone strip's width and wet/dry (gui-integration.md 3.4), ahead of the
         master bus so its limiter still guards the ceiling whatever the blend
-        (DECISIONS). Width is mid/side; dry is the DI, centred. */
+        (DECISIONS). Width is mid/side; dry is the DI, centred, and as late as
+        the rig it is blended with - at every mix, so the knob never reaches
+        history that was not kept. */
     {
         auto* ol = buffer.getWritePointer (0);
         auto* orr = numChannels > 1 ? buffer.getWritePointer (1) : nullptr;
         const double mixTarget = outputMixTarget.load (std::memory_order_relaxed);
         const double wTarget = widthTarget.load (std::memory_order_relaxed);
+        const int rigLatency = getRigLatencySamples();
+        const int rigLatencyFade = juce::jmax (1, (int) (0.010 * sr));
 
         for (int i = 0; i < numSamples; ++i)
         {
@@ -3666,7 +3675,8 @@ void LuthierEngine::processSubBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             l = mid + side;
             r = mid - side;
 
-            const double dry = i < (int) dryBuffer.size() ? dryBuffer[(size_t) i] : 0.0;
+            const double dry = dryDelay.processCrossfade (i < (int) dryBuffer.size() ? dryBuffer[(size_t) i] : 0.0,
+                                                          rigLatency, rigLatencyFade);
             l = l * outputMixNow + dry * (1.0 - outputMixNow);
             r = r * outputMixNow + dry * (1.0 - outputMixNow);
 
@@ -3721,16 +3731,17 @@ void LuthierEngine::processSubBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 }
 
 //==============================================================================
+int LuthierEngine::getRigLatencySamples() const noexcept
+{
+    return referencePedals.getLatencySamples() + preEffects.getLatencySamples() + amp.getLatencySamples()
+             + postEffects.getLatencySamples() + cabinet.getLatencySamples();
+}
+
 int LuthierEngine::getLatencySamples() const noexcept
 {
-    int latency = 0;
+    int latency = getRigLatencySamples();
 
-    latency += referencePedals.getLatencySamples();
     latency += body.getLatencySamples();
-    latency += cabinet.getLatencySamples();
-    latency += preEffects.getLatencySamples();
-    latency += postEffects.getLatencySamples();
-    latency += amp.getLatencySamples();
     latency += midi.getLatencySamples();
     latency += master.getLatencySamples();   // performance-budget.md 10.6: the limiter's lookahead
                                              // (SPEC-SWEEP EN-95 added the same term; merged to one)
