@@ -38,10 +38,9 @@ void MidiCapture::capture (const juce::MidiBuffer& midi, int64_t blockStartSampl
 
     for (const auto metadata : midi)
     {
-        const auto message = metadata.getMessage();
-        const int size = message.getRawDataSize();
+        const int size = metadata.numBytes;
 
-        if (size <= 0 || size > 3)
+        if (metadata.data == nullptr || size <= 0 || size > 3)
             continue;
 
         const int index = (int) (writeIndex.fetch_add (1, std::memory_order_relaxed) % capacity);
@@ -50,10 +49,8 @@ void MidiCapture::capture (const juce::MidiBuffer& midi, int64_t blockStartSampl
         e.sample = blockStartSample + metadata.samplePosition;
         e.numBytes = size;
 
-        const auto* data = message.getRawData();
-
         for (int i = 0; i < size; ++i)
-            e.bytes[i] = data[i];
+            e.bytes[i] = metadata.data[i];
 
         newestSample.store (e.sample, std::memory_order_relaxed);
 

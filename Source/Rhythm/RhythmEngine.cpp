@@ -1,5 +1,6 @@
 #include "RhythmEngine.h"
 #include "MutedThump.h"   // REALISM-B: string-interaction.md 6
+#include "../Support/BoundedMidi.h"
 
 #include <algorithm>   // std::sort / std::min: GCC does not pull it in transitively (PR #2)
 
@@ -168,7 +169,7 @@ void RhythmEngine::handleMidi (const juce::MidiBuffer& midi, int64_t blockStartS
 {
     for (const auto metadata : midi)
     {
-        const auto message = metadata.getMessage();
+        const auto message = BoundedMidi::inspect (metadata);
         const int64_t when = blockStartSample + metadata.samplePosition;
 
         if (message.isNoteOn())

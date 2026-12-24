@@ -1,6 +1,7 @@
 #include "MidiInterpreter.h"
 #include "../../DSP/String/Harmonics.h"
 #include "../../Rhythm/MutedThump.h"
+#include "../../Support/BoundedMidi.h"
 
 #include <algorithm>
 
@@ -344,7 +345,7 @@ void MidiInterpreter::processBlock (const juce::MidiBuffer& midi,
 
     for (const auto metadata : midi)
     {
-        const auto message = metadata.getMessage();
+        const auto message = BoundedMidi::inspect (metadata);
         const int offset = juce::jlimit (0, juce::jmax (0, numSamples - 1), metadata.samplePosition);
         const int64_t timestamp = blockStartSample + offset;
         const int channel = message.getChannel();
@@ -360,7 +361,7 @@ void MidiInterpreter::processBlock (const juce::MidiBuffer& midi,
 
             if (message.isNoteOff())
                 for (const auto other : midi)
-                    if (other.samplePosition == metadata.samplePosition && other.getMessage().isNoteOn())
+                    if (other.samplePosition == metadata.samplePosition && BoundedMidi::inspect (other).isNoteOn())
                         offSharesNoteOn = true;
 
             if (message.isPitchWheel())

@@ -12,6 +12,8 @@
     Audio thread only: fixed storage, no allocation.
 */
 
+#include "../Support/BoundedMidi.h"
+
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <array>
 
@@ -29,7 +31,7 @@ public:
     {
         for (const auto metadata : midi)
         {
-            const auto message = metadata.getMessage();
+            const auto message = BoundedMidi::inspect (metadata);
             const double t = blockStartSeconds + metadata.samplePosition / juce::jmax (1.0, sampleRate);
 
             if (message.isMidiStart() || message.isMidiContinue() || message.isMidiStop())

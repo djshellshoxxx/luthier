@@ -1789,7 +1789,7 @@ void LuthierAudioProcessor::processSlice (juce::AudioBuffer<float>& buffer, juce
 
     for (const auto metadata : midiMessages)
     {
-        const auto m = metadata.getMessage();
+        const auto m = BoundedMidi::inspect (metadata);
 
         if (m.isNoteOn())                                   { ++previewHeldNotes; previewLiveNoteOn = true; }
         else if (m.isNoteOff())                             previewHeldNotes = juce::jmax (0, previewHeldNotes - 1);
@@ -2091,7 +2091,7 @@ void LuthierAudioProcessor::processSlice (juce::AudioBuffer<float>& buffer, juce
     if (jamOn)
     {
         for (const auto metadata : midiMessages)
-            if (metadata.getMessage().isNoteOnOrOff() || metadata.getMessage().isAllNotesOff())
+            if (const auto m = BoundedMidi::inspect (metadata); m.isNoteOnOrOff() || m.isAllNotesOff())
                 BoundedMidi::add (jamNotes, metadata.data, metadata.numBytes, metadata.samplePosition);
 
         if (practicePanelOpen)

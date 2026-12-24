@@ -1,0 +1,340 @@
+/*  The processor's MIDI and transport intake: SysEx without the heap, Bank
+    Select with Program Change, oversized host blocks on the song's timeline,
+    host bypass, and which clock the modulation follows. */
+
+#include "TestFramework.h"
+
+#include "PresetFolderTestSupport.h"
+#include "../PluginProcessor.h"
+#include "../ReferencePedals/BoardModel.h"
+#include "../ReferencePedals/PedalRegistry.h"
+#include "../Rhythm/Patterns.h"
+#include "../Support/ThreadProbe.h"
+
+#include <cstdlib>
+#include <map>
+#include <memory>
+#include <thread>
+
+/*  CircuitTests.cpp counts operator new. JUCE calls std::malloc directly for a
+    MidiMessage longer than a pointer, which that counter cannot see, so this
+    one sits underneath it. glibc only, and not under a sanitizer that replaces
+    the allocator itself. */
+#if defined (__has_feature)
+ #if __has_feature (address_sanitizer) || __has_feature (thread_sanitizer) || __has_feature (memory_sanitizer)
+  #define LUTHIER_SANITIZER_OWNS_MALLOC 1
+ #endif
+#endif
+#if defined (__SANITIZE_ADDRESS__) || defined (__SANITIZE_THREAD__)
+ #define LUTHIER_SANITIZER_OWNS_MALLOC 1
+#endif
+
+#if defined (__GLIBC__) && ! defined (LUTHIER_SANITIZER_OWNS_MALLOC)
+ #define LUTHIER_MALLOC_COUNTED 1
+
+namespace
+{
+    thread_local bool countHeapCalls = false;
+    thread_local long heapCalls = 0;
+}
+
+extern "C"
+{
+    void* __libc_malloc (std::size_t);
+    void* __libc_calloc (std::size_t, std::size_t);
+    void* __libc_realloc (void*, std::size_t);
+
+    void* malloc (std::size_t size) noexcept
+    {
+        if (countHeapCalls)
+            ++heapCalls;
+
+        return __libc_malloc (size);
+    }
+
+    void* calloc (std::size_t count, std::size_t size) noexcept
+    {
+        if (countHeapCalls)
+            ++heapCalls;
+
+        return __libc_calloc (count, size);
+    }
+
+    void* realloc (void* p, std::size_t size) noexcept
+    {
+        if (countHeapCalls)
+            ++heapCalls;
+
+        return __libc_realloc (p, size);
+    }
+}
+#endif
+
+namespace luthier::tests
+{
+    long allocationsOnThisThread() noexcept;
+}
+
+using namespace luthier;
+using namespace luthier::tests;
+
+namespace
+{
+    constexpr double kSr = 48000.0;
+    constexpr int kSamplesPerBeat = 24000;   // 120 bpm at 48 kHz
+
+    void setPlain (LuthierAudioProcessor& p, const char* id, float value)
+    {
+        auto* parameter = p.getState().getParameter (id);
+        parameter->setValueNotifyingHost (parameter->convertTo0to1 (value));
+    }
+
+    float gainOf (LuthierAudioProcessor& p) { return p.getState().getParameter (ParamIDs::ampGain)->getValue(); }
+
+    void setGain (LuthierAudioProcessor& p, float normalised)
+    {
+        p.getState().getParameter (ParamIDs::ampGain)->setValueNotifyingHost (normalised);
+    }
+
+    /** A processor whose channel 1 plays string 0, with one host MIDI buffer
+        that has a declared capacity, as a wrapper's has. */
+    struct Rig
+    {
+        std::unique_ptr<LuthierAudioProcessor> processor = std::make_unique<LuthierAudioProcessor>();
+        juce::AudioBuffer<float> audio;
+        juce::MidiBuffer midi;
+        float peak = 0.0f;
+
+        explicit Rig (int frames = 256) : audio (2, frames)
+        {
+            setPlain (*processor, ParamIDs::macroHumanize, 0.0f);
+            setPlain (*processor, ParamIDs::playingMode, 2.0f);
+            processor->getParameterBridge().applyAllNow();
+            processor->prepareToPlay (kSr, frames);
+            processor->reserveMidiOutputBuffer (midi);
+        }
+
+        ~Rig()
+        {
+            processor->setPlayHead (nullptr);
+            processor->releaseResources();
+        }
+
+        void block()
+        {
+            audio.clear();
+            processor->processBlock (audio, midi);
+            peak = audio.getMagnitude (0, audio.getNumSamples());
+        }
+
+        void run (int blocks)
+        {
+            for (int i = 0; i < blocks; ++i)
+            {
+                midi.clear();
+                block();
+            }
+        }
+
+        void bypassed()
+        {
+            processor->processBlockBypassed (audio, midi);
+        }
+
+        int note() const { return processor->getEngine().getStringMidiNote (0); }
+    };
+
+    template <typename Fn>
+    long allocationsDuring (Fn&& fn)
+    {
+        const long before = allocationsOnThisThread();
+        fn();
+        return allocationsOnThisThread() - before;
+    }
+
+    /** Holds the engine's structural lock on another thread for the scope. */
+    struct EngineLockHeld
+    {
+        explicit EngineLockHeld (LuthierAudioProcessor& p)
+            : owner ([this, &p]
+              {
+                  const juce::ScopedLock guard (p.getParameterBridge().getEngineLock());
+                  locked.signal();
+                  unlock.wait (10000);
+              })
+        {
+            acquired = locked.wait (5000);
+        }
+
+        ~EngineLockHeld() { unlock.signal(); owner.join(); }
+
+        bool acquired = false;
+        juce::WaitableEvent locked, unlock;
+        std::thread owner;
+    };
+
+    /** The song's position at the host block's first sample, as a host gives it. */
+    struct SongHead : juce::AudioPlayHead
+    {
+        int64_t position = 0;
+        bool playing = true, givesTempo = true;
+
+        double ppq() const { return 4.0 + (double) position / kSamplesPerBeat; }
+
+        juce::Optional<PositionInfo> getPosition() const override
+        {
+            PositionInfo info;
+            info.setIsPlaying (playing);
+            if (givesTempo)
+                info.setBpm (120.0);
+            info.setPpqPosition (ppq());
+            info.setTimeInSeconds ((double) position / kSr);
+            info.setTimeSignature (juce::AudioPlayHead::TimeSignature { 4, 4 });
+            return info;
+        }
+    };
+
+    /** Down-strums on every beat, exactly in time. */
+    void strumQuarters (RhythmEngine& rhythm)
+    {
+        RhythmPattern pattern;
+        pattern.setKind (RhythmPattern::Kind::strum);
+        pattern.setSubdivision (Subdivision::sixteenth);
+        pattern.setLength (16);
+        pattern.setSwing (0.5);
+
+        for (int i = 0; i < 16; ++i)
+        {
+            StrumStep step;
+            step.type = i % 4 == 0 ? StrumType::down : StrumType::rest;
+            step.dynamic = 1.0;
+            step.stringMask = 0x0fff;
+            pattern.setStrumStep (i, step);
+        }
+
+        RhythmHumanise exact;
+        exact.timingMs = exact.velocityPercent = exact.amount = 0.0;
+        rhythm.setHumanise (exact);
+        rhythm.setSeed (1);
+        rhythm.setPattern (pattern);
+        rhythm.setEnabled (true);
+    }
+
+    /** Runs the processor's message-thread timer until `done`, for at most 2 s. */
+    template <typename Fn>
+    bool serviceTimerUntil (Fn&& done)
+    {
+        for (int i = 0; i < 80; ++i)
+        {
+            juce::Thread::sleep (25);
+            juce::Timer::callPendingTimersSynchronously();
+
+            if (done())
+                return true;
+        }
+
+        return false;
+    }
+}
+
+//==============================================================================
+#if LUTHIER_MALLOC_COUNTED
+/*  A SysEx longer than a pointer is a malloc in juce::MidiMessage, and every
+    audio-thread loop over the raw stream used to build one. */
+LUTHIER_TEST (MidiIntake, longSysExNeverReachesTheHeapOnTheAudioThread)
+{
+    // The counter itself, on the call the audio thread must not make.
+    {
+        juce::MidiBuffer one;
+        std::vector<juce::uint8> bytes (64, 1);
+        bytes.front() = 0xf0;
+        bytes.back() = 0xf7;
+        one.addEvent (bytes.data(), (int) bytes.size(), 0);
+
+        const long before = heapCalls;
+        countHeapCalls = true;
+        for (const auto metadata : one)
+            juce::ignoreUnused (metadata.getMessage().getRawDataSize());
+        countHeapCalls = false;
+        CHECK_MSG (heapCalls > before, "the malloc counter is not in the link, so this proves nothing");
+    }
+
+    Rig rig;
+    auto& p = *rig.processor;
+
+    // Every reader of the stream: the band, the drawer's trainers, the rhythm
+    // engine, the MIDI capture and the MIDI-out echo.
+    setPlain (p, ParamIDs::jamEnabled, 1.0f);
+    p.setPracticePanelOpen (true);
+    p.getEngine().getRhythmEngine().setEnabled (true);
+    p.getMidiCapture().setEnabled (true);
+    MidiOutConfig config;
+    config.enabled = config.passThrough = true;
+    p.getRouting().setMidiOutConfig (config);
+
+    rig.midi.addEvent (juce::MidiMessage::noteOn (1, 45, (juce::uint8) 100), 0);
+    rig.block();
+    rig.run (20);
+
+    for (const int size : { 15, 64, 512, 1024 })
+    {
+        std::vector<juce::uint8> sysEx ((size_t) size, 0x11);
+        sysEx.front() = 0xf0;
+        sysEx[1] = 0x7d;
+        sysEx.back() = 0xf7;
+
+        const long before = heapCalls;
+
+        for (int b = 0; b < 12; ++b)
+        {
+            rig.midi.clear();
+            rig.midi.addEvent (juce::MidiMessage::noteOff (1, 45 + (b + 11) % 12), 7);
+            rig.midi.addEvent (sysEx.data(), size, 7);
+            rig.midi.addEvent (juce::MidiMessage::noteOn (1, 45 + b, (juce::uint8) 100), 7);
+            rig.midi.addEvent (sysEx.data(), size, 90);
+            rig.audio.clear();
+
+            countHeapCalls = true;
+            p.processBlock (rig.audio, rig.midi);
+            countHeapCalls = false;
+        }
+
+        CHECK_MSG (heapCalls == before, juce::String (heapCalls - before) + " heap calls for 24 SysEx events of "
+                                          + juce::String (size) + " bytes");
+    }
+}
+#endif
+
+/*  The capture keeps short channel messages. A long SysEx leaves nothing, not
+    even a two-byte stand-in. */
+LUTHIER_TEST (MidiIntake, captureKeepsShortMessagesAndNoTraceOfALongSysEx)
+{
+    MidiCapture capture;
+    capture.prepare (kSr, 60.0);
+    capture.setEnabled (true);
+
+    const juce::uint8 sysEx[] = { 0xf0, 0x7d, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0xf7 };
+    juce::MidiBuffer midi;
+    midi.addEvent (juce::MidiMessage::noteOn (3, 61, (juce::uint8) 90), 5);
+    midi.addEvent (sysEx, (int) sizeof (sysEx), 6);
+    midi.addEvent (juce::MidiMessage::programChange (3, 9), 7);
+    capture.capture (midi, 1000);
+
+    CHECK_MSG (capture.getEventCount() == 2, juce::String (capture.getEventCount()) + " events captured");
+
+    const auto file = capture.buildMidiFile (120.0);
+    bool sawNote = false, sawProgram = false, sawSysEx = false;
+
+    for (int t = 0; t < file.getNumTracks(); ++t)
+        for (const auto* holder : *file.getTrack (t))
+        {
+            const auto& m = holder->message;
+            sawNote = sawNote || (m.isNoteOn() && m.getChannel() == 3 && m.getNoteNumber() == 61 && m.getVelocity() == 90);
+            sawProgram = sawProgram || (m.isProgramChange() && m.getProgramChangeNumber() == 9);
+            sawSysEx = sawSysEx || m.isSysEx();
+        }
+
+    CHECK (sawNote);
+    CHECK (sawProgram);
+    CHECK (! sawSysEx);
+}
