@@ -224,6 +224,63 @@ LUTHIER_TEST (EngineRenderContinuity, theFadeAfterAStructuralChangeWaitsForTheSe
     processor.releaseResources();
 }
 
+/*  The wait for the fade out is 60 ms, shorter than one 4096-sample callback at 44.1 kHz.
+    A change that goes ahead without its fade must still not step the output. */
+LUTHIER_TEST (EngineRenderContinuity, aChangeWithoutItsFadeOutDoesNotStepTheOutput)
+{
+    LuthierAudioProcessor processor;
+    processor.prepareToPlay (48000.0, 512);
+    juce::MidiBuffer midi = chordNoteOns();
+    juce::AudioBuffer<float> audio (2, 512);
+    const auto render = [&]
+    {
+        audio.clear();
+        processor.processBlock (audio, midi);
+        midi.clear();
+    };
+    auto& bridge = processor.getParameterBridge();
+
+    // The next block comes while the change is still being made, or once it is done.
+    for (const bool changeDone : { false, true })
+    {
+        for (int block = 0; block < 20; ++block)
+            render();
+        for (int block = 0; block < 200 && std::abs (audio.getSample (0, 511)) < 0.02f; ++block)
+            render();
+        const float last = audio.getSample (0, 511);
+        CHECK_MSG (std::abs (last) >= 0.02f, "the chord is too quiet to test with");
+
+        std::thread message ([&]
+        {
+            bridge.beforeStructuralChange();   // no callback comes: the wait runs out
+            processor.getEngine().reset();
+            if (changeDone)
+                bridge.afterStructuralChange();
+        });
+        message.join();
+
+        render();
+        CHECK_NEAR (audio.getSample (0, 0), last, 0.02f * std::abs (last));
+        float steepest = 0.0f;
+        for (int i = 1; i < 512; ++i)
+            steepest = juce::jmax (steepest, std::abs (audio.getSample (0, i) - audio.getSample (0, i - 1)));
+        CHECK (steepest <= 0.02f * std::abs (last));
+
+        if (! changeDone)
+        {
+            render();
+            CHECK_NEAR (audio.getMagnitude (0, 512), 0.0f, 1.0e-6f);
+            bridge.afterStructuralChange();
+        }
+
+        midi = chordNoteOns();   // and the guitar comes back
+        for (int block = 0; block < 20; ++block)
+            render();
+        CHECK (audio.getMagnitude (0, 512) > 1.0e-2f);
+    }
+    processor.releaseResources();
+}
+
 LUTHIER_TEST (EngineRenderContinuity, theEngineSwapFadeWaitsForTheSeam)
 {
     LuthierEngine engine;

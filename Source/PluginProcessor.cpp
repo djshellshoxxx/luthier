@@ -406,6 +406,9 @@ void LuthierAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
     declickState.store (declickIdle, std::memory_order_release);
     declickGain = 1.0f;
     declickHold = -1;
+    declickTail = 0;
+    declickLast.assign ((size_t) juce::jmax (0, getTotalNumOutputChannels()), 0.0f);
+    declickAnchor = declickLast;
 
     // SPEC-SWEEP (UW-5): commands the message thread queued for the audio
     // thread (a panic from Reset, a string mute or detune) are applied now,
@@ -1615,66 +1618,93 @@ void LuthierAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
 //==============================================================================
 void LuthierAudioProcessor::applyDeclick (juce::AudioBuffer<float>& buffer) noexcept
 {
-    const int state = declickState.load (std::memory_order_acquire);
+    const int n = buffer.getNumSamples();
+    const int channels = juce::jmin (getTotalNumOutputChannels(), buffer.getNumChannels(), (int) declickLast.size());
 
-    if (state == declickIdle)
+    if (n <= 0)
         return;
 
+    // Read before the state: a change that starts and ends between the two reads is
+    // then still new to the next block.
+    const auto epoch = declickEpoch.load (std::memory_order_acquire);
+
+    if (const int state = declickState.load (std::memory_order_acquire); state != declickIdle)
+        fadeAroundStructuralChange (buffer, state, channels);
+    else
+        declickEpochSeen = epoch;   // a change made while nothing was rendering needs no fade
+
+    for (int ch = 0; ch < channels; ++ch)
+        declickLast[(size_t) ch] = buffer.getSample (ch, n - 1);
+}
+
+void LuthierAudioProcessor::fadeAroundStructuralChange (juce::AudioBuffer<float>& buffer, int state, int channels) noexcept
+{
     const int n = buffer.getNumSamples();
-    const int channels = getTotalNumOutputChannels();
 
     // 5 ms out: long enough to hide a cut mid-cycle, short enough that a
     // preset switch still feels immediate.
+    const int tailLength = juce::jmax (1, juce::roundToInt (0.005 * currentSampleRate));
     const float step = 1.0f / (float) juce::jmax (1.0, 0.005 * currentSampleRate);
     const float stepIn = 1.0f / (float) juce::jmax (1.0, EngineRenderContinuity::kFadeAfterSeamSeconds * currentSampleRate);
 
     // A new epoch is a change whose fade out no block was there to see.
     const auto epoch = declickEpoch.load (std::memory_order_acquire);
-
-    if (state != declickFadingIn || epoch != declickEpochSeen)
-        declickHold = -1;
-
+    const bool newChange = epoch != declickEpochSeen;
     declickEpochSeen = epoch;
+
+    const bool out = state == declickFadingOut;
+    const bool in = state == declickFadingIn;
+
+    if (! in || newChange)
+        declickHold = -1;
 
     if (state == declickSilent)
     {
         declickGain = 0.0f;
+        declickTail = 0;
 
-        for (int ch = 0; ch < juce::jmin (channels, buffer.getNumChannels()); ++ch)
+        for (int ch = 0; ch < channels; ++ch)
             buffer.clear (ch, 0, n);
         return;
     }
 
-    const bool out = (state == declickFadingOut);
-    float g = declickGain;
+    /*  The change went ahead before the fade out was finished: this block may already
+        carry the new sound, at any level. Fade out what was last heard instead. The
+        state can even be a fade out again, asked for by the change after that one. */
+    if (declickGain > 0.0f && (state == declickCut || newChange))
+    {
+        std::copy (declickLast.begin(), declickLast.end(), declickAnchor.begin());
+        declickTail = tailLength;
+        declickGain = 0.0f;
+    }
 
     /*  The engine's delay lines still hold the sound from before the change, so the
         seam reaches this point one engine latency into the fade in. Stay silent
         until it has passed, then come in quickly, since a note kept meanwhile starts
         right behind it (EngineRenderContinuity does the same for a block the engine
-        missed). A fade out that ran out of time is finished by then. */
-    if (! out && declickHold < 0)
-    {
+        missed). */
+    if (in && declickHold < 0)
         declickHold = engineSeamDelay;
-        declickHoldStep = juce::jmax (step, g / (float) juce::jmax (1, declickHold));
-    }
+
+    float g = declickGain;
 
     for (int i = 0; i < n; ++i)
     {
         if (out)
             g = juce::jmax (0.0f, g - step);
-        else if (declickHold > 0)
+        else if (in && declickHold > 0)
         {
             if (engineContinuity.isRendering())   // the seam only moves on when the engine does
                 --declickHold;
-
-            g = juce::jmax (0.0f, g - declickHoldStep);
         }
-        else
+        else if (in)
             g = juce::jmin (1.0f, g + stepIn);
 
-        for (int ch = 0; ch < juce::jmin (channels, buffer.getNumChannels()); ++ch)
-            buffer.setSample (ch, i, buffer.getSample (ch, i) * g);
+        const float held = (float) declickTail / (float) tailLength;
+        declickTail = juce::jmax (0, declickTail - 1);
+
+        for (int ch = 0; ch < channels; ++ch)
+            buffer.setSample (ch, i, buffer.getSample (ch, i) * g + declickAnchor[(size_t) ch] * held);
     }
 
     declickGain = g;
@@ -1683,9 +1713,9 @@ void LuthierAudioProcessor::applyDeclick (juce::AudioBuffer<float>& buffer) noex
     // asked for the opposite fade meanwhile, and its request must not be lost.
     int expected = state;
 
-    if (out && g <= 0.0f)
+    if (! in && g <= 0.0f && declickTail == 0)
         declickState.compare_exchange_strong (expected, declickSilent, std::memory_order_acq_rel);
-    else if (! out && declickHold == 0 && g >= 1.0f)
+    else if (in && declickHold == 0 && g >= 1.0f && declickTail == 0)
     {
         declickHold = -1;
         declickState.compare_exchange_strong (expected, declickIdle, std::memory_order_acq_rel);
@@ -1713,6 +1743,11 @@ void LuthierAudioProcessor::fadeOutBeforeStructuralChange()
     while (declickState.load (std::memory_order_acquire) == declickFadingOut
            && juce::Time::getMillisecondCounterHiRes() < deadline)
         juce::Thread::sleep (1);
+
+    // Out of time (one 4096-sample callback at 44.1 kHz is 93 ms). The change goes
+    // ahead, so the audio thread must no longer fade the engine's own output.
+    int expected = declickFadingOut;
+    declickState.compare_exchange_strong (expected, declickCut, std::memory_order_acq_rel);
 }
 
 void LuthierAudioProcessor::fadeInAfterStructuralChange()
@@ -1720,12 +1755,12 @@ void LuthierAudioProcessor::fadeInAfterStructuralChange()
     if (--declickDepth > 0)
         return;
 
-    // Silent, or still fading out when the wait timed out (a stalled host). The audio
-    // thread may move from the second to the first meanwhile: try again until it is ours.
+    // Silent, or cut when the wait timed out. The audio thread may move from the
+    // second to the first meanwhile: try again until it is ours.
     declickEpoch.fetch_add (1, std::memory_order_acq_rel);
     int expected = declickState.load (std::memory_order_acquire);
 
-    while ((expected == declickSilent || expected == declickFadingOut)
+    while ((expected == declickSilent || expected == declickCut)
            && ! declickState.compare_exchange_weak (expected, declickFadingIn, std::memory_order_acq_rel))
     {}
 }
