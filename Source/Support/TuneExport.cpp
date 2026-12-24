@@ -291,6 +291,42 @@ namespace
 {
 enum class JamTrackResult { added, unavailable, ioError };
 
+/*  Moves each run of the band from its own clock onto the tune's beats, from
+    where its first event sounded in the render. */
+void alignToTune (std::vector<JamCaptureEvent>& events,
+                  const std::vector<std::pair<juce::int64, double>>& tuneAt, int latency, double sampleRate)
+{
+    if (tuneAt.empty())
+        return;
+
+    double offset = 0.0, previous = 0.0;
+    bool newRun = true;
+
+    for (auto& e : events)
+    {
+        newRun = newRun || e.ppq < previous - 4.0 * juce::jmax (1, e.barLengthQuarters);
+        previous = e.ppq;
+
+        if (newRun)
+        {
+            const auto sample = juce::jmax ((juce::int64) 0, (juce::int64) e.sample - latency);
+            auto after = std::upper_bound (tuneAt.begin(), tuneAt.end(), sample,
+                                           [] (juce::int64 s, const auto& at) { return s < at.first; });
+            const auto& at = after == tuneAt.begin() ? *after : *std::prev (after);
+            const double samplesPerBeat = 60.0 * sampleRate / juce::jmax (1.0, e.bpm);
+            offset = at.second + (double) (sample - at.first) / samplesPerBeat - e.ppq;
+
+            // On the tune's clock the two agree; keep the grid exact.
+            if (std::abs (offset) < 0.05)
+                offset = 0.0;
+
+            newRun = false;
+        }
+
+        e.ppq += offset;
+    }
+}
+
 JamTrackResult appendJamTracksToFile (const juce::MemoryBlock& pluginState, const juce::File& midiFile,
                                       juce::String& error, double sampleRate)
 {
@@ -355,20 +391,37 @@ JamTrackResult appendJamTracksToFile (const juce::MemoryBlock& pluginState, cons
     juce::AudioBuffer<float> block (juce::jmax (2, processor->getTotalNumOutputChannels()), blockSize);
     const auto total = (juce::int64) std::ceil ((seconds + 2.0) * sampleRate);   // room for the ending
 
+    // The ring holds far less than a long tune, so it is drained as it fills.
+    auto& capture = processor->getJam().getCapture();
+    std::vector<JamCaptureEvent> events;
+    uint64_t drained = capture.getNumWritten();
+
+    // Where the tune was at each block's start: the band may run its own clock.
+    std::vector<std::pair<juce::int64, double>> tuneAt;
+
     for (juce::int64 position = 0; position < total; position += blockSize)
     {
         processor->serviceTune();
         processor->serviceJam();
+
+        if (player.isPlaying())
+            tuneAt.emplace_back (position, player.getPositionPpq());
+
         block.clear();
         juce::MidiBuffer midi;
         processor->processBlock (block, midi);
+
+        if (capture.getNumWritten() - drained >= JamCapture::kCapacity / 2)
+            drained = capture.appendSince (drained, events);
     }
 
-    const auto events = processor->getJam().getCapture().copyLastBars (0);
+    capture.appendSince (drained, events);
+    alignToTune (events, tuneAt, processor->getLatencySamples(), sampleRate);
     processor->releaseResources();
 
     JamMidiExportOptions options;
     options.bars = 0;
+    options.keepPosition = true;
     options.ticksPerQuarter = juce::jmax (1, (int) file.getTimeFormat());
     const auto cfg = processor->getRouting().getMidiOutConfig();
     options.drumChannel = cfg.jamDrumChannel;

@@ -88,6 +88,19 @@ public:
         return out;
     }
 
+    /** Appends what was written from `index` on (getNumWritten()'s count), for
+        a reader that keeps pace with the writer, and returns the new index. */
+    uint64_t appendSince (uint64_t index, std::vector<JamCaptureEvent>& out) const
+    {
+        const auto end = written.load (std::memory_order_acquire);
+        const auto held = end > (uint64_t) kCapacity ? end - (uint64_t) kCapacity : (uint64_t) 0;
+
+        for (auto i = juce::jmax (held, index > end ? (uint64_t) 0 : index); i < end; ++i)
+            out.push_back (ring[(size_t) (i % kCapacity)]);
+
+        return end;
+    }
+
     uint64_t getNumWritten() const noexcept { return written.load (std::memory_order_acquire); }
 
 private:
