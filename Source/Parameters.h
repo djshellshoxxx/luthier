@@ -842,6 +842,9 @@ public:
     void setAuditionValue (const juce::String& id, float plain) noexcept;
     void clearAuditionValues() noexcept;
 
+    /** The body controls, as value() has them, into `cfg`. */
+    void readBodyDimensions (BodyConfig& cfg) const noexcept;
+
     /** A preset has just written its pedal types AND their parameters: build
         those pedals keeping the parameters. The structural path otherwise
         writes a new pedal's defaults over its parameters - right for a pedal
@@ -923,7 +926,6 @@ private:
         message thread's timer rate and only once one has moved by enough to
         hear. They can be modulated: an LFO would otherwise ask every block. */
     void followBodyControls();
-    void readBodyDimensions (BodyConfig& cfg) const noexcept;
 
     /** Reads every structural selection into its cache; true if any moved. */
     bool readStructuralValues() noexcept;

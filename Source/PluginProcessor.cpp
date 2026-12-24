@@ -923,6 +923,7 @@ bool LuthierAudioProcessor::loadGuitarForType (GuitarType type)
     {
         partsGuitarLoaded = false;
         loadedGuitarKey.clear();
+        bridge.clearAuditionValues();   // a part being tried on went with its guitar
     }
 
     if (! pendingGuitarKeep.isEmpty())
@@ -1274,7 +1275,9 @@ void LuthierAudioProcessor::applyGuitar (const WorkshopGuitar& guitar, GuitarTyp
 
     if (! deferGuitarEngineBuild)
     {
-        if (! engine.swapPartsAtBlockBoundary (derived, standsFor))
+        const auto played = bodyAsPlayed (derived.body, writeParameters);
+
+        if (! engine.swapPartsAtBlockBoundary (derived, standsFor, &played))
         {
             park.emplace (engine);
             engine.applyWorkshopGuitar (derived, standsFor);
@@ -1336,6 +1339,7 @@ void LuthierAudioProcessor::applyGuitar (const WorkshopGuitar& guitar, GuitarTyp
 void LuthierAudioProcessor::applyCurrentGuitarToEngine()
 {
     deferGuitarEngineBuild = false;
+    bridge.clearAuditionValues();   // the committed guitar, with nothing tried on
 
     if (partsGuitarLoaded)
         engine.applyWorkshopGuitar (mapSpec (currentGuitar), partsGuitarStandsFor);
@@ -1398,6 +1402,41 @@ juce::StringArray LuthierAudioProcessor::takeGuitarNotices()
     return out;
 }
 
+BodyConfig LuthierAudioProcessor::bodyAsPlayed (const BodyConfig& parts, bool written) const
+{
+    auto body = parts;
+    bridge.readBodyDimensions (body);
+
+    if (! written)
+        return body;
+
+    // writeGuitarParameters' body, before it is written.
+    auto hold = [this] (const char* id, double plain, double& out)
+    {
+        if (! guitarPartsWin && guitarLoadKeepsHostWrites && bridge.writtenSinceGuitarType (id))
+            return;
+
+        if (auto* p = apvts.getParameter (id))
+            out = p->convertFrom0to1 (p->convertTo0to1 ((float) plain));
+    };
+
+    hold (ParamIDs::bodyWidth, parts.scaleWidth, body.scaleWidth);
+    hold (ParamIDs::bodyDepth, parts.scaleDepth, body.scaleDepth);
+    hold (ParamIDs::bodyAge, parts.age, body.age);
+    hold (ParamIDs::bodyTopThick, topThicknessToWrite (parts), body.topThicknessMm);
+    return body;
+}
+
+double LuthierAudioProcessor::topThicknessToWrite (const BodyConfig& body) const
+{
+    // A guitar with no top part has the stock top, not the last guitar's.
+    if (body.topThicknessMm > 0.0)
+        return body.topThicknessMm;
+
+    auto* top = apvts.getParameter (ParamIDs::bodyTopThick);
+    return top != nullptr ? (double) top->convertFrom0to1 (Parameters::referenceDefault (*top)) : 0.0;
+}
+
 void LuthierAudioProcessor::writeGuitarParameters (const DerivedAcoustics& d, bool forAudition)
 {
     /*  Parts are the instrument; the parameters that overlap them are live
@@ -1456,12 +1495,7 @@ void LuthierAudioProcessor::writeGuitarParameters (const DerivedAcoustics& d, bo
     write (ParamIDs::bodyWidth, d.body.scaleWidth);
     write (ParamIDs::bodyDepth, d.body.scaleDepth);
     write (ParamIDs::bodyAge, d.body.age);
-
-    // A guitar with no top part has the stock top, not the last guitar's.
-    if (auto* top = apvts.getParameter (ParamIDs::bodyTopThick))
-        write (ParamIDs::bodyTopThick, d.body.topThicknessMm > 0.0
-                                         ? d.body.topThicknessMm
-                                         : (double) top->convertFrom0to1 (Parameters::referenceDefault (*top)));
+    write (ParamIDs::bodyTopThick, topThicknessToWrite (d.body));
 
     for (int slot = 0; slot < juce::jmin (3, d.numPickups); ++slot)
     {

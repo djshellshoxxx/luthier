@@ -245,8 +245,10 @@ public:
         those, when no audio thread is running elsewhere (the change is then
         simply applied by applyWorkshopGuitar), or when the audio thread did
         not take it within 250 ms. The caller then uses applyWorkshopGuitar.
-        Message thread; waits for the block boundary, bounded. */
-    bool swapPartsAtBlockBoundary (const DerivedAcoustics& derived, GuitarType standsFor = GuitarType::Custom);
+        `played` is the body to sound, where the controls make it another than
+        the parts' own. Message thread; waits for the block boundary, bounded. */
+    bool swapPartsAtBlockBoundary (const DerivedAcoustics& derived, GuitarType standsFor = GuitarType::Custom,
+                                   const BodyConfig* played = nullptr);
 
     /** Whether a swap from the current guitar to `derived` keeps its structure (above). */
     bool partSwapKeepsStructure (const DerivedAcoustics& derived) const;
@@ -1201,6 +1203,7 @@ private:
     {
         DerivedAcoustics derived;
         GuitarType standsFor = GuitarType::Custom;
+        BodyConfig played;
     };
 
     std::atomic<PendingPartSwap*> pendingPartSwap { nullptr };

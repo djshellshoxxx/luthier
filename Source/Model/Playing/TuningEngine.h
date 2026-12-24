@@ -176,6 +176,7 @@ public:
         Called on preset load and from the "retune" button. Persisted so a preset
         sounds the same every time it is opened. */
     void randomiseRealismDetune (double maxCents, uint64_t seed) noexcept;
+    double getRealismDetuneLimit() const noexcept { return realismDetuneLimit; }
 
     /** Enables the slow drift that models a guitar going out of tune. */
     void setDriftEnabled (bool enabled, double maxCents = 5.0) noexcept;
@@ -248,6 +249,7 @@ private:
 
     TuningPreset currentPreset = TuningPreset::Standard;
 
+    double realismDetuneLimit = 0.0;
     bool   driftEnabled = false;
     double driftMaxCents = 5.0;
     int    driftCounter = 0;

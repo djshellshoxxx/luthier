@@ -2668,6 +2668,8 @@ void ParameterBridge::applyOverGuitar()
     if (edition::effectiveGuitarIndex ((int) value (ParamIDs::guitarType)) != (int) engine.getGuitarType())
         return;
 
+    // The parts have just put the guitar in its own tuning. Nobody retuned it.
+    engine.getStabilityModel().beginStructuralApply();
     applyToEngine();
     applyStructural();
     structuralPending.store (false);
@@ -2715,10 +2717,15 @@ void ParameterBridge::applyStructural()
     {
         const auto type = (GuitarType) juce::jlimit (0, (int) GuitarType::NumTypes - 1, effectiveGuitar);
 
-        if (onLoadGuitarType != nullptr && onLoadGuitarType (type))
-            readStructuralValues();   // the guitar's parts are in the parameters now
-        else
+        // A new guitar's own tuning on the way to the player's is no retune.
+        engine.getStabilityModel().beginStructuralApply();
+
+        if (onLoadGuitarType == nullptr || ! onLoadGuitarType (type))
             engine.setGuitarType (type);
+
+        // The guitar's parts are in the parameters now, and what was being tried
+        // on the last one is not.
+        readStructuralValues();
     }
 
     engine.setTuningPreset ((TuningPreset) juce::jlimit (0, (int) TuningPreset::NumPresets - 1, lastTuning));

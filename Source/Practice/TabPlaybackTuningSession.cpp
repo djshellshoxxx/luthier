@@ -39,6 +39,9 @@ bool TabPlaybackTuningSession::begin (const ScoreTrack& track, juce::String* rea
     saved.numStrings = currentStrings;
     saved.capoFret = tuning.getCapoFret();
     saved.capoMask = tuning.getCapoStringMask();
+    saved.concertA = tuning.getConcertA();
+    saved.realismDetuneLimit = tuning.getRealismDetuneLimit();
+    saved.driftEnabled = tuning.isDriftEnabled();
 
     for (int s = 0; s < saved.numStrings; ++s)
         saved.strings[(size_t) s] = tuning.getStringTuning (s);
@@ -101,7 +104,21 @@ void TabPlaybackTuningSession::end() noexcept
         tuning.setCapoStringMask (saved.capoMask);
 
         for (int s = 0; s < saved.numStrings; ++s)
-            tuning.setStringTuning (s, saved.strings[(size_t) s]);
+        {
+            auto restored = saved.strings[(size_t) s];
+            const auto now = tuning.getStringTuning (s);
+
+            restored.openFrequencyHz *= tuning.getConcertA() / saved.concertA;
+            restored.intonationSlope = now.intonationSlope;
+
+            if (! juce::exactlyEqual (tuning.getRealismDetuneLimit(), saved.realismDetuneLimit))
+                restored.realismDetuneCents = now.realismDetuneCents;
+
+            if (saved.driftEnabled && ! tuning.isDriftEnabled())
+                restored.driftCents = 0.0;
+
+            tuning.setStringTuning (s, restored);
+        }
 
         engine.refreshStringPhysics();
 

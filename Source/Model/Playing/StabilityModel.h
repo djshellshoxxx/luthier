@@ -139,6 +139,9 @@ public:
         not events (they are the preset's tuning, not a retune of this one)
         until endStructuralApply(). Message thread. */
     void beginPresetLoad (StringAge age) noexcept;
+
+    /** The same for a guitar being rebuilt, which keeps every offset. */
+    void beginStructuralApply() noexcept { suppressTuningEvents.store (true, std::memory_order_release); }
     void endStructuralApply() noexcept { suppressTuningEvents.store (false, std::memory_order_release); }
 
     //==========================================================================

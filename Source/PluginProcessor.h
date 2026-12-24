@@ -1105,6 +1105,11 @@ private:
     void applyCurrentGuitarToEngine();
     /** `forAudition` hands the values to the bridge alone; no parameter moves. */
     void writeGuitarParameters (const DerivedAcoustics& derived, bool forAudition = false);
+
+    /** `parts` at the size, thickness and age the controls have, or will have once
+        writeGuitarParameters has put the parts' own in them (`written`). */
+    BodyConfig bodyAsPlayed (const BodyConfig& parts, bool written) const;
+    double topThicknessToWrite (const BodyConfig& body) const;
     bool guitarLoadKeepsHostWrites = false;   ///< only a type load defers to the host's writes
 
     /** strum-dynamics 4 / bass-techniques 8: moves the strum parameters still on

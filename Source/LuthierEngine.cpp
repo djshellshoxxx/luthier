@@ -537,7 +537,7 @@ bool LuthierEngine::partSwapKeepsStructure (const DerivedAcoustics& d) const
     return IrLibrary::findBodyIr (partsBody) == IrLibrary::findBodyIr (d.body);
 }
 
-bool LuthierEngine::swapPartsAtBlockBoundary (const DerivedAcoustics& d, GuitarType standsFor)
+bool LuthierEngine::swapPartsAtBlockBoundary (const DerivedAcoustics& d, GuitarType standsFor, const BodyConfig* played)
 {
     if (structuralDepth > 0 || ! isAudioRunningElsewhere() || ! partSwapKeepsStructure (d))
         return false;
@@ -549,9 +549,10 @@ bool LuthierEngine::swapPartsAtBlockBoundary (const DerivedAcoustics& d, GuitarT
     // before the swap is published. applyPartSwapLive then only adopts it (a
     // bounded copy, no lock, no allocation) at the block boundary. The handoff's
     // release store below publishes the staged bank to the audio thread.
-    body.stageBodyConfig (d.body);
+    const auto& staged = played != nullptr ? *played : d.body;
+    body.stageBodyConfig (staged);
 
-    auto* swap = new PendingPartSwap { d, standsFor };
+    auto* swap = new PendingPartSwap { d, standsFor, staged };
     delete pendingPartSwap.exchange (swap, std::memory_order_acq_rel);   // one never taken
 
     // The block boundary: bounded, like the park, so a stalled host cannot hang the UI.
@@ -650,7 +651,7 @@ void LuthierEngine::applyPartSwapLive (const PendingPartSwap& swap) noexcept
 
     // CODEX-RTSAFETY P0: adopt the bank stageBodyConfig already built on the
     // message thread. No rebuild, lock or allocation on the audio thread here.
-    body.commitStagedConfig (partsBody);
+    body.commitStagedConfig (swap.played);
     body.setAmount (bodyAmount);
 
     for (int i = 0; i < PickupEngine::kMaxPickups; ++i)
