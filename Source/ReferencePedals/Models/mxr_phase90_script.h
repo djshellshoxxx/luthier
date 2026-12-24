@@ -41,7 +41,7 @@ private:
     double lastSpeed=-1,lastVariant=-1,cachedRate=1;int coefficientClock=0;
     double sr=48000,triangle[2]{.5,.5},feedback[2]{},engage=1;
     uint32_t seed=1;
-    bool enabled=false;
+    bool enabled=false,speedJustWritten=false;
     TimeInfo time;
 };
 }
