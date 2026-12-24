@@ -163,3 +163,79 @@ LUTHIER_TEST (WorkshopUiLifetime, inspectorFieldEditorAppliesOnReturnAndDropsOnE
     edit ("7.25", juce::KeyPress::returnKey);
     CHECK (panel.getInspectorLines().joinIntoString ("\n").contains (": 7.25"));
 }
+
+//==============================================================================
+LUTHIER_TEST (WorkshopUiLifetime, keyboardFocusOnAScrollViewportIsVisible)
+{
+    const auto shortcuts = AccessibilitySettings::get().toVar();
+    AccessibilitySettings::get().resetAllShortcuts();
+
+    {
+        LuthierAudioProcessor processor;
+        processor.getUiState().advancedMode = true;
+        auto editor = std::make_unique<LuthierAudioProcessorEditor> (processor);
+        juce::Component host;
+        host.setFocusContainerType (juce::Component::FocusContainerType::keyboardFocusContainer);
+        host.setSize (1400, 800);
+        host.addAndMakeVisible (*editor);
+        editor->setBounds (host.getLocalBounds());
+        host.addToDesktop (juce::ComponentPeer::windowIsTemporary);
+        host.setVisible (true);
+        host.toFront (true);
+        editor->grabKeyboardFocus();
+
+        auto* peer = host.getPeer();
+        auto* advanced = findChildOfType<AdvancedPanel> (*editor);
+        CHECK (peer != nullptr && advanced != nullptr);
+
+        if (peer != nullptr && advanced != nullptr)
+        {
+            // WORKSHOP, the first tab, hides column 3.
+            const int tabBefore = advanced->getWorkspaceTab();
+            CHECK (advanced->setWorkspaceTabNamed ("LIVE"));
+            browser::pumpMessages (30);
+
+            std::vector<ScrollHintViewport*> viewports;
+            collectChildrenOfType (*advanced, viewports);
+            viewports.erase (std::remove_if (viewports.begin(), viewports.end(),
+                                             [] (auto* v) { return ! v->isShowing(); }), viewports.end());
+            CHECK_MSG (viewports.size() == 4, juce::String ((int) viewports.size()) + " viewports showing");
+
+            const juce::KeyPress shiftTab (juce::KeyPress::tabKey, juce::ModifierKeys::shiftModifier, 0);
+            std::set<ScrollHintViewport*> reached;
+
+            // Shift+Tab needs a control to start from: the editor has no sibling to move to.
+            if (auto traverser = editor->createKeyboardFocusTraverser())
+                if (auto all = traverser->getAllComponents (advanced); ! all.empty())
+                    all.back()->grabKeyboardFocus();
+
+            for (int press = 0; press < 2000 && reached.size() < viewports.size(); ++press)
+            {
+                peer->handleKeyPress (shiftTab);
+                browser::pumpMessages (1);
+                auto* viewport = dynamic_cast<ScrollHintViewport*> (juce::Component::getCurrentlyFocusedComponent());
+
+                if (viewport == nullptr || ! reached.insert (viewport).second)
+                    continue;
+
+                // No pumping between the two snapshots: focus is all that differs.
+                const auto focused = digestOf (*viewport);
+                auto& component = static_cast<juce::Component&> (*viewport);
+                editor->grabKeyboardFocus();
+                const auto unfocused = digestOf (*viewport);
+                CHECK_MSG (focused != unfocused, "no ring on viewport " + juce::String ((int) reached.size()));
+
+                // A click in empty column space focuses it too, and must not outline it.
+                viewport->grabKeyboardFocus();
+                component.focusGained (juce::Component::focusChangedByMouseClick);
+                CHECK (digestOf (*viewport) == unfocused);
+            }
+
+            advanced->setWorkspaceTab (tabBefore);
+            CHECK_MSG (reached.size() == viewports.size(),
+                       "Shift+Tab reached " + juce::String ((int) reached.size()) + " viewports");
+        }
+    }
+
+    AccessibilitySettings::get().fromVar (shortcuts);
+}

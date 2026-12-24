@@ -123,6 +123,23 @@ void ScrollHintViewport::visibleAreaChanged (const juce::Rectangle<int>&)
     updateHints();
 }
 
+void ScrollHintViewport::focusGained (FocusChangeType cause)
+{
+    ringWanted = cause != focusChangedByMouseClick;
+    repaint();
+}
+
+void ScrollHintViewport::focusLost (FocusChangeType)
+{
+    repaint();
+}
+
+void ScrollHintViewport::paintOverChildren (juce::Graphics& g)
+{
+    if (ringWanted)
+        LuthierLookAndFeel::drawKeyboardFocusRing (g, *this);
+}
+
 void ScrollHintViewport::viewedComponentChanged (juce::Component* newComponent)
 {
     if (watchedContent != nullptr)
