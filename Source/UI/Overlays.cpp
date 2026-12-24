@@ -901,7 +901,7 @@ void ExportPanel::updateEstimate()
     {
         musicSeconds = AuditionPhrase::getDurationSeconds (
             (AuditionPhrase::Type) juce::jmax (0, phraseBox.getSelectedItemIndex()),
-            processor.getHostTempo());
+            processor.getEffectiveTempo());
     }
 
     const double total = musicSeconds + tailSlider.getValue();
@@ -925,7 +925,7 @@ void ExportPanel::startExport()
     options.tailSeconds = tailSlider.getValue();
     options.normalise = normaliseToggle.getToggleState();
     options.normaliseTargetDb = normaliseTarget.getValue();
-    options.tempoBpm = processor.getHostTempo();
+    options.tempoBpm = processor.getEffectiveTempo();   // as heard: a tapped tempo counts
     options.numChannels = 2;
 
     auto name = fileNameEditor.getText().trim();
@@ -947,6 +947,7 @@ void ExportPanel::startExport()
 
         if (stream.openedOk() && file.readFrom (stream))
         {
+            options.tempoBpm = AudioExporter::tempoFromMidiFile (file, options.tempoBpm);
             file.convertTimestampTicksToSeconds();
 
             for (int t = 0; t < file.getNumTracks(); ++t)
@@ -960,7 +961,7 @@ void ExportPanel::startExport()
     if (sequence.getNumEvents() == 0)
         sequence = AuditionPhrase::build (
             (AuditionPhrase::Type) juce::jmax (0, phraseBox.getSelectedItemIndex()),
-            processor.getHostTempo());
+            options.tempoBpm);
 
     if (sequence.getNumEvents() == 0)
     {
