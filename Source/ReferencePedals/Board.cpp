@@ -146,6 +146,7 @@ void Board::processStereo (double* left, double* right, int n, Placement placeme
     if (standaloneCall) endBlock (impl->emptyMidi);
 }
 int Board::getLatencySamples() const noexcept { return impl->engine.latency(); }
+int Board::getPathLatencySamples() const noexcept { return impl->engine.pathLatency(); }
 bool Board::isActive() const noexcept { return impl->engine.isActive(); }
 void Board::setBoardEnabled (bool value) noexcept { impl->model.apply (cmd::SetBoardEnabled { value }); }
 bool Board::isBoardEnabled() const noexcept { return impl->model.getBoardSettings().enabled; }

@@ -7,6 +7,7 @@
 #include "../DSP/Amp/CabinetEngine.h"
 #include "../DSP/Master/MasterBus.h"
 #include "../LuthierEngine.h"
+#include "../ReferencePedals/BoardModel.h"
 #include "../Support/AudioFileWriter.h"
 #include "../ToneMatch/ToneMatch.h"
 
@@ -382,6 +383,263 @@ LUTHIER_TEST (LatencyAlignment, theBodySlotArrivesWithTheBody)
                                                          + " samples from where it is in Convolution mode (r " + juce::String (strength, 3) + ")");
 }
 
+namespace
+{
+    /** Runs the slot until its response has landed (JUCE loads it on its own
+        thread, then fades it in), so two renders through it can be compared. */
+    void settleSlot (IrSlot& slot, int block)
+    {
+        const std::vector<float> ones ((size_t) block, 1.0f), zeros ((size_t) block, 0.0f);
+        std::vector<float> out ((size_t) block);
+        const double gain = juce::Decibels::decibelsToGain (-0.1);   // the slot's normalized peak
+        int tries = 0;
+
+        do
+        {
+            std::fill (out.begin(), out.end(), 0.0f);
+            slot.processReplacing (ones.data(), out.data(), block);
+            juce::Thread::sleep (1);
+        }
+        while (std::abs (out.back() - gain) > 1.0e-4 && ++tries < 5000);
+
+        for (int i = 0; i < 32; ++i)
+            slot.processReplacing (zeros.data(), out.data(), block);
+    }
+
+    struct SlotRender
+    {
+        GuitarType type = GuitarType::Dreadnought;
+        BodyEngine::Mode mode = BodyEngine::Mode::Convolution;
+        int block = 512;
+        double piezoMic = 0.5, externalMics = 0.0, slotMix = 1.0;
+        bool engaged = true;
+
+        static constexpr int kPluckAt = 32768, kSlideAt = kPluckAt + 8192, kTotal = kPluckAt + 40960;
+        int bodyLatency = 0, afterBody = 0;
+        juce::int64 squeaks = 0;
+
+        /** Three wound strings plucked, then slid up them, straight from the
+            guitar (Wet/Dry at 0); `at` runs before each block. */
+        template <typename At>
+        std::vector<float> run (const ImpulseFile& impulse, At&& at)
+        {
+            IrSlot slot;
+            loadUnitSlot (slot, impulse, block);
+            slot.setEngaged (true);
+            settleSlot (slot, block);
+            slot.setMix (slotMix);
+            slot.setEngaged (engaged);
+
+            LuthierEngine engine;
+            engine.prepare (kSr, block);
+            engine.setGuitarType (type);
+            engine.setBodyIrSlot (&slot);
+
+            const auto ir = unitResponse();
+            engine.getBodyEngine().loadImpulseResponse (ir.data(), (int) ir.size(), kSr);
+            engine.getBodyEngine().setMode (mode);
+            engine.setBodyAmount (1.0);
+            engine.getPickupEngine().setPiezoMicBlend (piezoMic);
+            engine.setAcousticMicMix (externalMics);
+            engine.setOutputMix (0.0);
+
+            SqueakSettings squeak;
+            squeak.amount = squeak.probability = 1.0;
+            squeak.moisture = 0.0;
+            engine.setSqueak (squeak);
+            engine.reset();
+
+            bodyLatency = engine.getBodyEngine().getLatencySamples();
+            afterBody = rigLatency (engine);
+
+            auto play = [&] (double fret, double slideFrom)
+            {
+                for (int string : { 3, 4, 5 })
+                {
+                    NoteOnEvent note;
+                    note.stringIndex = string;
+                    note.fretPosition = fret;
+                    note.velocity = 0.8;
+                    note.pitchHz = engine.getTuningEngine().computeFrequency (string, fret);
+
+                    if (slideFrom > 0.0)
+                    {
+                        note.technique = Technique::Slide;
+                        note.slideFromFret = slideFrom;
+                        note.slideSeconds = 0.15;
+                    }
+
+                    engine.triggerNoteNow (note);
+                }
+            };
+
+            std::vector<float> out;
+            juce::AudioBuffer<float> buffer (2, block);
+            juce::MidiBuffer midi;
+
+            for (int o = 0; o < kTotal; o += block)
+            {
+                at (engine, slot, o);
+                if (o == kPluckAt) play (2.0, 0.0);
+                if (o == kSlideAt) play (7.0, 2.0);
+
+                buffer.clear();
+                engine.processBlock (buffer, midi);
+                out.insert (out.end(), buffer.getReadPointer (0), buffer.getReadPointer (0) + block);
+            }
+
+            squeaks = engine.getPlayingNoise().getPool().getTriggerCount (NoiseClass::squeak);
+            slot.unload();
+            return out;
+        }
+
+        std::vector<float> run (const ImpulseFile& impulse)
+        {
+            return run (impulse, [] (LuthierEngine&, IrSlot&, int) {});
+        }
+    };
+}
+
+LUTHIER_TEST (LatencyAlignment, everyPathOfTheGuitarWaitsForAnEngagedBodySlot)
+{
+    const ImpulseFile impulse;
+
+    struct Case { const char* what; GuitarType type; double piezoMic, externalMics; };
+
+    for (const auto& c : { Case { "the piezo", GuitarType::Dreadnought, 0.0, 0.0 },
+                           Case { "the piezo and the internal mic", GuitarType::Dreadnought, 0.5, 0.0 },
+                           Case { "the internal mic and the squeak in the air", GuitarType::Dreadnought, 1.0, 0.0 },
+                           Case { "the external mics", GuitarType::Dreadnought, 0.5, 1.0 },
+                           Case { "the magnetic pickup", GuitarType::LesPaul, 0.5, 0.0 } })
+    {
+        // The slot replaces either body whole, so the two guitars are the same
+        // but for the convolved one's partition. A path left behind is a
+        // difference.
+        SlotRender modal, convolved;
+        modal.mode = BodyEngine::Mode::Modal;
+
+        for (auto* r : { &modal, &convolved })
+        {
+            r->type = c.type;
+            r->piezoMic = c.piezoMic;
+            r->externalMics = c.externalMics;
+        }
+
+        const auto a = modal.run (impulse), b = convolved.run (impulse);
+        CHECK (modal.bodyLatency == 0 && convolved.bodyLatency == 512);
+        CHECK (modal.squeaks > 0 && modal.squeaks == convolved.squeaks);
+
+        const float peak = arrivalOf (a).peak;
+        float worst = 0.0f;
+
+        for (size_t i = 0; i + 512 < a.size(); ++i)
+            worst = juce::jmax (worst, std::abs (b[i + 512] - a[i]));
+
+        CHECK (peak > 0.01f);
+        CHECK_MSG (worst < peak * 1.0e-4f, juce::String (c.what) + ": not the same guitar 512 samples later, off by "
+                                             + juce::String (100.0f * worst / peak, 3) + " % of the peak");
+    }
+}
+
+LUTHIER_TEST (LatencyAlignment, aBodySlotAndThePiezoAreOneArrival)
+{
+    const ImpulseFile impulse;
+
+    auto startOf = [] (const std::vector<float>& x)
+    {
+        const float audible = arrivalOf (x).peak * 1.0e-3f;
+        return (int) std::distance (x.begin(), std::find_if (x.begin(), x.end(), [audible] (float v) { return std::abs (v) > audible; }));
+    };
+
+    for (int block : { 64, 512 })
+        for (double slotMix : { 0.0, 0.5, 1.0 })
+        {
+            int starts[3] = {};
+            int latency = 0;
+
+            for (int i = 0; i < 3; ++i)
+            {
+                SlotRender r;
+                r.block = block;
+                r.slotMix = slotMix;
+                r.piezoMic = 0.5 * i;
+                starts[i] = startOf (r.run (impulse));
+                latency = r.bodyLatency;
+            }
+
+            // Within the few samples the piezo's and the mic's own filters differ by.
+            CHECK (latency == juce::jmax (block, 128));
+            CHECK_MSG (std::abs (starts[0] - starts[2]) <= 8 && std::abs (starts[1] - starts[2]) <= 8,
+                       "block " + juce::String (block) + ", mix " + juce::String (slotMix) + ": the piezo is heard at "
+                         + juce::String (starts[0]) + ", the body at " + juce::String (starts[2])
+                         + ", the two together from " + juce::String (starts[1]));
+        }
+}
+
+LUTHIER_TEST (LatencyAlignment, engagingTheBodySlotNeitherStepsNorCutsThePiezo)
+{
+    const ImpulseFile impulse;
+    constexpr int block = 1024, latency = 1024;
+    constexpr int on = SlotRender::kPluckAt + 12 * block, off = on + 6 * block;
+
+    SlotRender still, toggled;
+    still.block = toggled.block = block;
+    still.piezoMic = toggled.piezoMic = 0.0;   // the body, which does change, is not heard
+    still.engaged = toggled.engaged = false;
+
+    const auto a = still.run (impulse);
+    const auto b = toggled.run (impulse, [] (LuthierEngine&, IrSlot& slot, int o)
+    {
+        if (o == on) slot.setEngaged (true);
+        if (o == off) slot.setEngaged (false);
+    });
+
+    CHECK (toggled.bodyLatency == latency);
+    const int onHeard = on + toggled.afterBody, offHeard = off + toggled.afterBody;
+    const float natural = largestStep (a, (size_t) (onHeard - 2 * latency), (size_t) (offHeard + 2 * latency));
+    const float stepped = largestStep (b, (size_t) (onHeard - latency), (size_t) (offHeard + 2 * latency));
+    CHECK_MSG (stepped < natural * 1.25f, "stepped by " + juce::String (stepped, 4) + " against the note's own " + juce::String (natural, 4));
+
+    auto apart = [&] (int from, int to, int late)
+    {
+        double difference = 0.0, energy = 0.0;
+
+        for (int i = from; i < to; ++i)
+        {
+            difference += juce::square ((double) b[(size_t) i] - a[(size_t) (i - late)]);
+            energy += juce::square ((double) a[(size_t) (i - late)]);
+        }
+
+        return std::sqrt (difference / juce::jmax (1.0e-30, energy));
+    };
+
+    // Once the 10 ms fade is over, and before a line that only started with the
+    // slot would have filled, the piezo is itself, late.
+    const double during = apart (onHeard + 480 + 128, onHeard + latency, latency);
+    CHECK_MSG (during < 0.1, "just after engaging the piezo is " + juce::String (100.0 * during, 1) + " % off itself");
+    const double after = apart (offHeard + 6 * block, (int) a.size(), 0);
+    CHECK_MSG (after < 0.01, "after leaving the slot the piezo is " + juce::String (100.0 * after, 1) + " % off itself");
+}
+
+LUTHIER_TEST (LatencyAlignment, panicSilencesThePathsWaitingForTheBodySlot)
+{
+    const ImpulseFile impulse;
+    constexpr int panicAt = SlotRender::kPluckAt + 12 * 512;
+
+    for (auto [type, externalMics] : { std::pair<GuitarType, double> { GuitarType::Dreadnought, 0.0 },
+                                       { GuitarType::Dreadnought, 1.0 }, { GuitarType::LesPaul, 0.0 } })
+    {
+        SlotRender r;
+        r.type = type;
+        r.externalMics = externalMics;
+        const auto out = r.run (impulse, [] (LuthierEngine& engine, IrSlot&, int o) { if (o == panicAt) engine.panic(); });
+
+        CHECK (arrivalOf ({ out.begin(), out.begin() + panicAt }).peak > 0.01f);
+        const float left = arrivalOf ({ out.begin() + panicAt, out.begin() + SlotRender::kSlideAt }).peak;
+        CHECK_MSG (left < 1.0e-4f, "the guitar went on for its delay after a panic: " + juce::String (left, 4));
+    }
+}
+
 //==============================================================================
 LUTHIER_TEST (LatencyAlignment, theDrySideArrivesWithTheRig)
 {
@@ -418,6 +676,39 @@ LUTHIER_TEST (LatencyAlignment, theDrySideArrivesWithTheRig)
         const int measured = arrivalOf (reamp (engine, in, block, [] (int) {})).at - 8192;
         CHECK_MSG (measured == late, "with a latent pedal the DI arrived after " + juce::String (measured)
                                        + ", reported " + juce::String (late));
+    }
+}
+
+LUTHIER_TEST (LatencyAlignment, theDrySideWaitsForABoardThatHidesItsLatency)
+{
+    // "Report latency to host" decides what the host is told. The board is as
+    // late either way.
+    std::vector<float> in (16384, 0.0f);
+    in[8192] = 0.05f;
+
+    for (double mix : { 0.0, 1.0 })
+    {
+        int arrived[2] = {}, reported[2] = {};
+
+        for (int report : { 0, 1 })
+        {
+            LuthierEngine engine;
+            makeLinearRig (engine, 512, mix);
+            engine.getAmpEngine().setOversamplingFactor (1);
+
+            auto& board = engine.getReferencePedals().model();
+            CHECK (board.apply (reference::cmd::Add { "generic.overdrive" }));
+            CHECK (board.apply (reference::cmd::SetBoardEnabled { true }));
+            CHECK (board.apply (reference::cmd::SetBoardParam { "reportLatency", (double) report }));
+
+            arrived[report] = arrivalOf (reamp (engine, in, 512, [] (int) {})).at - 8192;
+            reported[report] = rigLatency (engine);
+        }
+
+        CHECK (reported[1] > reported[0]);
+        CHECK_MSG (arrived[0] == arrived[1], "mix " + juce::String (mix) + ": arrived after " + juce::String (arrived[0])
+                                               + " with the latency hidden, " + juce::String (arrived[1]) + " with it reported");
+        if (mix == 0.0) CHECK (arrived[1] == reported[1]);
     }
 }
 

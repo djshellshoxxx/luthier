@@ -80,6 +80,7 @@ public:
     void drainControlEcho(); // message thread, outside any BoardModel lock
     bool isActive() const noexcept { return targetActive.load() || running.load(); }
     int latency() const noexcept { return latencySamples.load(); }
+    int pathLatency() const noexcept { return pathLatencySamples.load(); }
     BoardMeters meters() const noexcept;
     PedalMeters readPedalMeters (int slot) const noexcept;
 private:
@@ -148,7 +149,7 @@ private:
     CompletedReaderEpoch<RenderPlan, kRetainedPlanSlots> planReader;
     const RenderPlan* blockPlan = nullptr; // single audio reader
     std::atomic<bool> targetActive { false }, running { false }, resetRequested { false };
-    std::atomic<int> latencySamples { 0 };
+    std::atomic<int> latencySamples { 0 }, pathLatencySamples { 0 };
     std::atomic<float> inputPeak { -120.f }, outputPeak { -120.f };
     std::array<Segment, kNumPlacements> segments;
     std::array<std::array<std::array<double, kSubBlock>, 2>, kMaxBuses> buses {};

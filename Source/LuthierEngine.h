@@ -662,7 +662,8 @@ public:
 
         Read-only, and valid for getLastSubBlockNumSamples() samples after a
         render. When the host oversteps its promised block size the engine splits
-        the block, and this then describes the last slice only. */
+        the block, and this then describes the last slice only. While a body IR
+        slot is engaged it is as late as that IR hears it. */
     const double* getPreBodyBuffer() const noexcept { return stringSumBuffer.data(); }
     int getLastSubBlockNumSamples() const noexcept { return lastSubBlockNumSamples; }
 
@@ -1040,6 +1041,7 @@ private:
     std::array<int, 13> pendingBassTechnique { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };   // SPEC-SWEEP BT-12
     std::vector<float> bodyIrInput;         // SPEC-SWEEP TM-6: the body's excitation, kept for the IR
     reference::DelayLine bodyIrDelay;       // ... as late as the body model answers it
+    std::array<reference::DelayLine, 4> directDelays;   // the paths summed with it: piezo, magnetic, squeak, strings
     juce::int64 hostBlockStart = 0;
     ChordSymbol lastCapturedChord;
     double lastCapturedBarFret = -2.0;
@@ -1154,10 +1156,10 @@ private:
     std::atomic<double> inputGainTarget { 1.0 }, outputMixTarget { 1.0 }, widthTarget { 1.0 };
     double inputGainNow = 1.0, outputMixNow = 1.0, widthNow = 1.0;
     std::vector<double> dryBuffer;
-    reference::DelayLine dryDelay;   ///< holds the DI back by getRigLatencySamples()
+    reference::DelayLine dryDelay;   ///< holds the DI back by the rig's latency
 
     /** What the stages between the DI tap and the wet/dry mix add. */
-    int getRigLatencySamples() const noexcept;
+    int getRigLatencySamples (int boardLatency) const noexcept;
 
     double bodyAmount = 0.22;
     int    oversamplingFactor = 4;

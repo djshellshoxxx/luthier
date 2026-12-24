@@ -173,8 +173,12 @@ void LuthierEngine::prepare (double sampleRate, int maxBlockSize)
     sliceMidi.ensureSize (2048);
     bodyIrInput.assign ((size_t) maxBlock, 0.0f);       // SPEC-SWEEP TM-6
     bodyIrDelay.prepare (body.getMaxLatencySamples());
+
+    for (auto& line : directDelays)
+        line.prepare (body.getMaxLatencySamples());
+
     eqMatchScratch.assign ((size_t) maxBlock, 0.0f);    // SPEC-SWEEP TM-28
-    // Every stage getRigLatencySamples() counts, at the most it can be.
+    // Every stage getRigLatencySamples counts, at the most it can be.
     dryDelay.prepare (cabinet.getMaxLatencySamples() + reference::kMaxLatencySamp
                       + (2 * EffectsChain::kNumSlots + 1) * Oversampler::latencyFor (8));
     bodyBuffer.setSize (1, maxBlock, false, true, true);
@@ -243,6 +247,9 @@ void LuthierEngine::reset() noexcept
     freezeOverlay.reset();
     dryDelay.reset();
     bodyIrDelay.reset();
+
+    for (auto& line : directDelays)
+        line.reset();
 
     technique.reset();
     voicer.reset();
@@ -1353,6 +1360,10 @@ void LuthierEngine::panic() noexcept
     freezeOverlay.reset();
     dryDelay.reset();
     bodyIrDelay.reset();
+
+    for (auto& line : directDelays)
+        line.reset();
+
     stringOutputs.fill (0.0);
 
     feedbackLoop.reset();
@@ -3454,6 +3465,17 @@ void LuthierEngine::processSubBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
         for (int i = 0; i < numSamples; ++i)
             bodyIrInput[(size_t) i] = (float) bodyIrDelay.processCrossfade ((double) bodyData[i], bodyLatency, bodyLatencyFade);
+
+        // The pickups, the squeak and the external mics' string send are summed
+        // with the body below, so they wait for an engaged IR or it is their
+        // echo. The body model alone keeps its own offset from them: it is in
+        // the sound of every guitar as shipped.
+        const int directLatency = bodyIrEngaged ? bodyLatency : 0;
+        std::vector<double>* const direct[] = { &piezoSumBuffer, &magneticBuffer, &squeakAirBuffer, &stringSumBuffer };
+
+        for (size_t d = 0; d < directDelays.size(); ++d)
+            for (int i = 0; i < numSamples; ++i)
+                (*direct[d])[(size_t) i] = directDelays[d].processCrossfade ((*direct[d])[(size_t) i], directLatency, bodyLatencyFade);
     }
 
     {
@@ -3781,7 +3803,7 @@ void LuthierEngine::processSubBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         auto* orr = numChannels > 1 ? buffer.getWritePointer (1) : nullptr;
         const double mixTarget = outputMixTarget.load (std::memory_order_relaxed);
         const double wTarget = widthTarget.load (std::memory_order_relaxed);
-        const int rigLatency = getRigLatencySamples();
+        const int rigLatency = getRigLatencySamples (referencePedals.getPathLatencySamples());
         const int rigLatencyFade = juce::jmax (1, (int) (0.010 * sr));
 
         for (int i = 0; i < numSamples; ++i)
@@ -3850,15 +3872,15 @@ void LuthierEngine::processSubBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 }
 
 //==============================================================================
-int LuthierEngine::getRigLatencySamples() const noexcept
+int LuthierEngine::getRigLatencySamples (int boardLatency) const noexcept
 {
-    return referencePedals.getLatencySamples() + preEffects.getLatencySamples() + amp.getLatencySamples()
+    return boardLatency + preEffects.getLatencySamples() + amp.getLatencySamples()
              + postEffects.getLatencySamples() + cabinet.getLatencySamples();
 }
 
 int LuthierEngine::getLatencySamples() const noexcept
 {
-    int latency = getRigLatencySamples();
+    int latency = getRigLatencySamples (referencePedals.getLatencySamples());
 
     latency += body.getLatencySamples();
     latency += midi.getLatencySamples();
