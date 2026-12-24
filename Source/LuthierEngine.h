@@ -17,6 +17,7 @@
 */
 
 #include "Support/SoundingNotes.h"   // animated-strings.md 4.1
+#include "Support/DeferredEngineMidi.h"
 #include "DSP/String/StringEngine.h"
 #include "DSP/Coupling/CouplingMatrix.h"
 #include "DSP/Body/BodyEngine.h"
@@ -1212,10 +1213,13 @@ private:
     int structuralWaits = 0;         ///< message thread
 
     /*  MIDI that arrives while parked is kept and played at the start of the
-        first block after it (DECISIONS C-09), not dropped. Bounded: past the
-        reserve, further events wait for nothing and are lost. */
-    static constexpr int kParkedMidiBytes = 16384;
-    juce::MidiBuffer parkedMidi;
+        first block after it, ahead of that block's own (DECISIONS C-09), not
+        dropped. Bounded: past the reserve it becomes all notes off. */
+    DeferredEngineMidi parkedMidi;
+
+    /*  panic() may run on the message thread, inside a structural change, while
+        the audio thread is adding to parkedMidi: it asks, the next block clears. */
+    std::atomic<bool> forgetParkedMidi { false };
 
     std::atomic<double> cpuEstimate { 0.0 };
 

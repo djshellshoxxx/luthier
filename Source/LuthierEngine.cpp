@@ -57,8 +57,7 @@ void LuthierEngine::prepare (double sampleRate, int maxBlockSize)
     taps.prepare (maxBlock);
     stringActivity.clear();
 
-    parkedMidi.clear();
-    parkedMidi.ensureSize ((size_t) kParkedMidiBytes);
+    parkedMidi.prepare();
 
     dryBuffer.assign ((size_t) maxBlock, 0.0);
 
@@ -1361,6 +1360,7 @@ void LuthierEngine::panic() noexcept
     scrape.stopAll();
     slap.reset();
     numScheduled = 0;
+    forgetParkedMidi.store (true, std::memory_order_release);
 
     // qa-polish.md 2.3 (the state fuzz): a playing-noise voice and the
     // sympathetic coupling's memory outlived a panic and kept the strings
@@ -2602,6 +2602,9 @@ void LuthierEngine::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
     sidechainReadOffset = 0;
     playingNoise.getPool().beginBlockTriggers();
 
+    if (forgetParkedMidi.exchange (false, std::memory_order_acq_rel))
+        parkedMidi.reset();
+
     // Parked behind a structural change: the message thread owns the engine.
     // Incoming MIDI is kept for the first block after (DECISIONS C-09).
     if (swapState.load() == swapParked)
@@ -2610,9 +2613,7 @@ void LuthierEngine::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
         swapPhase = 0.0;
         fadeInCounter = 0;
 
-        for (const auto metadata : midiMessages)
-            if (parkedMidi.data.size() + metadata.numBytes + 8 <= kParkedMidiBytes)
-                parkedMidi.addEvent (metadata.data, metadata.numBytes, 0);
+        parkedMidi.defer (midiMessages);
 
         // Direct notes are not kept: the tune player restarts what is held
         // after a swap. The pointer must not outlive this call either.
@@ -2622,11 +2623,7 @@ void LuthierEngine::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
         return;
     }
 
-    if (! parkedMidi.isEmpty())
-    {
-        midiOverflowDrops.fetch_add (BoundedMidi::addEvents (midiMessages, BoundedMidi::kReserveBytes, parkedMidi, 0, -1, 0), std::memory_order_relaxed);
-        parkedMidi.clear();
-    }
+    auto& played = parkedMidi.take (midiMessages);
 
     // worklist item 6e (MODEL-GAPS): a part swap built on the message thread lands here,
     // at the block boundary, and is handed back for the message thread to free.
@@ -2641,7 +2638,7 @@ void LuthierEngine::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
     {
         subBlockOffset = 0;
         directForSubBlock = directMidi;
-        processSubBlock (buffer, midiMessages);
+        processSubBlock (buffer, played);
         directMidi = nullptr;
         directForSubBlock = nullptr;
         applySwapFade (buffer);
@@ -2667,7 +2664,7 @@ void LuthierEngine::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
         // Sized once, outside the loop, so splitting never allocates per slice.
         sliceMidi.clear();
 
-        for (const auto metadata : midiMessages)
+        for (const auto metadata : played)
         {
             const int position = metadata.samplePosition;
 
