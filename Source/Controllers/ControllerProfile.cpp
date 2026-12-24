@@ -76,6 +76,19 @@ bool ControllerProfile::hasPerStringRouting() const noexcept
     return false;
 }
 
+void ControllerProfile::setBendSemis (double semitones) noexcept
+{
+    if (mode == ControllerMode::mpe)
+        memberPitchBendSemis = semitones;
+    else
+        pitchBendSemis = semitones;
+
+    if (mode == ControllerMode::perChannel)
+        for (auto& routing : perString)
+            if (routing.channel > 0)
+                routing.pitchBendSemis = semitones;
+}
+
 int ControllerProfile::stringForChannel (int channel) const noexcept
 {
     for (int s = 0; s < kMaxStrings; ++s)

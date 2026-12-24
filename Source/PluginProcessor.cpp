@@ -3638,6 +3638,82 @@ void LuthierAudioProcessor::applyControllerProfile (const ControllerProfile& pro
     controllerStage.setProfile (profile);
 }
 
+void LuthierAudioProcessor::setControllerCalibration (const ControllerProfile& edited)
+{
+    auto& interpreter = engine.getMidiInterpreter();
+    interpreter.setPitchDeadZoneCents (edited.pitchDeadZoneCents);
+    interpreter.setMinimumNoteDurationMs (edited.minimumNoteDurationMs);
+    controllerStage.setCalibration (edited);
+}
+
+void LuthierAudioProcessor::restoreControllerProfile (const juce::DynamicObject& root, bool presetLoaded)
+{
+    const auto id = root.getProperty ("controllerProfile").toString();
+
+    if (id.isEmpty())
+        return;
+
+    // An older build writes a section it does not know straight back, so after it
+    // chose another controller the profile saved here is the previous one's.
+    auto profile = ControllerProfile::fromVar (root.getProperty ("controllerProfileData"));
+    const bool savedWhole = profile.id == id;
+
+    if (! savedWhole)
+    {
+        const ControllerProfileLibrary library;
+        const int index = library.indexOf (id);
+
+        if (index < 0)
+            return;
+
+        profile = library.getProfile (index);
+    }
+
+    auto* mpe = apvts.getParameter (ParamIDs::mpeEnabled);
+    auto* bend = apvts.getParameter (ParamIDs::bendRange);
+
+    // A preset load puts both parameters back to their defaults under a chosen
+    // profile. A session that saved only the id has always reopened on the
+    // profile's own values then, and still does.
+    const bool parametersReset = std::abs (mpe->getValue() - mpe->getDefaultValue()) < 1.0e-4f
+                              && std::abs (bend->getValue() - bend->getDefaultValue()) < 1.0e-4f;
+
+    if (! presetLoaded || (! savedWhole && parametersReset))
+    {
+        applyControllerProfile (profile);
+        return;
+    }
+
+    // The restored parameters win. bend_range stops at 48 and profiles do not, so
+    // a parameter at the profile's own range, clamped, is no disagreement.
+    auto rt = ControllerRtSettings::fromProfile (profile);
+
+    if (std::abs (bend->getValue() - bend->convertTo0to1 ((float) rt.bendSemis)) > 1.0e-4f)
+    {
+        const double semitones = bend->convertFrom0to1 (bend->getValue());
+
+        if (savedWhole)
+        {
+            rt.bendSemis = semitones;   // the knob, which moves no string's own range
+        }
+        else
+        {
+            profile.setBendSemis (semitones);   // the page's stepper, all an id-only session kept of it
+            rt = ControllerRtSettings::fromProfile (profile);
+        }
+    }
+
+    rt.mpeEnabled = mpe->getValue() > 0.5f;
+
+    // The audio thread writes the published CC map over the interpreter's, so the
+    // one the preset block has just restored has to be in it.
+    if (root.getProperty ("preset").getProperty ("midiMap", {}).isObject())
+        for (int cc = 0; cc < (int) rt.ccMap.size(); ++cc)
+            rt.ccMap[(size_t) cc] = engine.getMidiInterpreter().getCcTarget (cc);
+
+    controllerStage.setProfile (profile, rt);
+}
+
 void LuthierAudioProcessor::resetEverything()
 {
     pushUndoState ("Reset everything");
@@ -4290,8 +4366,12 @@ void LuthierAudioProcessor::writeState (juce::MemoryBlock& destData, juce::JSON:
     // (PresetBlocks.cpp); the top-level keys below are only read, for sessions
     // saved before.
     // SPEC-SWEEP (CT-2): the controller profile the player chose.
-    if (controllerStage.getProfileId().isNotEmpty())
-        root->setProperty ("controllerProfile", controllerStage.getProfileId());
+    // The id alone is what builds before controllerProfileData read.
+    if (const auto profile = controllerStage.getProfile(); profile.isValid())
+    {
+        root->setProperty ("controllerProfile", profile.id);
+        root->setProperty ("controllerProfileData", profile.toVar());
+    }
 
     root->setProperty ("aftertouchBends", doesAftertouchBend());   // SPEC-SWEEP PT-23
     root->setProperty ("bankSelectsPreset", doesBankSelectChoosePreset());   // SPEC-SWEEP IR-14
@@ -4469,12 +4549,14 @@ void LuthierAudioProcessor::restoreState (const void* data, int sizeInBytes, Res
     const juce::ScopedValueSetter<const LuthierAudioProcessor*> restoreActions (referenceRestoreWriter, this);
     referenceExtendedCapture.releaseRestoredActions();
 
+    bool presetLoaded = false;
+
     if (root->hasProperty ("preset"))
     {
-        const bool loaded = presets.fromVar (root->getProperty ("preset"), scope == RestoreScope::full);
+        presetLoaded = presets.fromVar (root->getProperty ("preset"), scope == RestoreScope::full);
 
         if (scope == RestoreScope::full)
-            noteRestoredPresetBlock (root->getProperty ("preset"), loaded);
+            noteRestoredPresetBlock (root->getProperty ("preset"), presetLoaded);
     }
     else if (scope == RestoreScope::full)
         presets.getColumnSections().restore ({});
@@ -4641,15 +4723,9 @@ void LuthierAudioProcessor::restoreState (const void* data, int sizeInBytes, Res
     // SPEC-SWEEP (PT-23)
     setAftertouchBends (root->hasProperty ("aftertouchBends") && (bool) root->getProperty ("aftertouchBends"));
 
-    // SPEC-SWEEP (CT-2): re-apply the controller profile the session was using.
-    if (root->hasProperty ("controllerProfile"))
-    {
-        const ControllerProfileLibrary library;
-        const int index = library.indexOf (root->getProperty ("controllerProfile").toString());
-
-        if (index >= 0)
-            applyControllerProfile (library.getProfile (index));
-    }
+    // SPEC-SWEEP (CT-2): the controller profile the session was using. Undo and A/B
+    // too: applyAllNow above has just put the playing mode back to the parameter's.
+    restoreControllerProfile (*root, presetLoaded);
 
     if (root->hasProperty ("presetMorphPosition"))
         if (auto* morph = apvts.getParameter (ParamIDs::presetMorphPosition))

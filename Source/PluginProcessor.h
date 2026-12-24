@@ -608,6 +608,11 @@ public:
     // bridge carries them instead of overwriting them.
     void applyControllerProfile (const ControllerProfile& profile);
     juce::String getControllerProfileId() const { return controllerStage.getProfileId(); }
+    ControllerProfile getControllerProfile() const { return controllerStage.getProfile(); }
+
+    /** The Controllers page's latency, dead zone and minimum note: heard at once
+        and saved with the session, leaving the bend range, MPE and CC map alone. */
+    void setControllerCalibration (const ControllerProfile& edited);
     ControllerStage& getControllerStage() noexcept { return controllerStage; }
 
     /** SPEC-SWEEP (CT-11): while the latency wizard listens, the metronome
@@ -907,6 +912,9 @@ private:
     /** Feeds the modulation matrix the note and controller events it uses as
         sources. Called before the engine consumes the buffer. */
     void feedModulationSources (const juce::MidiBuffer& midi) noexcept;
+
+    /** restoreState's controller profile (controllers.md, CT-2). */
+    void restoreControllerProfile (const juce::DynamicObject& root, bool presetLoaded);
 
     /** Measures the block the matrix's envelope followers watch. */
     void buildModBlockContext (const juce::AudioBuffer<float>& output,

@@ -58,6 +58,10 @@ struct ControllerProfile
         usable in per-channel mode. */
     bool hasPerStringRouting() const noexcept;
 
+    /** Sets the bend range the profile's mode uses: the member channels', or the
+        standard one and every routed string's. */
+    void setBendSemis (double semitones) noexcept;
+
     //==========================================================================
     // MPE and standard settings.
 

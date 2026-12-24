@@ -281,6 +281,9 @@ public:
     void resized() override;
 
 private:
+    /** The library's profile, or the session's own copy of it, edits included. */
+    ControllerProfile getShownProfile (int index) const;
+    void applyCalibration();
     void applySelectedProfile();
     void runWizardStep();
 
