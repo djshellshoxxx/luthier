@@ -96,9 +96,11 @@ public:
         out over 5 ms, then renders silence without touching the engine while
         the message thread rebuilds it, and fades back in over 5 ms when the
         scope ends. That also keeps the rebuild off an engine the audio thread
-        is inside. With no audio thread running - not processing lately, or
-        the caller is the audio thread itself, as in the offline renderer and
-        the tests - the change just applies. Message thread; nests. */
+        is inside. With no audio thread running lately there is nothing to fade
+        or wait for, but the engine is parked all the same, so a block that
+        starts meanwhile is silent too. When the caller is the audio thread
+        itself, as in the offline renderer and the tests, the change just
+        applies. Message thread; nests. */
     class ScopedStructuralChange
     {
     public:
@@ -109,6 +111,24 @@ public:
         LuthierEngine& engine;
         JUCE_DECLARE_NON_COPYABLE (ScopedStructuralChange)
     };
+
+    /*  Opened by the message thread while it holds the lock the audio thread
+        try-locks around processBlock (ParameterBridge::getEngineLock). No block
+        can run then, so none can park either: a structural change inside one
+        applies at once instead of waiting out the park's 250 ms. */
+    class ScopedAudioExclusion
+    {
+    public:
+        explicit ScopedAudioExclusion (LuthierEngine& e) noexcept : engine (e) { ++engine.audioExclusions; }
+        ~ScopedAudioExclusion() { --engine.audioExclusions; }
+
+    private:
+        LuthierEngine& engine;
+        JUCE_DECLARE_NON_COPYABLE (ScopedAudioExclusion)
+    };
+
+    /** Times a structural change slept waiting for the audio thread, for the tests. */
+    int getStructuralWaitCount() const noexcept { return structuralWaits; }
 
     /** The fade either side of a structural change, each way. */
     static constexpr double kSwapFadeSeconds = 0.005;
@@ -1153,6 +1173,7 @@ private:
     std::atomic<int> swapState { swapIdle };
     std::atomic<juce::Thread::ThreadID> audioThreadId { nullptr };
     std::atomic<juce::uint32> lastProcessMs { 0 };
+    std::atomic<bool> insideBlock { false };   ///< the audio thread is in processBlock
     double swapPhase = 1.0;          ///< audio thread; 1 = full level, 0 = silent
     int swapHold = -1;               ///< audio thread; silent samples before the fade in, -1 until it starts
     double swapHoldStep = 0.0;
@@ -1181,7 +1202,9 @@ private:
     void markAudioStopped() noexcept { lastProcessMs.store (0, std::memory_order_relaxed); }
 
     int structuralDepth = 0;         ///< message thread
-    bool structuralParked = false;   ///< message thread: this scope parked the audio thread
+    int stateAfterChange = -1;       ///< message thread: the SwapState this scope leaves; -1 = never parked
+    int audioExclusions = 0;         ///< message thread: open ScopedAudioExclusions
+    int structuralWaits = 0;         ///< message thread
 
     /*  MIDI that arrives while parked is kept and played at the start of the
         first block after it (DECISIONS C-09), not dropped. Bounded: past the

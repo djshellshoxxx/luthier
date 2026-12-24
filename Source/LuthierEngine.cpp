@@ -509,7 +509,7 @@ bool LuthierEngine::isAudioRunningElsewhere() const noexcept
     const auto last = lastProcessMs.load (std::memory_order_relaxed);
     const auto since = juce::Time::getMillisecondCounter() - last;
 
-    return last != 0 && since < 200
+    return audioExclusions == 0 && last != 0 && since < 200
         && audioThreadId.load (std::memory_order_relaxed) != juce::Thread::getCurrentThreadId();
 }
 
@@ -553,7 +553,10 @@ bool LuthierEngine::swapPartsAtBlockBoundary (const DerivedAcoustics& d, GuitarT
 
     while (pendingPartSwap.load (std::memory_order_acquire) != nullptr
            && juce::Time::getMillisecondCounter() - start < 250)
+    {
+        ++structuralWaits;
         juce::Thread::sleep (1);
+    }
 
     // Not taken: take it back, and let the caller apply it the old way.
     if (auto* untaken = pendingPartSwap.exchange (nullptr, std::memory_order_acq_rel))
@@ -2561,6 +2564,15 @@ void LuthierEngine::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
 {
     const int numSamples = buffer.getNumSamples();
 
+    // Set before swapState is read: beginStructuralChange's other half.
+    struct InsideBlock
+    {
+        explicit InsideBlock (std::atomic<bool>& f) noexcept : flag (f) { flag.store (true); }
+        ~InsideBlock() { flag.store (false, std::memory_order_release); }
+        std::atomic<bool>& flag;
+    };
+    const InsideBlock inside (insideBlock);
+
     audioThreadId.store (juce::Thread::getCurrentThreadId(), std::memory_order_relaxed);
     referenceMidiOut.clear();
     hostBlockStart = samplePosition;   // MODEL-GAPS: the capture's offsets count from here
@@ -2575,8 +2587,12 @@ void LuthierEngine::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
 
     // Parked behind a structural change: the message thread owns the engine.
     // Incoming MIDI is kept for the first block after (DECISIONS C-09).
-    if (swapState.load (std::memory_order_acquire) == swapParked)
+    if (swapState.load() == swapParked)
     {
+        // Whatever the fade was doing, the sound comes back from this silence.
+        swapPhase = 0.0;
+        fadeInCounter = 0;
+
         for (const auto metadata : midiMessages)
             if (parkedMidi.data.size() + metadata.numBytes + 8 <= kParkedMidiBytes)
                 parkedMidi.addEvent (metadata.data, metadata.numBytes, 0);
@@ -2679,8 +2695,8 @@ void LuthierEngine::applySwapFade (juce::AudioBuffer<float>& buffer) noexcept
     if (state == swapIdle && swapPhase >= 1.0)
         return;
 
-    // Idle with a fade in progress only happens when a change applied without
-    // parking (no audio running then); the fade-in finishes regardless.
+    // Idle with a fade in progress only happens when a change found no audio
+    // running and a block then met it parked; the fade-in finishes regardless.
     const bool out = state == swapFadingOut;
     const double step = 1.0 / juce::jmax (1.0, nextSwapFade.load (std::memory_order_relaxed) * sr);   // SPEC-SWEEP UW-25
 
@@ -2750,27 +2766,44 @@ void LuthierEngine::beginStructuralChange()
     if (structuralDepth++ > 0)
         return;
 
-    structuralParked = false;
+    stateAfterChange = -1;
 
-    /*  Only park an audio thread that is actually running, and never the
-        caller's own thread: waiting for yourself to render is a deadlock. */
-    const auto since = juce::Time::getMillisecondCounter() - lastProcessMs.load (std::memory_order_relaxed);
-    const bool audioRunning = lastProcessMs.load (std::memory_order_relaxed) != 0 && since < 200
-                           && audioThreadId.load (std::memory_order_relaxed) != juce::Thread::getCurrentThreadId();
-
-    if (! audioRunning)
+    // Never park the caller's own thread: waiting for yourself to render is a
+    // deadlock. Under an exclusion no block can run at all.
+    if (audioExclusions > 0 || audioThreadId.load (std::memory_order_relaxed) == juce::Thread::getCurrentThreadId())
         return;
-
-    swapState.store (swapFadingOut, std::memory_order_release);
-    structuralParked = true;
 
     // Bounded: a stalled host must not hang the UI. 250 ms covers the largest
     // buffer sizes; past it the change goes ahead as it always used to.
-    const auto start = juce::Time::getMillisecondCounter();
+    const auto waitWhile = [this] (auto&& busy)
+    {
+        const auto start = juce::Time::getMillisecondCounter();
 
-    while (swapState.load (std::memory_order_acquire) != swapParked
-           && juce::Time::getMillisecondCounter() - start < 250)
-        juce::Thread::sleep (1);
+        while (busy() && juce::Time::getMillisecondCounter() - start < 250)
+        {
+            ++structuralWaits;
+            juce::Thread::sleep (1);
+        }
+    };
+
+    if (isAudioRunningElsewhere())
+    {
+        swapState.store (swapFadingOut, std::memory_order_release);
+        stateAfterChange = swapFadingIn;
+        waitWhile ([this] { return swapState.load (std::memory_order_acquire) != swapParked; });
+    }
+
+    /*  With nobody rendering, or a host that stopped during that wait, the park
+        is made here, so a block that starts before the change is done stays out
+        of it. A block that read swapState just before set insideBlock first and
+        is waited out; both sides are sequentially consistent, or each could
+        miss the other. */
+    const int before = swapState.exchange (swapParked);
+
+    if (stateAfterChange < 0)
+        stateAfterChange = before;
+
+    waitWhile ([this] { return insideBlock.load(); });
 }
 
 void LuthierEngine::endStructuralChange()
@@ -2780,13 +2813,13 @@ void LuthierEngine::endStructuralChange()
 
     structuralDepth = 0;
 
-    if (structuralParked)
+    if (stateAfterChange >= 0)
     {
         swapEpoch.fetch_add (1, std::memory_order_acq_rel);
-        swapState.store (swapFadingIn, std::memory_order_release);
+        swapState.store (stateAfterChange, std::memory_order_release);
     }
 
-    structuralParked = false;
+    stateAfterChange = -1;
 }
 
 void LuthierEngine::setPickupPlacementLive (int slot, double position, double heightMm) noexcept

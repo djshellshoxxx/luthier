@@ -2559,6 +2559,7 @@ void ParameterBridge::handleAsyncUpdate()
 {
     const StructuralFade fade (structuralDepth, beforeStructuralChange, afterStructuralChange);
     const juce::ScopedLock sl (engineLock);
+    const LuthierEngine::ScopedAudioExclusion excluded (engine);
     applyStructural();
     structureGeneration.fetch_add (1, std::memory_order_acq_rel);
     structuralPending.store (false);
@@ -2568,6 +2569,7 @@ void ParameterBridge::applyAllNow()
 {
     const StructuralFade fade (structuralDepth, beforeStructuralChange, afterStructuralChange);
     const juce::ScopedLock sl (engineLock);
+    const LuthierEngine::ScopedAudioExclusion excluded (engine);
     structuralInitialised = false;
     applyToEngine();
     cancelPendingUpdate();
