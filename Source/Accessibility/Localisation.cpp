@@ -585,6 +585,7 @@ const std::map<juce::String, juce::String>& Localisation::getBuiltInEnglish()
         { "options.audio.normalization.readout.unmeasurable", "This sound is silent on the test phrase; level unchanged." },
         { "options.audio.normalization.readout.morphing",     "Normalization: {gain} dB (between the two morph presets)" },
         { "options.audio.normalization.announce",  "Normalization {sign} {value} decibels" },
+        { "banner.abClearedByHost",        "A/B cleared: the host loaded another state." },
         { "banner.normalization.on",       "Output normalization is on. Every sound is brought to the same loudness, so the natural level differences between guitars and settings are gone. Turn it off for realistic relative levels." },
         { "banner.normalization.options",  "Options" },
         { "banner.normalization.dontShow", "Don't show again" },

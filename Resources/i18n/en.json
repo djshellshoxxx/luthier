@@ -99,6 +99,7 @@
   "app.name": "Luthier",
   "badge.normalization.name": "Output normalization, {sign} {value} decibels",
   "badge.normalization.tooltip": "Output normalization {gain} dB, target {target} LUFS. Click for options.",
+  "banner.abClearedByHost": "A/B cleared: the host loaded another state.",
   "banner.normalization.dontShow": "Don't show again",
   "banner.normalization.failed": "Normalization could not measure this sound.",
   "banner.normalization.on": "Output normalization is on. Every sound is brought to the same loudness, so the natural level differences between guitars and settings are gone. Turn it off for realistic relative levels.",

@@ -4439,6 +4439,11 @@ void LuthierAudioProcessor::restoreState (const void* data, int sizeInBytes, Res
     if (! reference::BoardState::extractFromHostJson (json, rawBoardState, &boardExtractError))
     {
         ErrorLog::write (ErrorLog::Severity::warn, "ReferencePedals", "HOST_SECTION_REJECTED", boardExtractError);
+
+        // As above: the next project save would replace the only copy.
+        if (scope == RestoreScope::full)
+            reportUnreadableState (data, sizeInBytes);
+
         return;
     }
 
@@ -4447,7 +4452,17 @@ void LuthierAudioProcessor::restoreState (const void* data, int sizeInBytes, Res
     // state and are not "an older or newer build's blob" in the sense those
     // rows mean.
     if (scope == RestoreScope::full)
+    {
         readStateFormat (*root, data, sizeInBytes);
+
+        // state-model.md 1: the A/B buffers belong to the session that filled
+        // them. Which slot is showing does travel (slotBActive, below).
+        if (slotA.getSize() > 0 || slotB.getSize() > 0)
+            stateNotices.addIfNotAlreadyThere (tr ("banner.abClearedByHost"));
+
+        slotA.reset();
+        slotB.reset();
+    }
 
     // Suppress only synchronous restore notifications on this control thread.
     // Concurrent actual host writes on another thread retain their action edge.
