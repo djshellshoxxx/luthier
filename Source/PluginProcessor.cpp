@@ -401,6 +401,12 @@ void LuthierAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
     // the engine's own park is skipped the same way in LuthierEngine::prepare).
     lastAudioCallbackMs.store (0.0, std::memory_order_relaxed);
 
+    // A change made after the last callback left its fade in pending; the first
+    // block after preparing starts from silence and must not be faded for it.
+    declickState.store (declickIdle, std::memory_order_release);
+    declickGain = 1.0f;
+    declickHold = -1;
+
     // SPEC-SWEEP (UW-5): commands the message thread queued for the audio
     // thread (a panic from Reset, a string mute or detune) are applied now,
     // before the engine is prepared, rather than on the first block after it -
@@ -1617,12 +1623,23 @@ void LuthierAudioProcessor::applyDeclick (juce::AudioBuffer<float>& buffer) noex
     const int n = buffer.getNumSamples();
     const int channels = getTotalNumOutputChannels();
 
-    // 5 ms each way: long enough to hide a cut mid-cycle, short enough that a
+    // 5 ms out: long enough to hide a cut mid-cycle, short enough that a
     // preset switch still feels immediate.
     const float step = 1.0f / (float) juce::jmax (1.0, 0.005 * currentSampleRate);
+    const float stepIn = 1.0f / (float) juce::jmax (1.0, EngineRenderContinuity::kFadeAfterSeamSeconds * currentSampleRate);
+
+    // A new epoch is a change whose fade out no block was there to see.
+    const auto epoch = declickEpoch.load (std::memory_order_acquire);
+
+    if (state != declickFadingIn || epoch != declickEpochSeen)
+        declickHold = -1;
+
+    declickEpochSeen = epoch;
 
     if (state == declickSilent)
     {
+        declickGain = 0.0f;
+
         for (int ch = 0; ch < juce::jmin (channels, buffer.getNumChannels()); ++ch)
             buffer.clear (ch, 0, n);
         return;
@@ -1631,9 +1648,30 @@ void LuthierAudioProcessor::applyDeclick (juce::AudioBuffer<float>& buffer) noex
     const bool out = (state == declickFadingOut);
     float g = declickGain;
 
+    /*  The engine's delay lines still hold the sound from before the change, so the
+        seam reaches this point one engine latency into the fade in. Stay silent
+        until it has passed, then come in quickly, since a note kept meanwhile starts
+        right behind it (EngineRenderContinuity does the same for a block the engine
+        missed). A fade out that ran out of time is finished by then. */
+    if (! out && declickHold < 0)
+    {
+        declickHold = engineSeamDelay;
+        declickHoldStep = juce::jmax (step, g / (float) juce::jmax (1, declickHold));
+    }
+
     for (int i = 0; i < n; ++i)
     {
-        g = out ? juce::jmax (0.0f, g - step) : juce::jmin (1.0f, g + step);
+        if (out)
+            g = juce::jmax (0.0f, g - step);
+        else if (declickHold > 0)
+        {
+            if (engineContinuity.isRendering())   // the seam only moves on when the engine does
+                --declickHold;
+
+            g = juce::jmax (0.0f, g - declickHoldStep);
+        }
+        else
+            g = juce::jmin (1.0f, g + stepIn);
 
         for (int ch = 0; ch < juce::jmin (channels, buffer.getNumChannels()); ++ch)
             buffer.setSample (ch, i, buffer.getSample (ch, i) * g);
@@ -1641,10 +1679,17 @@ void LuthierAudioProcessor::applyDeclick (juce::AudioBuffer<float>& buffer) noex
 
     declickGain = g;
 
+    // Only from the state this block was faded for: the message thread may have
+    // asked for the opposite fade meanwhile, and its request must not be lost.
+    int expected = state;
+
     if (out && g <= 0.0f)
-        declickState.store (declickSilent, std::memory_order_release);
-    else if (! out && g >= 1.0f)
-        declickState.store (declickIdle, std::memory_order_release);
+        declickState.compare_exchange_strong (expected, declickSilent, std::memory_order_acq_rel);
+    else if (! out && declickHold == 0 && g >= 1.0f)
+    {
+        declickHold = -1;
+        declickState.compare_exchange_strong (expected, declickIdle, std::memory_order_acq_rel);
+    }
 }
 
 void LuthierAudioProcessor::fadeOutBeforeStructuralChange()
@@ -1675,14 +1720,14 @@ void LuthierAudioProcessor::fadeInAfterStructuralChange()
     if (--declickDepth > 0)
         return;
 
-    int expected = declickSilent;
+    // Silent, or still fading out when the wait timed out (a stalled host). The audio
+    // thread may move from the second to the first meanwhile: try again until it is ours.
+    declickEpoch.fetch_add (1, std::memory_order_acq_rel);
+    int expected = declickState.load (std::memory_order_acquire);
 
-    if (! declickState.compare_exchange_strong (expected, declickFadingIn))
-    {
-        // Timed out mid fade-out (a stalled host): fade in from wherever it got to.
-        expected = declickFadingOut;
-        declickState.compare_exchange_strong (expected, declickFadingIn);
-    }
+    while ((expected == declickSilent || expected == declickFadingOut)
+           && ! declickState.compare_exchange_weak (expected, declickFadingIn, std::memory_order_acq_rel))
+    {}
 }
 
 void LuthierAudioProcessor::processSlice (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
@@ -2105,14 +2150,22 @@ void LuthierAudioProcessor::processSlice (juce::AudioBuffer<float>& buffer, juce
                 *target = { out.getWritePointer (0), out.getWritePointer (1), numSamples };
         }
         engine.setReferencePedalAuxOutputs (boardAux);
+        bool rebuilt = false;
         if (engineLock.isLocked())
         {
+            if (numSamples > 0)
+            {
+                const auto structure = bridge.getStructureGeneration();
+                rebuilt = structure != renderedStructure;
+                renderedStructure = structure;
+            }
             if (resetRhythmMidiOnNextEngineBlock) engine.setRhythmMidiOut (nullptr);
             resetRhythmMidiOnNextEngineBlock = false;
             engine.setRhythmMidiOut (rhythmOutputEnabled ? &midiOutRouter.getRhythmBuffer() : nullptr);
             auto& direct = deferredDirectMidi.take (tuneDirect);
             engine.setDirectMidi (direct.isEmpty() ? nullptr : &direct);
             engine.processBlock (mainOut, deferredEngineMidi.take (midiMessages));
+            engineSeamDelay = engine.getSeamDelaySamples();
         }
         else
         {
@@ -2121,7 +2174,9 @@ void LuthierAudioProcessor::processSlice (juce::AudioBuffer<float>& buffer, juce
             deferredEngineMidi.defer (midiMessages);
             deferredDirectMidi.defer (tuneDirect);
         }
-        engineContinuity.process (mainOut, engineLock.isLocked());
+        // An engine that was only busy resumes where it stopped; a rebuilt one has a
+        // seam on its way through the delay lines.
+        engineContinuity.process (mainOut, engineLock.isLocked(), rebuilt ? engineSeamDelay : 0);
     }
 
     // ---- jam mode (jam-mode.md, FEAT-JAM) ---------------------------------------------

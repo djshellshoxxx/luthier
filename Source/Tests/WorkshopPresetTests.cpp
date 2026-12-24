@@ -353,13 +353,17 @@ LUTHIER_TEST (WorkshopSwap, aPartSwapDuringANoteIsClickFree)
             longestSilence = juce::jmax (longestSilence, run);
         }
 
-        if (longestSilence < 64 && attempt < 3)
+        // The fade back in waits out the engine's delay lines whether or not the
+        // swap was parked: only what is silent beyond that shows the parking.
+        const int parkedSilence = 64 + engine.getSeamDelaySamples();
+
+        if (longestSilence < parkedSilence && attempt < 3)
         {
             std::cout << "    swap not parked (longest run of zeros " << longestSilence << "); retrying" << std::endl;
             continue;
         }
 
-        CHECK_MSG (longestSilence >= 64, "no parked silence; longest run of zeros " + juce::String (longestSilence));
+        CHECK_MSG (longestSilence >= parkedSilence, "no parked silence; longest run of zeros " + juce::String (longestSilence));
 
         // The note's own steepest step while it rings, before the swap.
         const float natural = largestStep (out, (int) (sr * 0.3), swapAt - 512);

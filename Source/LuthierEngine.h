@@ -643,6 +643,12 @@ public:
     int getLatencySamples (AuxBus bus) const noexcept;
     int getPerStringLatencySamples() const noexcept;
 
+    /** How long a change at the head of the audio path takes to reach the output:
+        the latency without the chord window, which holds notes back, not audio.
+        A fade in after a structural change waits this long, so that a note kept
+        while the engine was busy still gets its attack. */
+    int getSeamDelaySamples() const noexcept { return getLatencySamples() - getPerStringLatencySamples(); }
+
     //==========================================================================
     void processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages) noexcept;
 
@@ -1142,6 +1148,10 @@ private:
     std::atomic<juce::Thread::ThreadID> audioThreadId { nullptr };
     std::atomic<juce::uint32> lastProcessMs { 0 };
     double swapPhase = 1.0;          ///< audio thread; 1 = full level, 0 = silent
+    int swapHold = -1;               ///< audio thread; silent samples before the fade in, -1 until it starts
+    double swapHoldStep = 0.0;
+    std::atomic<juce::uint32> swapEpoch { 0 };   ///< bumped by every endStructuralChange that parked
+    juce::uint32 swapEpochSeen = 0;              ///< audio thread
     // worklist item 6e (MODEL-GAPS): the block-boundary part swap. The message thread
     // allocates and frees; the audio thread only takes and hands back.
     struct PendingPartSwap

@@ -1262,6 +1262,12 @@ private:
     std::atomic<double> lastAudioCallbackMs { 0.0 };
     std::atomic<juce::Thread::ThreadID> audioThreadId { nullptr };
     float declickGain = 1.0f;   ///< audio thread only
+    int declickHold = -1;       ///< audio thread only: silent samples before the fade in, -1 until it starts
+    float declickHoldStep = 0.0f;
+    std::atomic<juce::uint32> declickEpoch { 0 };   ///< bumped before every request to fade in
+    juce::uint32 declickEpochSeen = 0;              ///< audio thread only
+    int engineSeamDelay = 0;    ///< audio thread only: LuthierEngine::getSeamDelaySamples at the last rendered block
+    juce::uint32 renderedStructure = 0;   ///< audio thread only: ParameterBridge::getStructureGeneration at that block
     int declickDepth = 0;       ///< message thread: nesting of fade requests
     void applyDeclick (juce::AudioBuffer<float>& buffer) noexcept;
     void fadeOutBeforeStructuralChange();

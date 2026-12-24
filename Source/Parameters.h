@@ -807,6 +807,10 @@ public:
         aborted with "double free or corruption", in ReverbPedal::rebuildLines
         and RoomEngine::rebuild (docs/audit/BETA_TEST_REPORT.md B-01). */
     juce::CriticalSection& getEngineLock() noexcept { return engineLock; }
+
+    /** Counts the structural passes. Read under the engine lock, it tells whether
+        the engine was rebuilt since the last read or was only busy. */
+    juce::uint32 getStructureGeneration() const noexcept { return structureGeneration.load (std::memory_order_acquire); }
     /** Runs a pending structural change now, on the calling (message) thread:
         a host that saves state straight after changing a guitar type must get
         the state that change produces, not the one before it. */
@@ -962,6 +966,7 @@ private:
     ModMatrix* modMatrix = nullptr;
 
     juce::CriticalSection engineLock;
+    std::atomic<juce::uint32> structureGeneration { 0 };   // written under engineLock
     int structuralDepth = 0;   ///< message thread: nesting of structural passes
 
     // Cached structural selections, so a change is detected exactly once.
