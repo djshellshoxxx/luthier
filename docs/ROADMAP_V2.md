@@ -3,7 +3,7 @@
 The v2.0 to-do list: every item in the six v2 specs under
 `spec/roadmap/v2/`, with its estimate, dependency order, and four milestones
 from 2027-03-01. It covers scope and sequencing only; each spec owns its own
-physics, parameters and tests. The v1.x roadmap is in `docs/ROADMAP.md`.
+physics, parameters and tests. This repository has no `docs/ROADMAP.md`; the v1.x roadmap is not in it.
 
 Estimates are engineer-days (ED) for one engineer working with an AI pair.
 A week is 5 ED of focused work. Each spec's section 9 holds the breakdown;

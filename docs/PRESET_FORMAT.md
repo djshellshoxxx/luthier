@@ -9,7 +9,7 @@ safe to keep in version control.
 
 | | Path |
 |---|---|
-| Factory | inside the plugin bundle, `Resources/Presets/Factory/<Category>/` |
+| Factory | `Resources/Presets/Factory/<Category>/` inside the plugin bundle when that folder is writable; otherwise `Documents/Luthier/Presets/Factory/` (written by the app from its built-in definitions; the repository has no `Resources/Presets/Factory` folder) |
 | User (Windows) | `%USERPROFILE%\Documents\Luthier\Presets\User\<Category>\` |
 | User (macOS / Linux) | `~/Documents/Luthier/Presets/User/<Category>/` |
 

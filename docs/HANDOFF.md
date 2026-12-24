@@ -2,10 +2,19 @@
 
 Assume you inherit NOTHING from any chat. Everything you need is in the repo.
 
+> **Stale notice (checked 2026-12-24):** the "Consolidation", "Current state", "Known open
+> items" and "Priorities" sections record the position in September and October 2026. They are
+> kept for history. The current release state is in [KNOWN_ISSUES.md](KNOWN_ISSUES.md)
+> ("Platform qualification": Beta 3, published 2026-11-25 from `3078f78b`) and
+> [status/PROJECT_STATUS.md](status/PROJECT_STATUS.md). Windows and macOS packages are
+> now built and released (see the README download table).
+
 ## What it is
 Physically-modelled guitar VST3 / CLAP / Standalone. JUCE 8.0.10, C++17.
-Integration branch: `claude/luthier-consolidate` (base for all work from 2026-10-06; see
-"Consolidation" below). `codex/luthier-beta` and `claude/luthier-cloud-session-5lzlix` are superseded.
+Default branch: `master`; the Beta 3 source commit `3078f78b` is an ancestor of it. The integration branch
+`claude/luthier-consolidate` (base for work from 2026-10-06; see "Consolidation" below) is
+historical. `codex/luthier-beta` and `claude/luthier-cloud-session-5lzlix` are superseded
+according to the 2026-10 record; `claude/luthier-cloud-session-5lzlix` still has an open PR (#72).
 
 ## Build / test (Linux)
 - Setup: `scripts/setup_linux.sh` (installs deps, clones JUCE into ThirdParty/JUCE,
