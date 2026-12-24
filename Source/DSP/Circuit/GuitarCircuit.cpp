@@ -94,10 +94,10 @@ void GuitarCircuit::Netlist::addResistor (int a, int b, double ohms) noexcept
         resistors[(size_t) numResistors++] = { a, b, juce::jmax (1.0e-3, ohms) };
 }
 
-void GuitarCircuit::Netlist::addReactive (int a, int b, double value, bool inductor) noexcept
+void GuitarCircuit::Netlist::addReactive (int a, int b, double value, bool inductor, Role role) noexcept
 {
     if (value > 0.0 && numReactives < (int) reactives.size())
-        reactives[(size_t) numReactives++] = { a, b, value, inductor };
+        reactives[(size_t) numReactives++] = { a, b, value, inductor, role };
 }
 
 GuitarCircuit::Netlist GuitarCircuit::buildPassiveNetlist (const CircuitComponents& p) noexcept
@@ -107,8 +107,8 @@ GuitarCircuit::Netlist GuitarCircuit::buildPassiveNetlist (const CircuitComponen
     net.sourceNode = kCoilNode;
     net.sourceResistance = juce::jmax (1.0, p.coilResistance);
 
-    net.addReactive (kCoilNode, kPickupNode, juce::jmax (1.0e-3, p.coilInductance), true);
-    net.addReactive (kPickupNode, kGround, p.coilCapacitance, false);
+    net.addReactive (kCoilNode, kPickupNode, juce::jmax (1.0e-3, p.coilInductance), true, Netlist::Role::coil);
+    net.addReactive (kPickupNode, kGround, p.coilCapacitance, false, Netlist::Role::coilCap);
 
     // ---- volume pot ------------------------------------------------------------
     const double volumePot = juce::jmax (100.0, p.volumePot);
@@ -144,12 +144,12 @@ GuitarCircuit::Netlist GuitarCircuit::buildPassiveNetlist (const CircuitComponen
 
         if (toneResistance < kShortOhms)
         {
-            net.addReactive (toneTap, kGround, p.toneCap, false);
+            net.addReactive (toneTap, kGround, p.toneCap, false, Netlist::Role::toneCap);
         }
         else
         {
             net.addResistor (toneTap, kToneNode, toneResistance);
-            net.addReactive (kToneNode, kGround, p.toneCap, false);
+            net.addReactive (kToneNode, kGround, p.toneCap, false, Netlist::Role::toneCap);
         }
     }
 
@@ -164,23 +164,23 @@ GuitarCircuit::Netlist GuitarCircuit::buildPassiveNetlist (const CircuitComponen
         {
             case TrebleBleed::kinman:
                 net.addResistor (kPickupNode, to, 130.0e3);
-                net.addReactive (kPickupNode, to, 1.1e-9, false);
+                net.addReactive (kPickupNode, to, 1.1e-9, false, Netlist::Role::bleedCap);
                 break;
 
             case TrebleBleed::fender:
-                net.addReactive (kPickupNode, to, 1.0e-9, false);
+                net.addReactive (kPickupNode, to, 1.0e-9, false, Netlist::Role::bleedCap);
                 break;
 
             case TrebleBleed::custom:
                 if (p.bleedSeries)
                 {
                     net.addResistor (kPickupNode, kBleedNode, juce::jmax (1.0, p.bleedResistance));
-                    net.addReactive (kBleedNode, to, p.bleedCapacitance, false);
+                    net.addReactive (kBleedNode, to, p.bleedCapacitance, false, Netlist::Role::bleedCap);
                 }
                 else
                 {
                     net.addResistor (kPickupNode, to, juce::jmax (1.0, p.bleedResistance));
-                    net.addReactive (kPickupNode, to, p.bleedCapacitance, false);
+                    net.addReactive (kPickupNode, to, p.bleedCapacitance, false, Netlist::Role::bleedCap);
                 }
                 break;
 
@@ -194,7 +194,7 @@ GuitarCircuit::Netlist GuitarCircuit::buildPassiveNetlist (const CircuitComponen
     // ---- load ------------------------------------------------------------------
     if (wiperNode != kGround)
     {
-        net.addReactive (wiperNode, kGround, cableCapacitance (p), false);
+        net.addReactive (wiperNode, kGround, cableCapacitance (p), false, Netlist::Role::cable);
         net.addResistor (wiperNode, kGround, juce::jmax (1.0e3, p.ampInputImpedance));
     }
 
@@ -211,8 +211,8 @@ GuitarCircuit::Netlist GuitarCircuit::buildActivePickupNetlist (const CircuitCom
     net.sourceNode = kCoilNode;
     net.sourceResistance = juce::jmax (1.0, p.coilResistance);
 
-    net.addReactive (kCoilNode, kPickupNode, juce::jmax (1.0e-3, p.coilInductance), true);
-    net.addReactive (kPickupNode, kGround, p.coilCapacitance, false);
+    net.addReactive (kCoilNode, kPickupNode, juce::jmax (1.0e-3, p.coilInductance), true, Netlist::Role::coil);
+    net.addReactive (kPickupNode, kGround, p.coilCapacitance, false, Netlist::Role::coilCap);
     net.addResistor (kPickupNode, kGround, kBufferInputImpedance);
 
     net.outputNode = kPickupNode;
@@ -361,6 +361,8 @@ void GuitarCircuit::prepare (double sampleRate) noexcept
 void GuitarCircuit::reset() noexcept
 {
     history.fill (0.0);
+    voltage.fill (0.0);
+    node.fill (0.0);
     toneState = 0.0;
 }
 
@@ -376,6 +378,8 @@ void GuitarCircuit::setComponents (const CircuitComponents& newParts) noexcept
 void GuitarCircuit::rebuild() noexcept
 {
     const bool buffered = parts.active || ! parts.hasCoil;
+    const bool wasBuffered = activePath;
+    const double oldGain = activeGain;
 
     activePath = buffered;
     passThrough = buffered && ! parts.hasCoil;
@@ -395,20 +399,7 @@ void GuitarCircuit::rebuild() noexcept
     net = passThrough ? Netlist {}
                       : (buffered ? buildActivePickupNetlist (parts) : buildPassiveNetlist (parts));
 
-    /*  The history currents are physical - the current through each coil and
-        capacitor - so they carry over a knob move and the sound does not click.
-        They only mean something if the element list is the same one, though;
-        when the topology changes (a section shorts, the bleed changes type) the
-        network starts from rest. */
-    bool sameTopology = built && previous.numReactives == net.numReactives;
-
-    for (int i = 0; sameTopology && i < net.numReactives; ++i)
-        sameTopology = previous.reactives[(size_t) i].a == net.reactives[(size_t) i].a
-                    && previous.reactives[(size_t) i].b == net.reactives[(size_t) i].b
-                    && previous.reactives[(size_t) i].inductor == net.reactives[(size_t) i].inductor;
-
-    if (! sameTopology)
-        history.fill (0.0);
+    const auto oldConductance = conductance;
 
     // ---- nodal matrix with trapezoidal companions -------------------------------
     std::array<std::array<double, kNodes>, kNodes> g {};
@@ -493,7 +484,81 @@ void GuitarCircuit::rebuild() noexcept
     }
 
     inverse = inv;
+
+    if (built)
+        carryState (previous, oldConductance, wasBuffered, oldGain);
+
     built = true;
+}
+
+/*  A coil's current and a capacitor's voltage cannot jump, so those are what
+    carry over a change. The history term is the companion model's shorthand
+    for both, G v + i, and G is the element's own.
+
+    A pot turned on the same layout changes no reactive element, and the terms
+    stay exactly as they are. When the layout changes - a pot section shorts, a
+    bleed is switched in - the capacitors' currents do jump, and the
+    trapezoidal rule would ring at Nyquist on the stale ones. So the first
+    sample is a backward-Euler step of half a period: it needs no old capacitor
+    current, and its matrix is this same one. */
+void GuitarCircuit::carryState (const Netlist& previous, const std::array<double, kMaxReactive>& previousConductance,
+                                bool previousBuffered, double previousGain) noexcept
+{
+    bool sameLayout = previous.numReactives == net.numReactives;
+
+    for (int i = 0; sameLayout && i < net.numReactives; ++i)
+        sameLayout = previous.reactives[(size_t) i].a == net.reactives[(size_t) i].a
+                  && previous.reactives[(size_t) i].b == net.reactives[(size_t) i].b
+                  && previous.reactives[(size_t) i].role == net.reactives[(size_t) i].role;
+
+    // An element the old network did not have starts at the voltage its place
+    // had there: the wiper's is what the amp was hearing.
+    const double pickup = node[(size_t) kPickupNode];
+    const double wiper = previousBuffered ? pickup * previousGain
+                                          : (previous.outputNode == kGround ? 0.0 : node[(size_t) previous.outputNode]);
+
+    auto before = [&] (int n)
+    {
+        if (n == kWiperNode || (n == kToneNode && parts.taper == PotTaper::fiftiesWiring))
+            return wiper;
+
+        return n == kGround ? 0.0 : pickup;
+    };
+
+    const auto oldHistory = history;
+    const auto oldVoltage = voltage;
+    history.fill (0.0);
+    voltage.fill (0.0);
+
+    for (int i = 0; i < net.numReactives; ++i)
+    {
+        const auto& r = net.reactives[(size_t) i];
+        const double g = conductance[(size_t) i];
+        double v = r.inductor ? 0.0 : before (r.a) - before (r.b);
+        double current = 0.0;
+        double& j = history[(size_t) i];
+        j = g * v;
+
+        for (int k = 0; k < previous.numReactives; ++k)
+        {
+            if (previous.reactives[(size_t) k].role != r.role)
+                continue;
+
+            const double oldG = previousConductance[(size_t) k];
+            v = oldVoltage[(size_t) k];
+            current = oldHistory[(size_t) k] - oldG * v;
+
+            // A buffer takes no current. What the pots were drawing would have
+            // nowhere to go but the coil's own capacitance, and ring there.
+            if (r.inductor && activePath && ! previousBuffered)
+                current = 0.0;
+
+            j = sameLayout ? (oldG == g ? oldHistory[(size_t) k] : g * v + current)
+                           : (r.inductor ? current : g * v);
+        }
+
+        voltage[(size_t) i] = v;
+    }
 }
 
 //==============================================================================
@@ -501,67 +566,68 @@ double GuitarCircuit::process (double emf) noexcept
 {
     double out = emf;
 
-    if (! passThrough)
+    if (passThrough)
     {
-        if (net.outputNode == kGround)
+        node[(size_t) kPickupNode] = emf;
+    }
+    else
+    {
+        std::array<double, kNodes> rhs {};
+        rhs[(size_t) net.sourceNode] = emf / net.sourceResistance;
+
+        // Each companion's history current, injected where it flows.
+        for (int i = 0; i < net.numReactives; ++i)
         {
-            out = 0.0;
+            const auto& r = net.reactives[(size_t) i];
+            const double j = r.inductor ? -history[(size_t) i] : history[(size_t) i];
+
+            if (r.a >= 0) rhs[(size_t) r.a] += j;
+            if (r.b >= 0) rhs[(size_t) r.b] -= j;
         }
-        else
+
+        for (int row = 0; row < kNodes; ++row)
         {
-            std::array<double, kNodes> rhs {};
-            rhs[(size_t) net.sourceNode] = emf / net.sourceResistance;
+            double sum = 0.0;
 
-            // Each companion's history current, injected where it flows.
-            for (int i = 0; i < net.numReactives; ++i)
-            {
-                const auto& r = net.reactives[(size_t) i];
-                const double j = r.inductor ? -history[(size_t) i] : history[(size_t) i];
+            for (int k = 0; k < kNodes; ++k)
+                sum += inverse[(size_t) row][(size_t) k] * rhs[(size_t) k];
 
-                if (r.a >= 0) rhs[(size_t) r.a] += j;
-                if (r.b >= 0) rhs[(size_t) r.b] -= j;
-            }
-
-            std::array<double, kNodes> v {};
-
-            for (int row = 0; row < kNodes; ++row)
-            {
-                double sum = 0.0;
-
-                for (int k = 0; k < kNodes; ++k)
-                    sum += inverse[(size_t) row][(size_t) k] * rhs[(size_t) k];
-
-                v[(size_t) row] = sum;
-            }
-
-            for (int i = 0; i < net.numReactives; ++i)
-            {
-                const auto& r = net.reactives[(size_t) i];
-                const double across = (r.a >= 0 ? v[(size_t) r.a] : 0.0) - (r.b >= 0 ? v[(size_t) r.b] : 0.0);
-                const double twoGv = 2.0 * conductance[(size_t) i] * across;
-
-                double& j = history[(size_t) i];
-                j = r.inductor ? twoGv + j : twoGv - j;
-
-                if (std::abs (j) < 1.0e-30)
-                    j = 0.0;
-            }
-
-            out = v[(size_t) net.outputNode];
+            node[(size_t) row] = sum;
         }
+
+        for (int i = 0; i < net.numReactives; ++i)
+        {
+            const auto& r = net.reactives[(size_t) i];
+            const double across = (r.a >= 0 ? node[(size_t) r.a] : 0.0) - (r.b >= 0 ? node[(size_t) r.b] : 0.0);
+            const double twoGv = 2.0 * conductance[(size_t) i] * across;
+
+            double& j = history[(size_t) i];
+            j = r.inductor ? twoGv + j : twoGv - j;
+
+            if (std::abs (j) < 1.0e-30)
+                j = 0.0;
+
+            voltage[(size_t) i] = across;
+        }
+
+        // Volume at zero is a grounded output, but the pickup still plays into
+        // the pot: it is there when the volume comes back.
+        out = net.outputNode == kGround ? 0.0 : node[(size_t) net.outputNode];
     }
 
     if (activePath)
-    {
         out *= activeGain;
 
-        if (! toneBypassed)
-        {
-            const double vHalf = (out - toneState) * toneG;
-            const double lp = vHalf + toneState;
-            toneState = lp + vHalf;
-            out = lp;
-        }
+    if (toneBypassed)
+    {
+        toneState = out;   // it comes back in where the signal is
+    }
+    else
+    {
+        const double vHalf = (out - toneState) * toneG;
+        const double lp = vHalf + toneState;
+        toneState = lp + vHalf;
+        out = lp;
     }
 
     return sanitise (out);

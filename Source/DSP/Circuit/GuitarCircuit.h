@@ -136,8 +136,11 @@ private:
     /*  The netlist, independent of how it is solved. Node -1 is ground. */
     struct Netlist
     {
+        /** Which part of the guitar an element is, wherever the netlist puts it. */
+        enum class Role { coil, coilCap, toneCap, bleedCap, cable };
+
         struct Resistor { int a, b; double ohms; };
-        struct Reactive { int a, b; double value; bool inductor; };
+        struct Reactive { int a, b; double value; bool inductor; Role role; };
 
         std::array<Resistor, 8> resistors {};
         std::array<Reactive, kMaxReactive> reactives {};
@@ -148,7 +151,7 @@ private:
         int outputNode = 0;
 
         void addResistor (int a, int b, double ohms) noexcept;
-        void addReactive (int a, int b, double value, bool inductor) noexcept;
+        void addReactive (int a, int b, double value, bool inductor, Role role) noexcept;
     };
 
     static Netlist buildPassiveNetlist (const CircuitComponents& parts) noexcept;
@@ -157,6 +160,10 @@ private:
     static std::complex<double> solveContinuous (const Netlist& net, double hz) noexcept;
 
     void rebuild() noexcept;
+
+    /** Hands what the previous network was holding to the one just built. */
+    void carryState (const Netlist& previous, const std::array<double, kMaxReactive>& previousConductance,
+                     bool previousBuffered, double previousGain) noexcept;
 
     //==========================================================================
     double sr = 48000.0;
@@ -167,6 +174,8 @@ private:
     std::array<std::array<double, kNodes>, kNodes> inverse {};
     std::array<double, kMaxReactive> conductance {};
     std::array<double, kMaxReactive> history {};
+    std::array<double, kMaxReactive> voltage {};   ///< across each element, at the last sample
+    std::array<double, kNodes> node {};            ///< each node, at the last sample
 
     // Active mode: level after the buffer and the tone control's one-pole.
     bool activePath = false;
