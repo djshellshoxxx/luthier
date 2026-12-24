@@ -270,9 +270,10 @@ jobs:
         if: ${{ always() && (steps.processor_stress.outcome == 'success' || steps.processor_stress.outcome == 'failure') }}
         uses: actions/upload-artifact@v4
         with:
-          name: processor-stress-${{ matrix.edition }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: processor-stress-${{ matrix.edition }}-${{ github.run_id }}
           path: ${{ env.BUILD_DIR }}/processor-stress/
           if-no-files-found: error
+          overwrite: true
           retention-days: 14
 
       - name: Capture the native editor workflows for PR 93
@@ -309,6 +310,7 @@ jobs:
           name: editor-review-pro-linux-${{ github.run_id }}
           path: ${{ env.BUILD_DIR }}/ui-review/
           if-no-files-found: error
+          overwrite: true
 
       # Run the known macOS release blockers first so their diagnostics are
       # available without waiting for the multi-hour complete suite. The full
