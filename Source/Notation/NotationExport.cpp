@@ -5,6 +5,7 @@
 #include "GuitarProLegacyReader.h"
 #include "TabImportPipeline.h"
 #include "../Export/MidiProfiles.h"
+#include "../Export/MidiFileWriter.h"
 
 #include <algorithm>
 #include <cmath>
@@ -159,6 +160,19 @@ namespace
     }
 }
 
+namespace
+{
+    // Into a checked sibling, so a full disk or a pulled drive leaves the old
+    // file alone. CRLF as File::replaceWithText writes it.
+    bool replaceWithExportText (const juce::File& destination, const juce::String& text)
+    {
+        return MidiFileWriter::replaceWith (destination, [&text] (juce::OutputStream& out)
+        {
+            return out.writeText (text, false, false, "\r\n");
+        });
+    }
+}
+
 //==============================================================================
 bool NotationExporter::write (const PerformanceScore& score, NotationFormat format,
                               const juce::File& destination,
@@ -180,7 +194,7 @@ bool NotationExporter::write (const PerformanceScore& score, NotationFormat form
         {
             const auto xml = renderMusicXml (score, options);
 
-            if (! destination.replaceWithText (xml))
+            if (! replaceWithExportText (destination, xml))
             {
                 lastError = "Could not write " + destination.getFullPathName();
                 return false;
@@ -193,7 +207,7 @@ bool NotationExporter::write (const PerformanceScore& score, NotationFormat form
         {
             const auto text = renderAsciiTab (score, options);
 
-            if (! destination.replaceWithText (text))
+            if (! replaceWithExportText (destination, text))
             {
                 lastError = "Could not write " + destination.getFullPathName();
                 return false;
@@ -880,17 +894,13 @@ bool NotationExporter::writeMidi (const PerformanceScore& score, const juce::Fil
         }
     }
 
-    destination.deleteFile();
-
-    std::unique_ptr<juce::FileOutputStream> stream (destination.createOutputStream());
-
-    if (stream == nullptr)
+    if (! MidiFileWriter::write (destination, file))
     {
-        lastError = "Could not open " + destination.getFullPathName() + " for writing.";
+        lastError = "Could not write " + destination.getFullPathName();
         return false;
     }
 
-    return file.writeTo (*stream);
+    return true;
 }
 
 //==============================================================================
@@ -1326,22 +1336,12 @@ bool NotationExporter::writeGuitarPro (const PerformanceScore& score, const juce
 {
     const auto xml = renderGuitarProXml (score, options);
 
-    destination.deleteFile();
-
     /*  A `.gp` file is a zip with the GPIF score inside it.
 
         JUCE can write a zip, so the container is real rather than approximated.
         Guitar Pro 7 and 8 open the result; older versions read `.gp5`, which is
         a different, binary format this does not write, and the export dialog
         says so rather than producing a file that silently will not open. */
-    std::unique_ptr<juce::FileOutputStream> stream (destination.createOutputStream());
-
-    if (stream == nullptr)
-    {
-        lastError = "Could not open " + destination.getFullPathName() + " for writing.";
-        return false;
-    }
-
     juce::ZipFile::Builder builder;
 
     auto xmlData = std::make_unique<juce::MemoryInputStream> (
@@ -1352,7 +1352,10 @@ bool NotationExporter::writeGuitarPro (const PerformanceScore& score, const juce
 
     double progress = 0.0;
 
-    if (! builder.writeToStream (*stream, &progress))
+    if (! MidiFileWriter::replaceWith (destination, [&builder, &progress] (juce::OutputStream& out)
+                                       {
+                                           return builder.writeToStream (out, &progress);
+                                       }))
     {
         lastError = "Could not write the Guitar Pro bundle.";
         return false;
