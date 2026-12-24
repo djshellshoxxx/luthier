@@ -577,6 +577,17 @@ bool LuthierEngine::swapPartsAtBlockBoundary (const DerivedAcoustics& d, GuitarT
     return true;
 }
 
+namespace
+{
+    /*  The gauge a string is given over its set's, or 0 to read the set by string
+        number. The sets are cut for single strings; a 12-string reads them by course. */
+    double gaugeOverrideInches (const GuitarSpec& spec, double custom, int s) noexcept
+    {
+        return custom <= 0.0 && spec.twelveString ? StringMaterials::getTwelveStringDiameterInches (spec.stringGauge, s)
+                                                  : custom;
+    }
+}
+
 void LuthierEngine::applyPartSwapLive (const PendingPartSwap& swap) noexcept
 {
     const auto& d = swap.derived;
@@ -634,7 +645,7 @@ void LuthierEngine::applyPartSwapLive (const PendingPartSwap& swap) noexcept
     {
         const double openHz = tuning.getEffectiveOpenFrequency (i);
         auto s = StringMaterials::computeSpec (spec.stringMaterial, spec.stringGauge, StringAge::Fresh, i, openHz,
-                                               spec.scaleLengthMm, customGauges[(size_t) i]);
+                                               spec.scaleLengthMm, gaugeOverrideInches (spec, customGauges[(size_t) i], i));
 
         bool accepted = true;
         s.tensionNewtons = validator.checkTension (i, s.tensionNewtons, spec.scaleLengthMm, samplePosition, accepted);
@@ -1000,7 +1011,7 @@ void LuthierEngine::refreshStringPhysics()
                                                i,
                                                openHz,
                                                spec.scaleLengthMm,
-                                               customGauges[(size_t) i],
+                                               gaugeOverrideInches (spec, customGauges[(size_t) i], i),
                                                partsStringWound[(size_t) i]);
 
         // Validator check 1: a tuning that would need an impossible tension is
@@ -1430,6 +1441,20 @@ void LuthierEngine::reseedCouplingPitches() noexcept
 }
 
 //==============================================================================
+namespace
+{
+    /*  character-wear 3 and 7: how far a worn crown and the saddle's height put a
+        stopped note off pitch. A string open at the nut has neither, a fretless
+        neck no crowns. */
+    double intonationOffsetCents (const CharacterEngine& character, bool fretless, int s, double fret) noexcept
+    {
+        if (fret <= 0.0)
+            return 0.0;
+
+        return (fretless ? 0.0 : character.getFretDetuneCents (fret)) + character.getSaddleIntonationCents (s, fret);
+    }
+}
+
 void LuthierEngine::triggerNote (const NoteOnEvent& e) noexcept
 {
     const int s = juce::jlimit (0, numStrings - 1, e.stringIndex);
@@ -1650,8 +1675,7 @@ void LuthierEngine::triggerNote (const NoteOnEvent& e) noexcept
         // A worn crown alters the effective string length by a few cents.
         // SPEC-SWEEP: CW-22 - and the saddle's height variation moves the
         // fretted intonation (character-wear 7).
-        const double detune = character.getFretDetuneCents (fret)
-                              + character.getSaddleIntonationCents (s, fret);
+        const double detune = underBar ? 0.0 : intonationOffsetCents (character, fretless, s, fret);
 
         if (detune != 0.0)
             str.setTargetFrequency (e.pitchHz * std::pow (2.0, detune / 1200.0));
@@ -2530,6 +2554,10 @@ void LuthierEngine::updatePerBlockModulation (int numSamples) noexcept
     // it is the pick's, not the vibrato's.
     const double vibratoDepthFromCc = scrape.ownsVibratoControllers() ? 0.0 : midi.getVibratoDepth();
 
+    // By elapsed time, not per call: hosts choose the block size. 0.53 s is what
+    // 2 % a block came to at 512 samples and 48 kHz.
+    const double vibratoRamp = 1.0 - std::exp (-(double) numSamples / (0.528 * sr));
+
     for (int s = 0; s < numStrings; ++s)
     {
         vibratoLfo[(size_t) s].setRate (vibratoRate);
@@ -2538,7 +2566,7 @@ void LuthierEngine::updatePerBlockModulation (int numSamples) noexcept
         // rather than appearing instantly: a player's hand takes a moment to start
         // shaking the string.
         const double target = vibratoDepthFromCc * vibratoDepthCents;
-        vibratoAmount[(size_t) s] += (target - vibratoAmount[(size_t) s]) * 0.02;
+        vibratoAmount[(size_t) s] += (target - vibratoAmount[(size_t) s]) * vibratoRamp;
 
         double vib = 0.0;
 
@@ -2583,9 +2611,15 @@ void LuthierEngine::updatePerBlockModulation (int numSamples) noexcept
         }
         else
         {
+            // A note struck under the bar keeps the bar's intonation when Slide Mode is
+            // switched off beneath it.
+            const double intonation = noteStopKind[(size_t) s] == SoundingNotes::slide
+                                        ? 0.0 : intonationOffsetCents (character, fretless, s, techniqueFret (s));
+
             hz = tuning.computeFrequency (s, techniqueFret (s),   // TECHNIQUES: a held tap sets the length
                                           bend + whammyCents + vib + magnetDetuneCents + scrape.getPitchOffsetCents (s)
-                                            + environment.fretCents (s, currentFret[(size_t) s]));   // environment.md 2.5
+                                            + environment.fretCents (s, currentFret[(size_t) s])   // environment.md 2.5
+                                            + intonation);
 
             slideStopFret[(size_t) s] = -1.0;           // animated-strings.md 4.1
             fingerBendCents[(size_t) s] = bend + vib;   // finger bend and vibrato only (2.4)

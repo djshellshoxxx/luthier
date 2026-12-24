@@ -112,6 +112,10 @@ public:
     /** Wire diameter in inches for one string of a gauge set. */
     static double getGaugeDiameterInches (StringGauge g, int stringIndex) noexcept;
 
+    /** The same set on a 12-string: its six gauges are the courses' main strings,
+        and an octave string is lighter by the factory 10-47 set's proportions. */
+    static double getTwelveStringDiameterInches (StringGauge g, int stringIndex) noexcept;
+
     /** Computes everything StringEngine needs.
 
         @param material     wire material
