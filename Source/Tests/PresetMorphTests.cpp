@@ -350,3 +350,20 @@ LUTHIER_TEST (PresetMorph, theBrowserMorphRowFillsTheSelectedSlot)
     CHECK (! processor->getPresetMorph().isEnabled());
     CHECK (! slotA->isVisible() && ! slider->isVisible());
 }
+
+LUTHIER_TEST (PresetMorph, crossingTheMiddleKeepsTheOpenColumnFolding)
+{
+    Morph morph;
+    setPosition (morph.processor, 0.0f);
+    auto& folds = morph.processor.getPresetManager().getColumnSections();
+    folds.setCollapsed (AdvancedSection::microphones, true);
+    folds.setCollapsed (AdvancedSection::body, true);
+    const int mask = folds.getMask();
+    CHECK (mask != 0);
+
+    for (const float position : { 0.75f, 0.25f, 1.0f })
+    {
+        setPosition (morph.processor, position);
+        CHECK_MSG (folds.getMask() == mask, "the morph at " + juce::String (position, 2) + " changed the folded sections");
+    }
+}

@@ -85,7 +85,9 @@ void PresetMorph::apply (double position)
     if (side != loadedSide)
     {
         auto& presets = processor.getPresetManager();
-        presets.fromVar (slots[(size_t) side]);
+        // The slot's column folding stays out of it: automation can cross 0.5
+        // while the user is working in those columns.
+        presets.fromVar (slots[(size_t) side], false);
         presets.applyExtraState();   // the per-string tuning and gauges come with it
         processor.getParameterBridge().applyAllNow();
         loadedSide = side;
