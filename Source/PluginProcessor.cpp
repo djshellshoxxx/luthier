@@ -1768,7 +1768,21 @@ void LuthierAudioProcessor::fadeInAfterStructuralChange()
 void LuthierAudioProcessor::processSlice (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
 {
     const int numSamples = buffer.getNumSamples();
-    const auto hostPosition = hostClock.read (getPlayHead());
+    auto hostPosition = hostClock.read (getPlayHead());
+
+    // The play head answers for the host block's first sample; a later slice of
+    // an oversized block is further on in the song.
+    if (hostPosition && referenceHostSliceOffset > 0 && hostPosition->getIsPlaying())
+    {
+        const auto hostBpm = hostPosition->getBpm();
+        const double bpm = hostBpm && HostClock::isValidTempo (*hostBpm) ? *hostBpm : hostTempo.load();
+
+        if (const auto ppq = hostPosition->getPpqPosition())
+            hostPosition->setPpqPosition (*ppq + (double) referenceHostSliceOffset * bpm / (60.0 * currentSampleRate));
+        if (const auto seconds = hostPosition->getTimeInSeconds())
+            hostPosition->setTimeInSeconds (*seconds + (double) referenceHostSliceOffset / currentSampleRate);
+    }
+
     reference::HostTransport boardHost;
     if (hostPosition)
     {
@@ -1778,8 +1792,6 @@ void LuthierAudioProcessor::processSlice (juce::AudioBuffer<float>& buffer, juce
         boardHost.playing = hostPosition->getIsPlaying();
         if (auto ts = hostPosition->getTimeSignature()) { boardHost.tsNum = ts->numerator; boardHost.tsDen = ts->denominator; }
     }
-    if (boardHost.valid && boardHost.playing)
-        boardHost.ppq += (double) referenceHostSliceOffset * boardHost.bpm / (60.0 * currentSampleRate);
     engine.setReferencePedalTransport (boardHost);
     captureReferenceHostAutomation();
 

@@ -479,3 +479,180 @@ LUTHIER_TEST (MidiIntake, programChangeStillRecallsWhenTheBankCannotLoad)
     CHECK (serviceTimerUntil ([&] { return bank.p.getSnapshots().getCurrentSnapshot() == 1; }));
     CHECK_NEAR (gainOf (bank.p), 0.55f, 0.01f);
 }
+
+//==============================================================================
+namespace
+{
+    struct Rendered
+    {
+        std::vector<float> left;
+        std::vector<std::array<int, 4>> midi;   // time, status, data 1, data 2
+        int noteOns = 0;
+    };
+
+    /** Four beats of quarter down-strums with the practice click on the host's
+        beat, prepared at 512 and rendered in host blocks of `hostBlock`. */
+    Rendered renderSong (int hostBlock, bool tempoOnlyAtTheStart)
+    {
+        constexpr int kPrepared = 512;
+        constexpr int kLength = 1536 * 64;
+
+        Rig rig (kPrepared);
+        auto& p = *rig.processor;
+        SongHead head;
+        p.setPlayHead (&head);
+        p.setNonRealtime (true);   // one quality level, whatever the machine's load
+
+        MidiOutConfig config;
+        config.enabled = config.rhythmEngine = true;
+        config.passThrough = false;
+        p.getRouting().setMidiOutConfig (config);
+        p.getEngine().getCharacterEngine().setSeed (1);
+
+        strumQuarters (p.getEngine().getRhythmEngine());
+
+        p.setPracticePanelOpen (true);
+        p.getMetronome().setEnabled (true);
+        p.setClickToMain (true);
+
+        juce::AudioBuffer<float> buffer (2, hostBlock);
+        Rendered out;
+
+        for (int position = 0; position < kLength; position += hostBlock)
+        {
+            rig.midi.clear();
+
+            if (position == 0)
+                for (int note : { 40, 47, 52, 56, 59, 64 })
+                    rig.midi.addEvent (juce::MidiMessage::noteOn (1, note, 0.8f), 0);
+
+            head.position = position;
+            head.givesTempo = position == 0 || ! tempoOnlyAtTheStart;
+            buffer.clear();
+            p.processBlock (buffer, rig.midi);
+
+            for (const auto m : rig.midi)
+            {
+                if (m.numBytes != 3)
+                    continue;
+
+                out.midi.push_back ({ position + m.samplePosition, m.data[0], m.data[1], m.data[2] });
+                out.noteOns += (m.data[0] & 0xf0) == 0x90 && m.data[2] > 0 ? 1 : 0;
+            }
+
+            for (int i = 0; i < hostBlock; ++i)
+                out.left.push_back (buffer.getSample (0, i));
+        }
+
+        return out;
+    }
+
+    double largestDifference (const std::vector<float>& a, const std::vector<float>& b)
+    {
+        double worst = 0.0;
+        for (size_t i = 0; i < juce::jmin (a.size(), b.size()); ++i)
+            worst = juce::jmax (worst, (double) std::abs (a[i] - b[i]));
+        return worst;
+    }
+}
+
+/*  A host block over the prepared size is rendered in slices, and each slice
+    is later in the song than the one before: a strum or a click in the first
+    must not play again in the rest. */
+LUTHIER_TEST (MidiIntake, anOversizedBlockMovesThroughTheSongSliceBySlice)
+{
+    for (const bool tempoOnlyAtTheStart : { false, true })
+    {
+        const auto reference = renderSong (512, tempoOnlyAtTheStart);
+        CHECK_MSG (reference.noteOns >= 16, "only " + juce::String (reference.noteOns) + " strummed notes");
+
+        for (const int hostBlock : { 1024, 1536 })
+        {
+            const auto big = renderSong (hostBlock, tempoOnlyAtTheStart);
+            const auto tag = "[" + juce::String (hostBlock) + (tempoOnlyAtTheStart ? ", no tempo] " : "] ");
+
+            CHECK_MSG (big.noteOns == reference.noteOns, tag + juce::String (big.noteOns) + " strummed notes, not "
+                                                           + juce::String (reference.noteOns));
+            CHECK_MSG (big.midi == reference.midi, tag + "the strums are not at the same times");
+
+            const double difference = largestDifference (big.left, reference.left);
+            CHECK_MSG (difference < 1.0e-4, tag + "the audio differs by " + juce::String (difference));
+        }
+    }
+}
+
+namespace
+{
+    using namespace luthier::reference;
+
+    std::vector<double> boardSliceStarts;   // audio thread of the test below, which is the test's own
+
+    const ParamDesc clockProbeParams[] {
+        { "clock_probe_gain", "Gain", "", ParamKind::Continuous, Taper::Linear, 0, 1, 1.0f, 1, 0, nullptr, PF_Automatable, 0, -1 }
+    };
+    const PedalDesc clockProbeDesc { "test.clock-probe", "clock_probe_", 1, "Clock probe", "Test", nullptr,
+        ChannelMode::Stereo, BypassMode::DSP, 1, clockProbeParams, 0, false, false, false, 1 };
+
+    class ClockProbe final : public IPedal
+    {
+    public:
+        const PedalDesc& desc() const noexcept override { return clockProbeDesc; }
+        void prepare (double, int, int) override {}
+        uint64_t getPreparedMemoryBytes() const noexcept override { return sizeof (*this); }
+        void reset() noexcept override {}
+        void setTime (const TimeInfo& time) noexcept override
+        {
+            if (boardSliceStarts.size() < boardSliceStarts.capacity())
+                boardSliceStarts.push_back (time.ppq);
+        }
+        void setParam (int, float value) noexcept override { gain = value; }
+        float getParam (int) const noexcept override { return gain; }
+        void process (double*, double*, int) noexcept override {}
+
+    private:
+        float gain = 1.0f;
+    };
+
+    std::unique_ptr<IPedal> makeClockProbe() { return std::make_unique<ClockProbe>(); }
+}
+
+/*  The pedalboard already knew its place in an oversized block; it must not be
+    moved along twice now that every reader does. */
+LUTHIER_TEST (MidiIntake, thePedalboardClockIsAdvancedOncePerSlice)
+{
+    PedalRegistry::TestScope scope;
+    CHECK (PedalRegistry::add (clockProbeDesc, makeClockProbe, fixedPreparedMemory<ClockProbe>));
+
+    auto p = std::make_unique<LuthierAudioProcessor>();
+    auto& model = p->getEngine().getReferencePedals().model();
+    CHECK (model.apply (cmd::Add { "test.clock-probe" }));
+    CHECK (model.apply (cmd::SetBoardEnabled { true }));
+
+    SongHead head;
+    p->setPlayHead (&head);
+    p->prepareToPlay (kSr, 512);
+
+    juce::AudioBuffer<float> audio (2, 1536);
+    juce::MidiBuffer midi;
+    audio.clear();
+    p->processBlock (audio, midi);
+
+    head.position = 1536;
+    boardSliceStarts.clear();
+    boardSliceStarts.reserve (4096);
+    audio.clear();
+    p->processBlock (audio, midi);
+
+    CHECK (! boardSliceStarts.empty());
+
+    // The last thing the board was told falls inside the third slice.
+    const double last = boardSliceStarts.empty() ? 0.0 : boardSliceStarts.back();
+    const double third = head.ppq() + 1024.0 / kSamplesPerBeat;
+    CHECK_MSG (last >= third - 1.0e-9 && last < head.ppq() + 1536.0 / kSamplesPerBeat,
+               "the board ended the block at beat " + juce::String (last, 6) + "; its last slice starts at " + juce::String (third, 6));
+    CHECK_NEAR (p->getEngine().getTransportPpq(), third, 1.0e-9);
+
+    p->setPlayHead (nullptr);
+    p->releaseResources();
+    boardSliceStarts = {};
+}
