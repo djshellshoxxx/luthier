@@ -1495,6 +1495,7 @@ void LuthierEngine::triggerNote (const NoteOnEvent& e) noexcept
                 later.absoluteSample = blockStartSample + activeSampleOffset + delay;
                 later.fingerAlternated = true;
                 later.fromRiff = firingRiff;
+                later.sequence = firingSequence;
                 scheduled[(size_t) numScheduled++] = later;
                 return;
             }
@@ -1542,24 +1543,14 @@ void LuthierEngine::triggerNote (const NoteOnEvent& e) noexcept
     // never reported as a note.
     if (! e.deadStrike)
     {
+        overtake (s);
         stringMidiNote[(size_t) s] = e.midiNote;
 
         // Routing-io 6: what is actually ringing, at the sample it started.
         stringActivity.push ({ activeSampleOffset, s, e.midiNote, (float) e.velocity, true, firingRiff });
 
-        // REALISM-B: this note's own hand replaces any other's on the string;
-        // a staggered note-off still owed to it would end the new note.
+        // REALISM-B: this note's own hand replaces any other's on the string.
         onRealismBNoteOn (s);
-
-        // (Marked, not removed: this runs inside fireScheduledEvents' loop.)
-        for (int i = 0; i < numScheduled; ++i)
-        {
-            auto& ev = scheduled[(size_t) i];
-
-            if (! ev.isNoteOn && ev.staggered && ev.noteOff.stringIndex == s
-                && ev.absoluteSample > blockStartSample + activeSampleOffset)
-                ev.cancelled = true;
-        }
 
         lastNoteOnSample = blockStartSample + activeSampleOffset;
         lastNoteOnString = s;
@@ -2153,6 +2144,27 @@ void LuthierEngine::setPickMaterialAndFingers (Excitation::Material material, bo
 }
 
 //==============================================================================
+void LuthierEngine::overtake (int s) noexcept
+{
+    for (int i = numScheduled; --i >= 0;)
+    {
+        const auto& ev = scheduled[(size_t) i];
+
+        if (ev.kind != 0 || ev.sequence >= firingSequence
+            || (ev.isNoteOn ? ev.noteOn.stringIndex : ev.noteOff.stringIndex) != s)
+            continue;
+
+        // The old note ends here instead: MIDI out still has to hear of it.
+        if (! ev.isNoteOn && stringMidiNote[(size_t) s] >= 0)
+        {
+            stringActivity.push ({ activeSampleOffset, s, stringMidiNote[(size_t) s], 0.0f, false, ev.fromRiff });
+            stringMidiNote[(size_t) s] = -1;
+        }
+
+        scheduled[(size_t) i] = scheduled[(size_t) (--numScheduled)];
+    }
+}
+
 void LuthierEngine::applyNoteOff (const NoteOffEvent& e) noexcept
 {
     const int s = juce::jlimit (0, numStrings - 1, e.stringIndex);
@@ -2161,28 +2173,41 @@ void LuthierEngine::applyNoteOff (const NoteOffEvent& e) noexcept
     // sounding, not the -1 that replaces it.
     const int soundingNote = stringMidiNote[(size_t) s];
 
-    if (soundingNote >= 0)
-        stringActivity.push ({ activeSampleOffset, s, soundingNote, 0.0f, false, firingRiff });
-
-    /*  bass-techniques 6 (MODEL-GAPS): a middle-finger note still waiting for
-        its finger has not started yet; its note-off waits until just after it,
-        so the note is not left ringing. */
+    /*  The note it ends may not have sounded yet: a strum still crossing, timing
+        jitter or a bass's middle finger can put a note after its own key-up. The
+        note-off then waits until the note has had the chord window's 10 ms to
+        speak, or it would ring on with no key down. */
     for (int i = 0; i < numScheduled; ++i)
     {
-        const auto& pending = scheduled[(size_t) i];
+        auto& pending = scheduled[(size_t) i];
 
-        if (pending.isNoteOn && pending.fingerAlternated && pending.noteOn.stringIndex == s
-            && pending.absoluteSample > blockStartSample + activeSampleOffset
-            && numScheduled < kMaxScheduledEvents)
+        if (! pending.isNoteOn || pending.noteOn.deadStrike || pending.noteOn.stringIndex != s
+            || pending.sequence > firingSequence || pending.fromRiff != firingRiff)
+            continue;
+
+        if (numScheduled < kMaxScheduledEvents)
         {
             ScheduledEvent off;
             off.isNoteOn = false;
             off.noteOff = e;
-            off.absoluteSample = pending.absoluteSample + 1;
+            off.absoluteSample = pending.absoluteSample + (int64_t) (0.010 * sr);
+            off.fromRiff = firingRiff;
+            off.sequence = firingSequence;
             scheduled[(size_t) numScheduled++] = off;
-            return;
+
+            if (soundingNote < 0)
+                return;
         }
+        else
+        {
+            pending = scheduled[(size_t) (--numScheduled)];   // no room to wait: unplayed beats unended
+        }
+
+        break;   // whatever still sounds on the string has no key down either: it stops now
     }
+
+    if (soundingNote >= 0)
+        stringActivity.push ({ activeSampleOffset, s, soundingNote, 0.0f, false, firingRiff });
 
     if (soundingNote >= 0 && perfCapture != nullptr)
         perfCapture->noteOff (captureOffset(), s, e.letRing);
@@ -2278,6 +2303,7 @@ void LuthierEngine::scheduleEvents (const PlayEventQueue& queue, int numSamples)
                                                  e.absoluteSample - blockStartSample);
 
         firingRiff = e.fromRiff;
+        firingSequence = e.sequence;
 
         if (e.isNoteOn)
             triggerNote (e.noteOn);
@@ -2287,6 +2313,9 @@ void LuthierEngine::scheduleEvents (const PlayEventQueue& queue, int numSamples)
         firingRiff = false;
     };
 
+    const int64_t base = lastSequence + 1;   // for order 0: older than the rest of the queue, newer than the last one
+    lastSequence = base + queue.getLastOrder();
+
     for (int i = 0; i < queue.getNumNoteOns(); ++i)
     {
         ScheduledEvent e;
@@ -2294,12 +2323,20 @@ void LuthierEngine::scheduleEvents (const PlayEventQueue& queue, int numSamples)
         e.noteOn = queue.getNoteOn (i);
         e.absoluteSample = samplePosition + e.noteOn.sampleOffset;
         e.fromRiff = schedulingRiff;
+        e.sequence = base + e.noteOn.order;
         push (e);
     }
 
+    if (queue.getAllNotesOffOrder() > 0)
+        for (int i = numScheduled; --i >= 0;)
+            if (const auto& ev = scheduled[(size_t) i];
+                ev.isNoteOn && ! ev.fromRiff && ev.sequence < base + queue.getAllNotesOffOrder()
+                && ev.absoluteSample > samplePosition + queue.getAllNotesOffSample())
+                scheduled[(size_t) i] = scheduled[(size_t) (--numScheduled)];
+
     // REALISM-B: string-interaction.md 4, a chord's fingers leave one by one.
     std::array<int64_t, PlayEventQueue::kCapacity> offDue {};
-    const int staggered = stageNoteOffs (queue, offDue);
+    stageNoteOffs (queue, offDue);
 
     for (int i = 0; i < queue.getNumNoteOffs(); ++i)
     {
@@ -2307,37 +2344,49 @@ void LuthierEngine::scheduleEvents (const PlayEventQueue& queue, int numSamples)
         e.isNoteOn = false;
         e.noteOff = queue.getNoteOff (i);
         e.absoluteSample = offDue[(size_t) i];
-        e.staggered = staggered > 0 && offDue[(size_t) i] != samplePosition + e.noteOff.sampleOffset;
         e.fromRiff = schedulingRiff;
+        e.sequence = base + e.noteOff.order;
         push (e);
     }
 }
 
 void LuthierEngine::fireScheduledEvents (int64_t absoluteSample) noexcept
 {
-    for (int i = 0; i < numScheduled;)
+    for (;;)
     {
-        auto& e = scheduled[(size_t) i];
+        // The next due event: the earliest, and of two on one sample the one
+        // played first (a repeated note's off and on often share one). Looked
+        // up afresh each time, because firing one adds to and takes from the
+        // schedule.
+        int next = -1;
 
-        if (e.absoluteSample > absoluteSample)
+        for (int i = 0; i < numScheduled; ++i)
         {
-            ++i;
-            continue;
+            const auto& e = scheduled[(size_t) i];
+
+            if (e.absoluteSample > absoluteSample)
+                continue;
+
+            if (next < 0 || e.absoluteSample < scheduled[(size_t) next].absoluteSample
+                || (e.absoluteSample == scheduled[(size_t) next].absoluteSample
+                    && e.sequence < scheduled[(size_t) next].sequence))
+                next = i;
         }
+
+        if (next < 0)
+            return;
+
+        const auto fired = scheduled[(size_t) next];
+        scheduled[(size_t) next] = scheduled[(size_t) (--numScheduled)];
 
         // Where in this block the event landed, for MIDI out's string-activity
         // stream. An event scheduled in an earlier block is already overdue and
         // fires on this block's first sample, which is what the clamp expresses.
         activeSampleOffset = (int) juce::jlimit ((int64_t) 0, (int64_t) taps.getMaxBlockSize(),
-                                                 e.absoluteSample - blockStartSample);
-
-        // bass-techniques 6: a middle-finger note plays with its finger's
-        // tone and is not alternated a second time. Copied first: triggerNote
-        // may append to the schedule.
-        const auto fired = e;
-        scheduled[(size_t) i] = scheduled[(size_t) (--numScheduled)];
+                                                 fired.absoluteSample - blockStartSample);
 
         firingRiff = fired.fromRiff;   // riff-library 5.3: kept off live MIDI out
+        firingSequence = fired.sequence;
 
         if (fired.kind == kDampingLift)
         {
@@ -2345,19 +2394,18 @@ void LuthierEngine::fireScheduledEvents (int64_t absoluteSample) noexcept
         }
         else if (fired.isNoteOn)
         {
+            // bass-techniques 6: a middle-finger note plays with its finger's
+            // tone and is not alternated a second time.
             firingAlternated = fired.fingerAlternated;
             triggerNote (fired.noteOn);
             firingAlternated = false;
         }
-        else if (! fired.cancelled)   // REALISM-B: a new note on the string took it first
+        else
         {
             applyNoteOff (fired.noteOff);
         }
 
         firingRiff = false;
-
-        // Swap-removed above: order within a single sample does not matter,
-        // and it keeps the cost at O(1) per event.
     }
 }
 
@@ -3015,9 +3063,10 @@ void LuthierEngine::processSubBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
     // When rhythm stops, its string releases still reach the audio scheduler.
     // MIDI output resolves those releases against its own actually-held pitches.
+    // First: a live note in this block takes its string after the strum let go.
     if (! rhythmDriving)
         for (int i = 0; i < rhythmEvents.getNumNoteOffs(); ++i)
-            events.addNoteOff (rhythmEvents.getNoteOff (i));
+            events.addNoteOff (rhythmEvents.getNoteOff (i), true);
     techniqueStampEvents (rhythmDriving ? rhythmEvents : events, rhythmDriving);
     scheduleEvents (rhythmDriving ? rhythmEvents : events, numSamples);
 

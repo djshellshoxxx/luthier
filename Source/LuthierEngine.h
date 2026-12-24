@@ -219,7 +219,7 @@ public:
     /*  Starts a note now, bypassing MIDI interpretation and scheduling. For the
         tests and the offline renderer, which need a note on a named string at
         a named fret. Audio thread. */
-    void triggerNoteNow (const NoteOnEvent& e) noexcept { triggerNote (e); }
+    void triggerNoteNow (const NoteOnEvent& e) noexcept { firingSequence = ++lastSequence; triggerNote (e); }
 
     /*  fret-buzz.md: the setup. The scale length and string count are the
         guitar's and are filled in here; the rest comes from the parameters. */
@@ -739,7 +739,7 @@ public:
     void setHarmonicTouch (const HarmonicTouchSettings& s) noexcept { harmonicTouch = s; }
 
     /** Ends a note now, as triggerNoteNow starts one (tests, offline renderer). Audio thread. */
-    void releaseNoteNow (const NoteOffEvent& e) noexcept { applyNoteOff (e); }
+    void releaseNoteNow (const NoteOffEvent& e) noexcept { firingSequence = ++lastSequence; applyNoteOff (e); }
     const HarmonicTouchSettings& getHarmonicTouch() const noexcept { return harmonicTouch; }
 
     /** string-interaction.md 7. */
@@ -903,8 +903,7 @@ private:
         int64_t absoluteSample = 0;
         bool fingerAlternated = false;   ///< bass-techniques 6: already given its finger's timing
         bool fromRiff = false;           ///< riff-library 5.3: a riff audition event
-        bool staggered = false;   ///< REALISM-B: string-interaction.md 4 delayed this note-off
-        bool cancelled = false;   ///< REALISM-B: a new note on the string took it first
+        int64_t sequence = 0;            ///< the order it was played in, across every queue
 
         int kind = 0;                    ///< FEAT-ASSIST: kDampingLift is auto-articulation.md 3.6's mute lift
         juce::uint32 serial = 0;         ///< FEAT-ASSIST: the note the lift belongs to
@@ -915,6 +914,15 @@ private:
     static constexpr int kMaxScheduledEvents = 192;
     std::array<ScheduledEvent, kMaxScheduledEvents> scheduled {};
     int numScheduled = 0;
+
+    /*  A strum, jitter, the bass's middle finger and the release stagger all
+        move an event's sample, so on one string two can pass each other. The
+        order they were played in decides: a note-on takes the string from every
+        older event still waiting for it (overtake), and a note-off waits for
+        the note it ends (applyNoteOff). */
+    int64_t lastSequence = 0;     ///< the newest event played
+    int64_t firingSequence = 0;   ///< the event being fired
+    void overtake (int s) noexcept;
 
     // --- instrument ----------------------------------------------------------
     std::array<StringEngine, kMaxStrings> strings;
@@ -1317,7 +1325,7 @@ private:
 
     // Release stagger (string-interaction.md 4).
     RtRandom staggerRng { 0x57A66E5ull };
-    int stageNoteOffs (const PlayEventQueue& queue, std::array<int64_t, PlayEventQueue::kCapacity>& due) noexcept;
+    void stageNoteOffs (const PlayEventQueue& queue, std::array<int64_t, PlayEventQueue::kCapacity>& due) noexcept;
 
     // Crosstalk (string-interaction.md 5).
     bool crosstalkWasBent = false;

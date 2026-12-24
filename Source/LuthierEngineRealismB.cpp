@@ -282,10 +282,10 @@ void LuthierEngine::updatePalmSpread() noexcept
 }
 
 //==============================================================================
-// string-interaction.md 4: release stagger. Returns how many note-offs it
-// staggered; `due` holds every note-off's absolute sample.
+// string-interaction.md 4: release stagger. `due` holds every note-off's
+// absolute sample.
 
-int LuthierEngine::stageNoteOffs (const PlayEventQueue& queue, std::array<int64_t, PlayEventQueue::kCapacity>& due) noexcept
+void LuthierEngine::stageNoteOffs (const PlayEventQueue& queue, std::array<int64_t, PlayEventQueue::kCapacity>& due) noexcept
 {
     const int count = queue.getNumNoteOffs();
 
@@ -293,11 +293,10 @@ int LuthierEngine::stageNoteOffs (const PlayEventQueue& queue, std::array<int64_
         due[(size_t) i] = samplePosition + queue.getNoteOff (i).sampleOffset;
 
     if (interaction.releaseStaggerMs <= 0.0 || count < 2)
-        return 0;
+        return;
 
     const int64_t window = (int64_t) std::ceil (0.003 * sr);
     std::array<bool, PlayEventQueue::kCapacity> grouped {};
-    int staggered = 0;
 
     for (int i = 0; i < count; ++i)
     {
@@ -349,11 +348,8 @@ int LuthierEngine::stageNoteOffs (const PlayEventQueue& queue, std::array<int64_
 
             due[(size_t) j] += (int64_t) std::round (delayMs * 0.001 * sr);
             grouped[(size_t) j] = true;
-            ++staggered;
         }
     }
-
-    return staggered;
 }
 
 //==============================================================================

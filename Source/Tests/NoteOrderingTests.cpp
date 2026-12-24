@@ -17,6 +17,8 @@
 #include <atomic>
 #include <thread>
 
+namespace luthier::tests { long allocationsOnThisThread() noexcept; }   // CircuitTests.cpp
+
 using namespace luthier;
 using namespace luthier::tests;
 
@@ -28,6 +30,8 @@ namespace
     int ms (double milliseconds) { return (int) (milliseconds * 0.001 * kSr); }
 
     using Damping = StringEngine::Damping;
+
+    const std::vector<int> kEChord { 40, 47, 52, 56, 59, 64 };
 
     struct Rig
     {
@@ -132,6 +136,443 @@ namespace
         std::vector<Heard> heard;
         juce::int64 position = 0;
     };
+
+    /** 20 strings a second: a six-string chord takes 250 ms to cross. */
+    void strumSlowly (Rig& rig) { rig.engine.getMidiInterpreter().setStrumSpeedMs (50.0); }
+
+    void playChord (Rig& rig, int onAt, int offAt = -1)
+    {
+        for (int n : kEChord)
+            rig.on (onAt, n);
+
+        if (offAt >= 0)
+            for (int n : kEChord)
+                rig.off (offAt, n);
+    }
+
+    /** Down-strums on the beat, 60 bpm, nothing humanised. */
+    void strumOnTheBeat (LuthierEngine& engine, double crossingSps, bool freeRun = true)
+    {
+        RhythmPattern p;
+        p.setName ("Test Quarters");
+        p.setKind (RhythmPattern::Kind::strum);
+        p.setSubdivision (Subdivision::sixteenth);
+        p.setLength (16);
+        p.setSwing (0.5);
+        p.setCrossingSps (crossingSps);
+
+        for (int i = 0; i < 16; ++i)
+        {
+            StrumStep step;
+            step.type = (i % 4 == 0) ? StrumType::down : StrumType::rest;
+            step.dynamic = 1.0;
+            step.stringMask = 0x0FFF;
+            p.setStrumStep (i, step);
+        }
+
+        RhythmHumanise flat;
+        flat.timingMs = flat.velocityPercent = flat.missPercent = flat.ghostPercent = flat.amount = 0.0;
+
+        engine.setTempoBpm (60.0);
+        engine.getRhythmEngine().setPattern (p);
+        engine.getRhythmEngine().setHumanise (flat);
+        engine.getRhythmEngine().setFreeRun (freeRun);
+        engine.getRhythmEngine().setEnabled (true);
+    }
+}
+
+//==============================================================================
+// A note whose key is up before it sounds.
+
+LUTHIER_TEST (NoteOrdering, aSlowStrumReleasedEarlyLeavesNothingRinging)
+{
+    Rig rig (PlayingMode::Poly);
+    strumSlowly (rig);
+    playChord (rig, 0, ms (100));
+    rig.runTo (ms (400));
+
+    const auto strings = rig.struck();
+    CHECK_MSG (strings.size() == 6, juce::String ((int) strings.size()) + " strings struck, expected 6");
+    CHECK_MSG (rig.notesStartedAfter (ms (110)) >= 2, "the strum was over before the keys came up");
+    CHECK_MSG (rig.numHeld() == 0, juce::String (rig.numHeld()) + " strings still held 300 ms after the last key-up");
+    CHECK (rig.hasDamping (strings, Damping::Released));
+
+    // Each string's one off follows its one on, and leaves the note time to speak.
+    for (int s : strings)
+    {
+        juce::int64 on = -1, off = -1;
+        int events = 0;
+
+        for (const auto& h : rig.heard)
+            if (h.string == s)
+            {
+                (h.on ? on : off) = h.sample;
+                ++events;
+            }
+
+        CHECK_MSG (events == 2 && off - on >= ms (9.9),
+                   "string " + juce::String (s) + ": " + juce::String (events) + " events, on at " + juce::String (on)
+                     + ", off at " + juce::String (off));
+    }
+}
+
+LUTHIER_TEST (NoteOrdering, anOrdinaryStrumKeepsItsTiming)
+{
+    // The default crossing is over long before the keys come up: nothing waits.
+    Rig rig (PlayingMode::Poly);
+    rig.engine.getMidiInterpreter().setStrumSpeedMs (5.0);
+    playChord (rig, 0, ms (100));
+    rig.runTo (ms (300));
+
+    CHECK (rig.struck().size() == 6 && rig.numHeld() == 0);
+
+    for (const auto& h : rig.heard)
+        CHECK_MSG (h.on ? h.sample <= ms (40)
+                        : (h.sample >= ms (100) && h.sample <= ms (100 + 15)),   // the release stagger
+                   juce::String (h.on ? "on" : "off") + " at " + juce::String (h.sample));
+}
+
+LUTHIER_TEST (NoteOrdering, aNoteShorterThanItsJitterStillEnds)
+{
+    Rig rig (PlayingMode::Mono, 1.0);
+
+    for (int i = 0; i < 40; ++i)
+    {
+        const int at = ms (100.0 * i) + 200;
+        rig.on (at, 60);
+        rig.off (at + ms (1), 60);
+        rig.runTo (at + ms (80));
+        CHECK_MSG (rig.numHeld() == 0, "note " + juce::String (i) + " is still held 79 ms after its key-up");
+    }
+
+    CHECK_MSG (rig.notesStartedAfter (-1) == 40, juce::String (rig.notesStartedAfter (-1)) + " notes sounded, expected 40");
+}
+
+LUTHIER_TEST (NoteOrdering, aZeroLengthNoteSoundsAndEnds)
+{
+    for (double humanise : { 0.0, 1.0 })
+        for (auto mode : { PlayingMode::Mono, PlayingMode::GuitarController })
+        {
+            Rig rig (mode, humanise);
+
+            for (int i = 0; i < 10; ++i)
+            {
+                const int at = ms (100.0 * i) + 200;
+                rig.on (at, 64);
+                rig.off (at, 64);
+                rig.runTo (at + ms (80));
+                CHECK_MSG (rig.numHeld() == 0, "a zero-length note is still held");
+            }
+
+            CHECK (rig.notesStartedAfter (-1) == 10);
+        }
+}
+
+LUTHIER_TEST (NoteOrdering, aBassNoteShorterThanItsFingersDelayStillEnds)
+{
+    Rig rig (PlayingMode::Mono, 0.0, GuitarType::JazzBass);
+    rig.engine.setUseFingers (true);
+    BassFingerstyleSettings fingers;
+    fingers.alternationVariation = 1.0;   // the middle finger lands 6 ms late
+    rig.engine.setBassFingerstyle (fingers);
+
+    for (int i = 0; i < 6; ++i)
+    {
+        const int at = ms (100.0 * i) + 200;
+        rig.on (at, 33);
+        rig.off (at + ms (2), 33);
+        rig.runTo (at + ms (80));
+        CHECK_MSG (rig.numHeld() == 0, "bass note " + juce::String (i) + " is still held");
+    }
+
+    CHECK (rig.notesStartedAfter (-1) == 6);
+}
+
+//==============================================================================
+// A key pressed as the last one comes up.
+
+LUTHIER_TEST (NoteOrdering, aRepeatedNoteIsNotChokedByTheOneBefore)
+{
+    for (auto mode : { PlayingMode::Mono, PlayingMode::GuitarController })
+        for (double humanise : { 0.0, 1.0 })
+        {
+            const juce::String name = juce::String (mode == PlayingMode::Mono ? "mono" : "guitar controller")
+                                        + (humanise > 0.0 ? ", jittered" : "");
+            Rig rig (mode, humanise);
+            int choked = 0;
+            rig.on (200, 64);
+
+            for (int i = 1; i <= 20; ++i)
+            {
+                const int at = ms (100.0 * i) + 200;
+                rig.off (at, 64);
+                rig.on (at, 64);
+                rig.runTo (at + ms (50));
+
+                const int s = rig.stringHolding (64);
+                choked += s < 0 || rig.engine.getString (s).getDamping() == Damping::Released ? 1 : 0;
+            }
+
+            CHECK_MSG (choked == 0, name + ": " + juce::String (choked) + " of 20 repeated notes were cut off with the key down");
+
+            rig.off (ms (2200), 64);
+            rig.runTo (ms (2300));
+            CHECK_MSG (rig.numHeld() == 0, name + ": the last note did not end");
+        }
+}
+
+LUTHIER_TEST (NoteOrdering, aRepeatedNoteRingsAsLoudAsADetachedOne)
+{
+    auto levelAfter = [] (int gap)
+    {
+        Rig rig (PlayingMode::Mono);
+        rig.on (0, 64);
+        rig.off (ms (300) - gap, 64);
+        rig.on (ms (300), 64);
+        rig.runTo (ms (500));
+        double level = 0.0;
+
+        for (int s = 0; s < 6; ++s)
+            level = juce::jmax (level, rig.engine.getString (s).getLevel());
+
+        return juce::Decibels::gainToDecibels (level);
+    };
+
+    const double repeated = levelAfter (0), detached = levelAfter (ms (5));
+    CHECK_MSG (std::abs (repeated - detached) < 2.0,
+               "200 ms in, the repeated note is " + juce::String (repeated - detached, 1) + " dB from a detached one");
+}
+
+LUTHIER_TEST (NoteOrdering, aLegatoLineKeepsItsNewestNote)
+{
+    // Detached to the sample (off, on), then overlapped (on, off): the new
+    // note outlives the old one's release either way.
+    Rig rig (PlayingMode::Mono, 1.0);
+    const int notes[] = { 64, 65, 67, 65, 64, 67, 64, 65 };
+    int previous = -1, choked = 0;
+
+    for (int i = 0; i < 24; ++i)
+    {
+        const int at = ms (100.0 * i) + 200, note = notes[i % 8];
+        const bool overlapped = i >= 12;
+
+        if (previous >= 0 && ! overlapped) rig.off (at, previous);
+        rig.on (at, note);
+        if (previous >= 0 && overlapped) rig.off (at + ms (20), previous);
+
+        rig.runTo (at + ms (60));
+        const int s = rig.stringHolding (note);
+        choked += s < 0 || rig.engine.getString (s).getDamping() == Damping::Released ? 1 : 0;
+        previous = note;
+    }
+
+    CHECK_MSG (choked == 0, juce::String (choked) + " of 24 legato notes were cut off with the key down");
+
+    // What MIDI out is told: on a string, a note that was let go is reported
+    // ended before the next one starts, or a synth following it hangs.
+    std::array<int, kMaxStrings> sounding;
+    sounding.fill (-1);
+    int unended = 0;
+
+    for (const auto& h : rig.heard)
+    {
+        if (h.sample >= ms (1180))   // the overlapped half: those keys were still down
+            break;
+
+        unended += h.on && sounding[(size_t) h.string] >= 0 ? 1 : 0;
+        sounding[(size_t) h.string] = h.on ? h.note : -1;
+    }
+
+    CHECK_MSG (unended == 0, juce::String (unended) + " notes were replaced without a note-off to MIDI out");
+}
+
+LUTHIER_TEST (NoteOrdering, aChordReleasedStraightAfterItsRestrikeStillEnds)
+{
+    // The re-strike takes the strings from the old chord's staggered releases,
+    // not from its own.
+    Rig rig (PlayingMode::GuitarController);
+    const int keys[3] = { 64, 59, 55 };
+    const int at = ms (300);
+
+    for (int s = 0; s < 3; ++s)
+    {
+        rig.on (0, keys[s], s + 1);
+        rig.off (at, keys[s], s + 1);
+    }
+
+    for (int s = 0; s < 3; ++s) rig.on (at + 48, keys[s], s + 1);
+    for (int s = 0; s < 3; ++s) rig.off (at + 96, keys[s], s + 1);
+
+    rig.runTo (ms (450));
+    CHECK_MSG (rig.notesStartedAfter (at) == 3, "the chord was not struck again");
+    CHECK_MSG (rig.numHeld() == 0, juce::String (rig.numHeld()) + " strings of the re-struck chord never ended");
+}
+
+//==============================================================================
+// Pedals, the E-Bow, all notes off and panic, with notes still to sound.
+
+LUTHIER_TEST (NoteOrdering, aPedalLiftedBeforeANoteSoundsStillEndsIt)
+{
+    // Keys up inside the chord window, then well into the strum.
+    for (int offAt : { ms (1), ms (60) })
+    {
+        Rig rig (PlayingMode::Poly);
+        strumSlowly (rig);
+        rig.cc (0, 64, 127);
+        playChord (rig, 1, offAt);
+        rig.cc (ms (100), 64, 0);
+        rig.runTo (ms (450));
+
+        const auto strings = rig.struck();
+        CHECK (strings.size() == 6);
+        CHECK_MSG (rig.numHeld() == 0 && rig.hasDamping (strings, Damping::Released),
+                   "keys up at " + juce::String (offAt) + ": a string rings on with the keys and the pedal up");
+    }
+}
+
+LUTHIER_TEST (NoteOrdering, aHeldPedalKeepsALateStrumRinging)
+{
+    Rig rig (PlayingMode::Poly);
+    strumSlowly (rig);
+    rig.cc (0, 64, 127);
+    playChord (rig, 1, ms (60));
+    rig.cc (ms (600), 64, 0);
+    rig.runTo (ms (500));
+
+    const auto strings = rig.struck();
+    CHECK (strings.size() == 6);
+    CHECK_MSG (rig.numHeld() == 0, juce::String (rig.numHeld()) + " strings still read as held under the pedal");
+    CHECK_MSG (rig.hasDamping (strings, Damping::Open), "a string was damped under the pedal");
+
+    rig.runTo (ms (650));
+    CHECK_MSG (rig.hasDamping (strings, Damping::Released), "the pedal came up and a string rings on");
+}
+
+LUTHIER_TEST (NoteOrdering, theEBowHoldsOrLetsGoOfALateStrum)
+{
+    for (int mask : { 0x3f, 0 })
+    {
+        Rig rig (PlayingMode::Poly);
+        strumSlowly (rig);
+        EBowSettings ebow;
+        ebow.enabled = true;
+        ebow.stringMask = mask;
+        rig.engine.setEBow (ebow);
+        playChord (rig, 0, ms (100));
+        rig.runTo (ms (450));
+
+        CHECK (rig.struck().size() == 6);
+        CHECK_MSG (rig.numHeld() == 0, juce::String (rig.numHeld()) + " strings still held under the E-Bow, mask " + juce::String (mask));
+
+        for (int s : rig.struck())
+            CHECK_MSG ((rig.engine.getString (s).getDamping() == Damping::Open) == (mask != 0),
+                       "mask " + juce::String (mask) + ": string " + juce::String (s) + " is "
+                         + (mask != 0 ? "damped" : "ringing"));
+    }
+}
+
+LUTHIER_TEST (NoteOrdering, allNotesOffDropsWhatHasNotSounded)
+{
+    // Keys still down, then already up when it arrives.
+    for (int offAt : { -1, ms (60) })
+    {
+        Rig rig (PlayingMode::Poly);
+        strumSlowly (rig);
+        playChord (rig, 0, offAt);
+        rig.cc (ms (100), 123, 0);
+        rig.runTo (ms (450));
+
+        CHECK_MSG (rig.notesStartedAfter (ms (100)) == 0,
+                   juce::String (rig.notesStartedAfter (ms (100))) + " strings sounded after all notes off");
+        CHECK_MSG (rig.numHeld() == 0, juce::String (rig.numHeld()) + " strings held after all notes off");
+    }
+
+    // On one block with the note it follows.
+    Rig rig (PlayingMode::Mono);
+    rig.on (50, 64);
+    rig.cc (100, 123, 0);
+    rig.on (150, 60);
+    rig.runTo (ms (50));
+    CHECK_MSG (rig.stringHolding (64) < 0, "all notes off missed the note before it in the block");
+    CHECK_MSG (rig.stringHolding (60) >= 0, "all notes off took the note after it");
+}
+
+LUTHIER_TEST (NoteOrdering, panicLeavesNothingWaitingToSound)
+{
+    Rig rig (PlayingMode::Poly);
+    strumSlowly (rig);
+    playChord (rig, 0);
+    rig.runTo (ms (100));
+    rig.engine.panic();
+    const auto at = rig.position;
+    rig.runTo (ms (450));
+    CHECK (rig.notesStartedAfter (at) == 0 && rig.numHeld() == 0);
+}
+
+//==============================================================================
+// The rhythm engine schedules through the same strings.
+
+LUTHIER_TEST (NoteOrdering, theRhythmEnginesRestrikeIsNotDamped)
+{
+    Rig rig (PlayingMode::Poly);
+    strumOnTheBeat (rig.engine, 200.0);
+
+    for (int n : kEChord)
+        rig.on (0, n);
+
+    rig.runTo (ms (1100));   // the second strum is at 1 s
+
+    const auto strings = rig.struck (ms (990));
+    CHECK_MSG (strings.size() >= 4, "only " + juce::String ((int) strings.size()) + " strings in the second strum");
+
+    for (int s : strings)
+        CHECK_MSG (rig.engine.getStringMidiNote (s) >= 0 && rig.engine.getString (s).getDamping() == Damping::Open,
+                   "string " + juce::String (s) + " was damped as it was struck again");
+}
+
+LUTHIER_TEST (NoteOrdering, aRhythmStrumCutShortLeavesNothingRinging)
+{
+    Rig rig (PlayingMode::Poly);
+    strumOnTheBeat (rig.engine, 20.0);
+    playChord (rig, 0, ms (100));
+    rig.runTo (ms (450));
+
+    CHECK_MSG (rig.notesStartedAfter (ms (110)) >= 2, "the strum was over before the keys came up");
+    CHECK_MSG (rig.numHeld() == 0, juce::String (rig.numHeld()) + " strings still held after the chord was let go");
+    CHECK (rig.hasDamping (rig.struck(), Damping::Released));
+}
+
+LUTHIER_TEST (NoteOrdering, theRhythmEngineLettingGoDoesNotEndALiveNote)
+{
+    // The transport stops, so the engine lets go of its strings, in the block
+    // a new key lands in: those releases are not that note's.
+    Rig rig (PlayingMode::Mono);
+    strumOnTheBeat (rig.engine, 200.0, false);
+
+    for (int n : { 40, 47, 52 })
+        rig.on (0, n);
+
+    const int stopBlock = ms (500) / kBlock;
+
+    for (int b = 0; b < stopBlock; ++b)
+    {
+        rig.engine.setTransportPosition ((double) rig.position / kSr, true);
+        rig.block();
+    }
+
+    rig.on ((int) rig.position + 100, 64);
+    rig.engine.setTransportPosition ((double) rig.position / kSr, false);
+    rig.block();
+
+    const int s = rig.stringHolding (64);
+    bool released = false;
+
+    for (int i = 0; i < rig.engine.getRhythmEvents().getNumNoteOffs(); ++i)
+        released = released || rig.engine.getRhythmEvents().getNoteOff (i).stringIndex == s;
+
+    CHECK_MSG (s >= 0 && released, "the live note is not on a string the rhythm engine let go of");
+    rig.runTo ((int) rig.position + ms (100));
+    CHECK_MSG (s >= 0 && rig.engine.getStringMidiNote (s) == 64, "the rhythm engine's release ended the live note");
 }
 
 //==============================================================================
@@ -224,4 +665,48 @@ LUTHIER_TEST (NoteOrdering, panicForgetsAParkedNote)
     rig.engine.panic();
     rig.runTo ((int) rig.position + ms (100));
     CHECK_MSG (rig.struck().empty(), "a note kept from before the panic sounded after it");
+}
+
+LUTHIER_TEST (NoteOrdering, orderingNeverAllocates)
+{
+    // Everything above in one take: the schedule and the parked MIDI are fixed-size.
+    ParkedRig rig;
+    rig.engine.getMidiInterpreter().setPlayingMode (PlayingMode::Poly);
+    strumSlowly (rig);
+    const int start = (int) rig.position;
+
+    for (int i = 0; i < 8; ++i)
+        playChord (rig, start + ms (60.0 * i), start + ms (60.0 * i + 30));
+
+    rig.cc (start + ms (400), 123, 0);
+
+    auto allocationsIn = [&rig] (int blocks)
+    {
+        long count = 0;
+
+        for (int b = 0; b < blocks; ++b)
+        {
+            juce::MidiBuffer midi;
+
+            for (const auto& e : rig.script)
+                if (e.sample >= rig.position && e.sample < rig.position + kBlock)
+                    midi.addEvent (e.message, (int) (e.sample - rig.position));
+
+            rig.buffer.clear();
+            const long before = allocationsOnThisThread();
+            rig.engine.processBlock (rig.buffer, midi);
+            count += allocationsOnThisThread() - before;
+            rig.position += kBlock;
+        }
+
+        return count;
+    };
+
+    CHECK_MSG (allocationsIn (ms (600) / kBlock) == 0, "playing allocated on the audio thread");
+
+    rig.park();
+    playChord (rig, (int) rig.position);
+    CHECK_MSG (allocationsIn (4) == 0, "keeping parked MIDI allocated on the audio thread");
+    rig.unpark();
+    CHECK_MSG (allocationsIn (4) == 0, "replaying parked MIDI allocated on the audio thread");
 }

@@ -526,7 +526,7 @@ void MidiInterpreter::processBlock (const juce::MidiBuffer& midi,
         }
         else if (message.isAllNotesOff() || message.isAllSoundOff())
         {
-            allNotesOff (out);
+            allNotesOff (out, offset);
         }
     }
 
@@ -1387,15 +1387,18 @@ void MidiInterpreter::flushDeferredReleases (int64_t blockStartSample, int numSa
         const int offset = juce::jlimit (0, juce::jmax (0, numSamples - 1),
                                          (int) (slot.releaseDueAt - blockStartSample));
 
+        // The pedal that held it may have come up while the release waited.
+        const bool letRing = slot.releaseWasLetRing && (sustainDown || slot.sostenutoHeld);
+
         NoteOffEvent e;
         e.stringIndex = s;
         e.midiNote = slot.midiNote;
         e.sampleOffset = offset;
-        e.letRing = slot.releaseWasLetRing;
+        e.letRing = letRing;
         if (! out.addNoteOff (e))
             continue; // keep held/releaseDueAt until a later block has capacity
 
-        slot.pedalRinging = slot.releaseWasLetRing;
+        slot.pedalRinging = letRing;
         slot.pedalRingingNote = slot.midiNote;
         slot.held = false;
         slot.midiNote = -1;
@@ -1403,7 +1406,7 @@ void MidiInterpreter::flushDeferredReleases (int64_t blockStartSample, int numSa
         slot.pressure = 0.0;
         slot.releaseDueAt = -1;
 
-        if (technique != nullptr && ! slot.releaseWasLetRing)
+        if (technique != nullptr && ! letRing)
             technique->noteEnded (s, 0);
     }
 }
@@ -1521,7 +1524,7 @@ void MidiInterpreter::handleController (int cc, int value, int channel,
 
     if (cc == 123 || cc == 120)
     {
-        allNotesOff (out);
+        allNotesOff (out, blockOffset);
         return;
     }
 
@@ -1641,10 +1644,11 @@ void MidiInterpreter::releasePedalRinging (int stringIndex, int blockOffset, Pla
 }
 
 //==============================================================================
-void MidiInterpreter::allNotesOff (PlayEventQueue& out) noexcept
+void MidiInterpreter::allNotesOff (PlayEventQueue& out, int blockOffset) noexcept
 {
     numPending = 0;
     pendingLegato.active = false;   // FEAT-ASSIST
+    out.addAllNotesOff (blockOffset);   // the rest of a strum still crossing
 
     for (int s = 0; s < numStrings; ++s)
     {
@@ -1657,7 +1661,7 @@ void MidiInterpreter::allNotesOff (PlayEventQueue& out) noexcept
             NoteOffEvent e;
             e.stringIndex = s;
             e.midiNote = slots[(size_t) s].held ? slots[(size_t) s].midiNote : slots[(size_t) s].pedalRingingNote;
-            e.sampleOffset = 0;
+            e.sampleOffset = blockOffset;
             e.letRing = false;
             out.addNoteOff (e);
         }

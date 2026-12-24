@@ -276,7 +276,7 @@ public:
     juce::String getLastChordName() const;
 
     /** Panic: releases everything. */
-    void allNotesOff (PlayEventQueue& out) noexcept;
+    void allNotesOff (PlayEventQueue& out, int blockOffset = 0) noexcept;
 
     // ==== BEGIN FEAT-ASSIST ====
     /*  Performance Assist (auto-articulation.md 4). The hooks are in
