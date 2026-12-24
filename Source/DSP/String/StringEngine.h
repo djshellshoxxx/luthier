@@ -171,6 +171,11 @@ public:
     Damping getDamping() const noexcept { return damping; }
     double getDampingAmount() const noexcept { return dampingAmount; }
 
+    /** The T60 a damping gives this string at its present pitch, in force or
+        not: which of two hands on it is the firmer. The attack's fast stage
+        (sustain-and-decay.md 3) is left out. */
+    double getT60For (Damping d, double amount) const noexcept;
+
     /** fingerstyle-attack.md 2: this note's bridge drive, as a multiplier on
         Physical::couplingSend (a rest stroke drives the top 1.3x). */
     void setCouplingSendScale (double scale) noexcept { couplingSendScale = juce::jlimit (0.0, 4.0, scale); }

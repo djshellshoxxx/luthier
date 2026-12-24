@@ -1300,6 +1300,8 @@ private:
     };
     std::array<BorrowedDamping, kMaxStrings> borrowed {};
 
+    void rememberOwnDamping (int s) noexcept;
+    void ownDampingChanged (int s) noexcept { if (borrowed[(size_t) s].held) rememberOwnDamping (s); }
     void borrowDamping (int s, StringEngine::Damping d, double amount) noexcept;
     void releaseBorrowIfFree (int s) noexcept;
     void clearBorrowed (int s) noexcept;

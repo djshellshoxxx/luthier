@@ -2204,6 +2204,9 @@ void LuthierEngine::applyNoteOff (const NoteOffEvent& e) noexcept
     const double releaseFret = (fretless || slide.isUnderBar (s)) ? 0.0 : currentFret[(size_t) s];
     strings[(size_t) s].release (e.letRing || ebowHolds, releaseFret);
 
+    if (! e.letRing && ! ebowHolds)
+        ownDampingChanged (s);   // REALISM-B: a palm lifting later gives back this, not the held note
+
     // string-squeak.md 2.2: where the finger left, for a shift to the next chord.
     this->releaseSample[(size_t) s] = blockStartSample + activeSampleOffset;
     this->releaseFret[(size_t) s] = releaseFret;

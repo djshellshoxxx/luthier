@@ -536,6 +536,38 @@ void StringEngine::setMutedDamping (double t60Seconds, double cutoffHz) noexcept
     setDamping (Damping::Muted, 1.0);
 }
 
+double StringEngine::getT60For (Damping d, double amount) const noexcept
+{
+    // updateLoopCoefficients' arithmetic, which this must follow.
+    const double a = juce::jlimit (0.0, 1.0, amount);
+    const double f0 = juce::jmax (constants::kMinStringHz, getCurrentFrequency());
+    double t60 = physical.sustainSeconds * agingSustain * sustainScale * std::pow (110.0 / f0, 0.40);
+
+    auto towards = [&t60, a] (double seconds)
+    {
+        return std::exp (juce::jmap (a, std::log (juce::jmax (0.01, t60)), std::log (seconds)));
+    };
+
+    switch (d)
+    {
+        case Damping::Open:         break;
+        case Damping::LightTouch:   t60 *= juce::jmap (a, 1.0, 0.35); break;
+        case Damping::PalmMute:     t60 *= juce::jmap (a, 1.0, 0.11); break;
+        case Damping::PalmMuteBass: t60 *= juce::jmap (a, 1.0, 0.07); break;
+        case Damping::Choked:       t60 *= 0.035; break;
+        case Damping::Silenced:     t60 = 0.08; break;
+        case Damping::Muted:        t60 = mutedT60; break;
+        case Damping::Chuck:        t60 = towards (0.01); break;
+
+        case Damping::Released:
+            t60 *= juce::jmap (a, 1.0, 0.13);
+            t60 = juce::jmin (t60, towards (0.25));
+            break;
+    }
+
+    return juce::jlimit (0.01, 60.0, t60);
+}
+
 void StringEngine::setHarmonicRestriction (int partial) noexcept
 {
     // The shim (harmonic-realism.md 2): a contact for the partial at its first

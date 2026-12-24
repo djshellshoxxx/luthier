@@ -128,6 +128,7 @@ void LuthierEngine::playTapEvent (const TapEvent& e) noexcept
 
         // 2: tap-on. The string now sounds from the tap fret to the bridge,
         // struck by the finger's own momentum.
+        clearBorrowed (s);
         str.setDamping (StringEngine::Damping::Open, 1.0);
         str.setHarmonicRestriction (0);
         str.setGlideTime (0.002);
@@ -153,6 +154,7 @@ void LuthierEngine::playTapEvent (const TapEvent& e) noexcept
     {
         // Nothing fretted and no flick: the finger lifts and the string stops.
         str.release (false);
+        ownDampingChanged (s);
         return;
     }
 
