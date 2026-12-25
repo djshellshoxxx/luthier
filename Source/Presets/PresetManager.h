@@ -201,6 +201,9 @@ public:
         for a preset opened from anywhere but the library there was nothing to map
         back. Recording the file on load covers both. */
     juce::File getCurrentPresetFile() const { return currentFile; }
+
+    /** A preset file has another name: if it is the loaded one, the next save goes to it. */
+    void noteRenamed (const juce::File& before, const juce::File& now, const juce::String& name);
     bool isCurrentPresetModified() const noexcept { return modified; }
     void markModified() noexcept;
 

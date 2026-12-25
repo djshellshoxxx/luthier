@@ -487,6 +487,50 @@ LUTHIER_TEST (PresetBrowserUi, PB34_emptyStates)
 }
 
 /*  7.1: "More like this" can be left again, by its button and by searching. */
+// A user preset takes another name from the browser. Loaded, it stays the loaded
+// one: the next save must not bring the old file back.
+LUTHIER_TEST (PresetBrowserUi, aUserPresetCanBeRenamed)
+{
+    Ui ui;
+    auto& manager = ui.processor.getPresetManager();
+    const auto tag = juce::Uuid().toString().substring (0, 8);
+    const juce::String before = "PBR " + tag, after = "PBR renamed " + tag, other = "PBR other " + tag;
+    CHECK (manager.saveAs (other, "Test"));
+    CHECK (manager.saveAs (before, "Test"));
+    const auto oldFile = manager.getCurrentPresetFile();
+
+    auto* panel = ui.open();
+    CHECK (panel != nullptr);
+    if (panel == nullptr) return;
+
+    // A factory preset keeps its name.
+    const auto& index = panel->getLibrary().getIndex();
+    int factory = 0;
+    while (factory < index.size() && ! index[factory].info.isFactory) ++factory;
+    CHECK (panel->selectPresetNamed (index[factory].info.name));
+    CHECK (! panel->getRenameButton().isEnabled());
+    CHECK (panel->renameSelected (after).isNotEmpty());
+
+    CHECK (panel->selectPresetNamed (before));
+    CHECK (panel->getRenameButton().isEnabled() && panel->getRenameButton().getWidth() > 0);
+    CHECK (panel->renameSelected ("   ").isNotEmpty());
+    CHECK_MSG (panel->renameSelected (other).isNotEmpty(), "one preset was written over another");
+    CHECK (oldFile.existsAsFile());
+
+    CHECK (panel->renameSelected (after).isEmpty());
+    CHECK (! oldFile.existsAsFile());
+    CHECK (panel->getSelectedEntry() == index.indexOfName (after));
+    CHECK (manager.getCurrentPresetName() == after);
+    CHECK (manager.getCurrentPresetIndex() == manager.indexOfPreset (after));
+
+    CHECK (manager.saveCurrent());
+    CHECK_MSG (! oldFile.existsAsFile(), "saving brought the old name back");
+    CHECK (manager.getCurrentPresetFile() == oldFile.getSiblingFile (after + oldFile.getFileExtension()));
+
+    manager.getCurrentPresetFile().deleteFile();
+    oldFile.getSiblingFile (other + oldFile.getFileExtension()).deleteFile();
+}
+
 LUTHIER_TEST (PresetBrowserUi, moreLikeThisCanBeLeft)
 {
     for (bool advanced : { false, true })

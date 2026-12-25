@@ -268,6 +268,7 @@ bool PresetLibrary::renamePreset (int entry, const juce::String& newName)
         e.info.file.deleteFile();
 
     const auto oldKey = e.key;
+    processor.getPresetManager().noteRenamed (e.info.file, target, newName.trim());
     processor.getPresetManager().refresh();
     refresh();
 

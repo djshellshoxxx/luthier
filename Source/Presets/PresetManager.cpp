@@ -403,6 +403,16 @@ const PresetInfo* PresetManager::getPreset (int index) const noexcept
     return &presets.getReference (index);
 }
 
+void PresetManager::noteRenamed (const juce::File& before, const juce::File& now, const juce::String& name)
+{
+    if (currentFile == juce::File() || before != currentFile)
+        return;
+
+    currentFile = now;
+    currentFileStamp = now.getLastModificationTime();
+    currentName = name;
+}
+
 int PresetManager::indexOfPreset (const juce::String& name) const noexcept
 {
     ensureScanned();
