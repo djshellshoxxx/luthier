@@ -24,7 +24,9 @@ void PresetMorph::setEnabled (bool shouldMorph)
         return;
 
     // The morph starts from the sound the player has: A is it, and so is B
-    // until another preset is loaded into B.
+    // until another preset is loaded into B. Captured first: string mutes and the
+    // strings' own tuning live in the engine, and the morph puts back what it stored.
+    processor.getPresetManager().captureExtraState();
     const auto name = processor.getPresetManager().getCurrentPresetName();
     const auto current = processor.getPresetManager().toVar (name.isNotEmpty() ? name : juce::String ("Current"));
 

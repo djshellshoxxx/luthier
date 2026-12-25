@@ -127,6 +127,24 @@ LUTHIER_TEST (PresetMorph, theEndsAreThePresetsThemselves)
     }
 }
 
+/*  The morph starts from the sound the player has, and what is muted or retuned by hand
+    is part of it. */
+LUTHIER_TEST (PresetMorph, turningItOnKeepsWhatWasSetByHand)
+{
+    LuthierAudioProcessor processor;
+    processor.prepareToPlay (kSr, kBlock);
+    processor.setStringMuted (2, true);
+    processor.getEngine().getTuningEngine().setDetuneCents (3, 12.0);
+
+    processor.getPresetMorph().setEnabled (true);
+    processor.updatePresetMorph();
+
+    for (int s = 0; s < 6; ++s)
+        CHECK_MSG (processor.isStringMuted (s) == (s == 2), "string " + juce::String (s));
+
+    CHECK_NEAR (processor.getEngine().getTuningEngine().getStringTuning (3).detuneCents, 12.0, 1.0e-6);
+}
+
 LUTHIER_TEST (PresetMorph, theMidpointSwitchesDiscretesAndHalvesTheRest)
 {
     Morph morph;
