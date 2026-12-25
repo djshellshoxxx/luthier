@@ -531,6 +531,151 @@ LUTHIER_TEST (PresetBrowserUi, aUserPresetCanBeRenamed)
     oldFile.getSiblingFile (other + oldFile.getFileExtension()).deleteFile();
 }
 
+namespace
+{
+    /** Presets of one test, removed at its end. */
+    struct OwnPresets
+    {
+        juce::String tag = juce::Uuid().toString().substring (0, 8);
+        juce::Array<juce::File> files;
+
+        juce::File save (PresetManager& manager, const juce::String& name, const juce::String& category)
+        {
+            if (! manager.saveAs (name + " " + tag, category))
+                return {};
+
+            files.addIfNotAlreadyThere (manager.getCurrentPresetFile());
+            return manager.getCurrentPresetFile();
+        }
+
+        juce::File sibling (const juce::File& file, const juce::String& name)
+        {
+            files.addIfNotAlreadyThere (file.getSiblingFile (name + " " + tag + file.getFileExtension()));
+            return files.getLast();
+        }
+
+        ~OwnPresets()
+        {
+            for (const auto& f : files)
+                f.deleteFile();
+        }
+    };
+
+    bool rename (LuthierAudioProcessor& processor, const juce::File& file, const juce::String& name)
+    {
+        PresetLibrary library (processor);
+        library.refreshSynchronously();
+        return library.renamePreset (library.getIndex().indexOfFile (file), name);
+    }
+}
+
+LUTHIER_TEST (PresetRename, savingAfterwardsNeverWritesOverAnotherPreset)
+{
+    LuthierAudioProcessor processor;
+    auto& manager = processor.getPresetManager();
+    OwnPresets own;
+    const auto warm = "Warm " + own.tag;
+
+    // Two categories, one name.
+    const auto clean = own.save (manager, "Warm", "PRT Clean");
+    const auto lead = own.save (manager, "Tone A", "PRT Lead");
+    const auto cleanText = clean.loadFileAsString();
+    const auto renamed = own.sibling (lead, "Warm");
+    CHECK (rename (processor, lead, warm));
+    CHECK (renamed.existsAsFile() && ! lead.existsAsFile());
+    const auto renamedText = renamed.loadFileAsString();
+
+    processor.getState().getParameter (ParamIDs::ampGain)->setValueNotifyingHost (0.123f);
+    CHECK (manager.saveCurrent());
+    CHECK_MSG (clean.loadFileAsString() == cleanText, "another preset was written over");
+    CHECK_MSG (renamed.loadFileAsString() != renamedText, "the edit went nowhere");
+}
+
+LUTHIER_TEST (PresetRename, aPresetFromAReopenedSessionStaysLoaded)
+{
+    OwnPresets own;
+    juce::MemoryBlock session;
+    juce::File before;
+
+    {
+        LuthierAudioProcessor processor;
+        before = own.save (processor.getPresetManager(), "Foo", "PRT");
+        processor.getStateInformation (session);
+    }
+
+    LuthierAudioProcessor processor;
+    processor.setStateInformation (session.getData(), (int) session.getSize());
+    auto& manager = processor.getPresetManager();
+    CHECK (manager.getCurrentPresetName() == "Foo " + own.tag);
+
+    const auto after = own.sibling (before, "Bar");
+    const auto brought = own.sibling (juce::File (manager.getUserPresetFolder()).getChildFile ("User").getChildFile (before.getFileName()), "Foo");
+    CHECK (rename (processor, before, "Bar " + own.tag));
+    CHECK (manager.getCurrentPresetName() == "Bar " + own.tag);
+    CHECK (manager.saveCurrent());
+    CHECK (manager.getCurrentPresetFile() == after);
+    CHECK_MSG (! before.existsAsFile() && ! brought.existsAsFile(), "saving brought the old name back");
+}
+
+LUTHIER_TEST (PresetRename, undoingALoadIsNotMistakenForThePresetItLeft)
+{
+    LuthierAudioProcessor processor;
+    auto& manager = processor.getPresetManager();
+    OwnPresets own;
+    const auto a = own.save (manager, "A", "PRT");
+    const auto b = own.save (manager, "B", "PRT");
+    const auto aName = "A " + own.tag;
+    CHECK (manager.loadPreset (manager.indexOfPreset (aName)));
+    const auto stateOfA = processor.getPresetManager().toVar (aName, "PRT");
+    CHECK (manager.loadPreset (manager.indexOfPreset ("B " + own.tag)));
+
+    // What undo does: A's state comes back, the index and the file do not.
+    CHECK (manager.fromVar (stateOfA));
+    CHECK (manager.getCurrentPresetName() == aName);
+
+    const auto bText = b.loadFileAsString();
+    CHECK (manager.saveCurrent());
+    CHECK_MSG (b.loadFileAsString() == bText, "saving A wrote over B");
+
+    CHECK (manager.loadPreset (manager.indexOfPreset ("B " + own.tag)));
+    CHECK (manager.fromVar (stateOfA));
+    const auto b2 = own.sibling (b, "B2");
+    CHECK (rename (processor, b, "B2 " + own.tag));
+    CHECK_MSG (manager.getCurrentPresetName() == aName, "A's sound was given B's name");
+    const auto b2Text = b2.loadFileAsString();
+    CHECK (manager.saveCurrent());
+    CHECK (b2.loadFileAsString() == b2Text);
+    CHECK (a.existsAsFile());
+}
+
+LUTHIER_TEST (PresetRename, setlistEntriesFollow)
+{
+    LuthierAudioProcessor processor;
+    auto& manager = processor.getPresetManager();
+    OwnPresets own;
+    const auto a = own.save (manager, "A", "PRT");
+    const auto b = own.save (manager, "B", "PRT");
+
+    Setlist set;
+    for (const auto& f : { a, b, a })
+    {
+        SetlistEntry entry;
+        entry.presetPath = f.getFullPathName();
+        set.addEntry (entry);
+    }
+
+    auto& player = processor.getSetlist();
+    player.setSetlist (set);
+    CHECK (player.goTo (1));
+    const auto renamed = own.sibling (a, "A2");
+    CHECK (rename (processor, a, "A2 " + own.tag));
+    CHECK (player.getPosition() == 1);
+    CHECK (player.getSetlist().getEntry (0).presetPath == renamed.getFullPathName());
+    CHECK (player.getSetlist().getEntry (1).presetPath == b.getFullPathName());
+    CHECK (player.goTo (0));
+    CHECK_MSG (player.getCurrentEntryData().getDynamicObject() != nullptr, player.getLastError());
+}
+
 LUTHIER_TEST (PresetBrowserUi, moreLikeThisCanBeLeft)
 {
     for (bool advanced : { false, true })

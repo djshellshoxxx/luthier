@@ -204,6 +204,13 @@ bool Setlist::loadFrom (const juce::File& file)
     return true;
 }
 
+void Setlist::replacePresetFile (const juce::File& before, const juce::File& now)
+{
+    for (auto& entry : entries)
+        if (juce::File::isAbsolutePath (entry.presetPath) && juce::File (entry.presetPath) == before)
+            entry.presetPath = now.getFullPathName();
+}
+
 int Setlist::getNumUnresolvedEntries() const noexcept
 {
     int count = 0;

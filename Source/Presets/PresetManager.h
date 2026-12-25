@@ -202,8 +202,8 @@ public:
         back. Recording the file on load covers both. */
     juce::File getCurrentPresetFile() const { return currentFile; }
 
-    /** A preset file has another name: if it is the loaded one, the next save goes to it. */
-    void noteRenamed (const juce::File& before, const juce::File& now, const juce::String& name);
+    /** A preset has another file and name: if it is the loaded one, the next save goes to it. */
+    void noteRenamed (const PresetInfo& before, const juce::File& now, const juce::String& name);
     bool isCurrentPresetModified() const noexcept { return modified; }
     void markModified() noexcept;
 
@@ -438,6 +438,10 @@ private:
         unchanged session stays byte-identical). ISO 8601. */
     juce::String metaCreated, metaModified, metaVersionCreated, metaNotes;
     void stampSaveTime();
+
+    /** The listed preset the current name, uid and file mean, or -1. */
+    int findCurrentIndex() const noexcept;
+
     bool modified = false;
 
     ExtraState extra;

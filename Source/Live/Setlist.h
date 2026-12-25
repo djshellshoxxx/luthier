@@ -72,6 +72,9 @@ public:
     bool removeEntry (int index);
     bool moveEntry (int fromIndex, int toIndex);
 
+    /** Points every entry for one preset file at another. */
+    void replacePresetFile (const juce::File& before, const juce::File& now);
+
     //==========================================================================
     juce::var toVar() const;
     void fromVar (const juce::var& state);
@@ -110,6 +113,10 @@ public:
 
     void setSetlist (const Setlist& setlist);
     const Setlist& getSetlist() const noexcept { return setlist; }
+
+    /** A preset file was renamed: its entries follow, and the position and the
+        preloaded entry stay. A setlist file on disk is not touched. */
+    void notePresetRenamed (const juce::File& before, const juce::File& now) { setlist.replacePresetFile (before, now); }
 
     int getPosition() const noexcept { return position; }
 
