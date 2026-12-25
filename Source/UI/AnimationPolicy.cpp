@@ -61,6 +61,7 @@ const std::vector<std::pair<const char*, const char*>>& AnimationPolicy::getPoll
         // SPEC-SWEEP classes, allow-listed at the merge with the integration branch.
         { "LuthierKnob",           "the shared 30 Hz ModArcHub: a knob repaints only when its modulation arc or learn pulse changes" },
         { "LiveActionButton",      "10 Hz: the CC assignment text of a live action" },
+        { "ModRouteTable",         "4 Hz: re-reads the routes; repaints only when one changed" },
         { "MorphSetupPanel",       "6 Hz: morph slot labels and enables" },
         { "MonitorSetupPanel",     "6 Hz: monitor-mix control sync" },
         { "SearchHighlighter",     "the 900 ms pulse runs only when mayAnimate (Transition); otherwise one tick ends the static ring" },   // FEAT-SEARCH (INTEGRATE-2)

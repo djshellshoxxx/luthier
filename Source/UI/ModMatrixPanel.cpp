@@ -243,6 +243,7 @@ void ModSourceCard::rebuildControls()
     followerLogButton.setVisible (isFollower);
 
     applyRangeLimits();
+    shownSource = readSource();
 
     auto& matrix = processor.getModMatrix();
 
@@ -407,7 +408,72 @@ void ModSourceCard::pushToSource()
     }
 
     if (e.kind != ModSourceEdit::Kind::none)
+    {
+        lastPushMs = juce::Time::getMillisecondCounter();
         processor.getModMatrix().postSourceEdit (e);
+    }
+}
+
+std::array<double, 11> ModSourceCard::readSource() const
+{
+    auto& matrix = processor.getModMatrix();
+
+    switch (kindOf (slot))
+    {
+        case SourceKind::lfo:
+        {
+            const auto& s = matrix.getLfo (slot - ModSourceSlots::lfoBase);
+            return { (double) s.getShape(), s.getRateHz(), s.getDepth(), s.getSymmetry(), s.getSmoothingMs(),
+                     (double) s.isSynced(), (double) s.isBipolar(), (double) s.getSyncDivision(),
+                     (double) s.getRetrigger(), s.getPhaseOffsetDegrees() };
+        }
+
+        case SourceKind::envelope:
+        {
+            const auto& s = matrix.getEnvelope (slot - ModSourceSlots::envBase);
+            return { s.getDelaySeconds(), s.getAttackSeconds(), s.getHoldSeconds(), s.getDecaySeconds(),
+                     s.getSustainLevel(), s.getReleaseSeconds(), (double) s.getRetrigger(), (double) s.getLoopMode(),
+                     (double) s.getStageCurve (ModEnvelope::Stage::attack),
+                     (double) s.getStageCurve (ModEnvelope::Stage::decay),
+                     (double) s.getStageCurve (ModEnvelope::Stage::release) };
+        }
+
+        case SourceKind::sequencer:
+        {
+            const auto& s = matrix.getSequencer (slot - ModSourceSlots::seqBase);
+            return { (double) s.getLength(), s.getSwing(), (double) s.getDirection(), (double) s.getDivision(),
+                     (double) s.isSynced(), s.getInternalRateHz() };
+        }
+
+        case SourceKind::follower:
+        {
+            const auto& s = matrix.getFollower (slot - ModSourceSlots::followerBase);
+            return { (double) s.getSource(), (double) s.getDetection(), s.getAttackMs(), s.getReleaseMs(),
+                     s.getThreshold(), (double) s.getStringIndex(), (double) s.isLogarithmic() };
+        }
+
+        case SourceKind::plain:
+        default:
+            return {};
+    }
+}
+
+void ModSourceCard::catchUp()
+{
+    // Edits reach the source with the next audio block. Until then it still
+    // reads as before, which is not news.
+    constexpr juce::uint32 kSettleMs = 250;
+
+    if (readSource() == shownSource || isMouseButtonDown (true)
+          || juce::Time::getMillisecondCounter() - lastPushMs < kSettleMs)
+        return;
+
+    // Nor under a value being typed.
+    if (auto* focused = juce::Component::getCurrentlyFocusedComponent();
+        dynamic_cast<juce::TextEditor*> (focused) != nullptr && isParentOf (focused))
+        return;
+
+    rebuildControls();
 }
 
 void ModSourceCard::timerCallback()
@@ -415,6 +481,8 @@ void ModSourceCard::timerCallback()
     // SPEC-SWEEP: PR-44 - the range family was locked or unlocked elsewhere.
     if (processor.getModMatrix().isModulationRangeAdvanced() != shownRangeAdvanced)
         rebuildControls();
+
+    catchUp();
 
     const auto value = processor.getModMatrix().getSourceValue (slot);
 
@@ -608,10 +676,12 @@ ModRouteTable::ModRouteTable (LuthierAudioProcessor& p)
 
     addAndMakeVisible (table);
     refresh();
+    startTimerHz (4);
 }
 
 ModRouteTable::~ModRouteTable()
 {
+    stopTimer();
     table.setModel (nullptr);
 }
 
@@ -620,6 +690,28 @@ void ModRouteTable::refresh()
     cached = processor.getModMatrix().getRoutes();
     table.updateContent();
     repaint();
+}
+
+bool ModRouteTable::catchUp()
+{
+    const auto live = processor.getModMatrix().getRoutes();
+    const bool same = live.size() == cached.size()
+        && std::equal (live.begin(), live.end(), cached.begin(), [] (const ModRoute& a, const ModRoute& b)
+           {
+               return a.sourceId == b.sourceId && a.sourceChannel == b.sourceChannel
+                   && a.destinationId == b.destinationId && juce::exactlyEqual (a.depth, b.depth)
+                   && juce::exactlyEqual (a.offset, b.offset) && a.curve == b.curve && a.enabled == b.enabled;
+           });
+
+    if (same)
+        return false;
+
+    refresh();
+
+    if (onRoutesChanged)
+        onRoutesChanged();
+
+    return true;
 }
 
 int ModRouteTable::getNumRows()
@@ -725,6 +817,10 @@ void ModRouteTable::paintCell (juce::Graphics& g, int row, int columnId,
 
 void ModRouteTable::cellClicked (int row, int columnId, const juce::MouseEvent& e)
 {
+    // The row that was clicked may not be the route at that place any more.
+    if (catchUp())
+        return;
+
     if (! juce::isPositiveAndBelow (row, (int) cached.size()))
         return;
 
@@ -771,6 +867,9 @@ void ModRouteTable::cellClicked (int row, int columnId, const juce::MouseEvent& 
 
 void ModRouteTable::applyTypedValue (int row, bool isOffset, float value)
 {
+    if (catchUp())
+        return;
+
     auto& matrix = processor.getModMatrix();
     const float v = juce::jlimit (-1.0f, 1.0f, value);
 
@@ -797,7 +896,7 @@ void ModRouteTable::editValue (int row, bool isOffset, const juce::MouseEvent& e
 {
     // Click-drag would fight the table's own mouse handling, so depth and
     // offset are typed rather than dragged.
-    const auto& route = cached[(size_t) row];
+    const auto route = cached[(size_t) row];
 
     auto* editor = new juce::TextEditor();
     editor->setSize (80, 22);
@@ -808,9 +907,14 @@ void ModRouteTable::editValue (int row, bool isOffset, const juce::MouseEvent& e
         std::unique_ptr<juce::Component> (editor),
         getScreenBounds().withPosition (e.getScreenPosition()), nullptr);
 
-    editor->onReturnKey = [this, editor, row, isOffset, &box]
+    editor->onReturnKey = [safe = juce::Component::SafePointer<ModRouteTable> (this), route, editor, row, isOffset, &box]
     {
-        applyTypedValue (row, isOffset, editor->getText().getFloatValue());
+        // While it was open, the routes may have changed and the row with them.
+        if (safe != nullptr && juce::isPositiveAndBelow (row, (int) safe->cached.size())
+              && safe->cached[(size_t) row].sourceId == route.sourceId
+              && safe->cached[(size_t) row].destinationId == route.destinationId)
+            safe->applyTypedValue (row, isOffset, editor->getText().getFloatValue());
+
         box.dismiss();
     };
 

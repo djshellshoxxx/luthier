@@ -88,6 +88,29 @@ LUTHIER_TEST (Ranges, modulationSettersClampUnlessAdvanced)
     CHECK (! processor.getModMatrix().isModulationRangeAdvanced());
 }
 
+// A preset, an undo or another window changes a source the card is showing.
+LUTHIER_TEST (Modulation, theSourceCardDoesNotWriteOldSettingsBack)
+{
+    LuthierAudioProcessor processor;
+    processor.prepareToPlay (48000.0, 512);
+    auto& lfo = processor.getModMatrix().getLfo (0);
+
+    ModSourceCard card (processor);
+    card.setSize (300, ModSourceCard::preferredHeight);
+    card.setSlot (ModSourceSlots::lfoBase);
+    auto c = card.getSweepControls();
+
+    lfo.setRateHz (7.0);
+    lfo.setDepth (0.25);
+    card.catchUp();
+    CHECK_NEAR (c.rate->getValue(), 7.0, 1.0e-6);
+
+    c.phase->setValue (90.0, juce::sendNotificationSync);
+    CHECK_NEAR (lfo.getPhaseOffsetDegrees(), 90.0, 1.0e-6);
+    CHECK_MSG (std::abs (lfo.getRateHz() - 7.0) < 1.0e-6 && std::abs (lfo.getDepth() - 0.25) < 1.0e-6,
+               "moving one slider brought back the settings of before");
+}
+
 //==============================================================================
 LUTHIER_TEST (ModMatrixUi, theSourceCardsWriteTheirNewControls)
 {
