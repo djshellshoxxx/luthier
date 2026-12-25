@@ -109,7 +109,17 @@ PresetBrowserPanel::PresetBrowserPanel (LuthierAudioProcessor& p)
     searchBox.setTextToShowWhenEmpty ("Search: a name, a tag or a sound (\"warm clean\")", Palette::textDisabled);
     searchBox.setColour (juce::TextEditor::backgroundColourId, Palette::panelSunken);
     searchBox.setTitle ("Search presets");
-    searchBox.onTextChange = [this] { refilter(); };   // 6.4: every keystroke, no debounce
+    searchBox.onTextChange = [this]   // 6.4: every keystroke, no debounce
+    {
+        // A search is over the whole library, not the eight presets in view.
+        if (similarTo.isNotEmpty() && searchBox.getText().trim().isNotEmpty())
+        {
+            similarTo.clear();
+            rememberView();
+        }
+
+        refilter();
+    };
     searchBox.onEscapeKey = [this] { handleBrowserKey (juce::KeyPress (juce::KeyPress::escapeKey)); };
     searchBox.addKeyListener (this);
 
@@ -598,8 +608,13 @@ void PresetBrowserPanel::refilter()
             sortBox.setSelectedId ((int) i + 1, juce::dontSendNotification);
 
     breadcrumb.setText (getBreadcrumbText(), juce::dontSendNotification);
-    breadcrumb.setVisible (similarTo.isNotEmpty());
-    breadcrumbClear.setVisible (similarTo.isNotEmpty());
+
+    if (const bool show = similarTo.isNotEmpty(); show != breadcrumb.isVisible())
+    {
+        breadcrumb.setVisible (show);
+        breadcrumbClear.setVisible (show);
+        resized();   // its strip opens above the list, or closes
+    }
 
     updateEmptyState();
     updateFooter();
@@ -662,6 +677,19 @@ void PresetBrowserPanel::selectEntry (int entry, bool scrollTo)
             list.selectRow (row, ! scrollTo, true);
             return;
         }
+}
+
+void PresetBrowserPanel::revealEntry (int entry)
+{
+    // The similar rows follow the filters, so only a search or the "Like:"
+    // view can be hiding one.
+    if (std::find (results.begin(), results.end(), entry) == results.end())
+    {
+        searchBox.setText ({}, juce::dontSendNotification);
+        clearSoundsLike();
+    }
+
+    selectEntry (entry);
 }
 
 bool PresetBrowserPanel::selectPresetNamed (const juce::String& name)

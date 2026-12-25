@@ -60,7 +60,7 @@ void PresetDetailPane::SimilarRow::paint (juce::Graphics& g)
 
 void PresetDetailPane::SimilarRow::mouseDown (const juce::MouseEvent&)
 {
-    pane.owner.selectEntry (entry);
+    pane.owner.revealEntry (entry);
 }
 
 //==============================================================================

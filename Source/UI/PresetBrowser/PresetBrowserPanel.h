@@ -68,6 +68,9 @@ public:
     int getSelectedEntry() const;
     void selectEntry (int entry, bool scrollTo = true);
 
+    /** Selects an entry, leaving a search or the "Like:" view that hides it. */
+    void revealEntry (int entry);
+
     /** FEAT-SEARCH (global-search.md "open browser at entry"): selects a preset
         by name, clearing anything that would hide it. */
     bool selectPresetNamed (const juce::String& name);
@@ -128,6 +131,7 @@ public:
 
     /** Children, for the tests. */
     juce::TextEditor& getSearchBox() noexcept { return searchBox; }
+    juce::Button& getBreadcrumbBackButton() noexcept { return breadcrumbClear; }
     juce::ListBox& getList() noexcept { return list; }
     PresetDetailPane& getDetailPane() noexcept { return *detail; }
     PresetFilterSidebar& getSidebar() noexcept { return *sidebar; }

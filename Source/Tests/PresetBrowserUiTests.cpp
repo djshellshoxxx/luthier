@@ -486,6 +486,62 @@ LUTHIER_TEST (PresetBrowserUi, PB34_emptyStates)
     panel->clearSearchAndFilters();
 }
 
+/*  7.1: "More like this" can be left again, by its button and by searching. */
+LUTHIER_TEST (PresetBrowserUi, moreLikeThisCanBeLeft)
+{
+    for (bool advanced : { false, true })
+    {
+        Ui ui (advanced);
+        auto* panel = ui.open();
+        CHECK (panel != nullptr);
+        if (panel == nullptr) return;
+
+        const auto all = panel->getResults().size();
+        CHECK (all > 8);
+        const int listTop = panel->getBreadcrumbBackButton().getBottom();
+        const int entry = panel->getResults().front();
+
+        // Every preset measured, as if its preview had been rendered.
+        auto& index = panel->getLibrary().getIndex();
+
+        for (int i = 0; i < index.size(); ++i)
+        {
+            ToneFeatures tone;
+            tone.centroidLog2Hz = 10.0 + 0.01 * i;
+            tone.crestDb = 10.0 + (i % 7);
+            tone.valid = true;
+            index.applyAnalysis (index[i].soundHash, tone, {}, false, false);
+        }
+
+        panel->showSoundsLike (entry);
+        CHECK (! panel->getResults().empty() && panel->getResults().size() <= 8);
+        if (panel->getResults().empty()) return;
+        auto& back = panel->getBreadcrumbBackButton();
+        CHECK_MSG (back.isVisible() && back.getWidth() > 0 && back.getHeight() > 0 && back.getBottom() > listTop,
+                   "the way back has no size");
+
+        back.onClick();
+        CHECK (! panel->isShowingSoundsLike());
+        CHECK (panel->getResults().size() == all);
+
+        // Typing searches the library, and the view does not come back later.
+        panel->showSoundsLike (entry);
+        const auto name = panel->getLibrary().getIndex()[panel->getSoundsLike (entry).back()].info.name;
+        panel->getSearchBox().setText (name, juce::dontSendNotification);
+        panel->getSearchBox().onTextChange();
+        CHECK (! panel->isShowingSoundsLike());
+        CHECK (! panel->getResults().empty());
+        CHECK (UiPreferences::get().getString ("presetBrowser.viewSimilar", {}).isEmpty());
+
+        // A similar preset the search hides can still be picked.
+        panel->getSearchBox().setText ("zzz no such preset", juce::dontSendNotification);
+        panel->getSearchBox().onTextChange();
+        CHECK (panel->getResults().empty());
+        panel->revealEntry (entry);
+        CHECK (panel->getSelectedEntry() == entry);
+    }
+}
+
 /*  PB-37: the browser, its Options group and the cache buttons are each within
     3 interactions of the header, in both modes (gui-integration.md 0.2). */
 LUTHIER_TEST (PresetBrowserUi, PB37_reachability)
