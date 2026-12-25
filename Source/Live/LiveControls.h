@@ -121,6 +121,11 @@ public:
         the monitor path entirely. */
     bool isActive (bool haveSidechain, bool haveClick) const noexcept;
 
+    /** All eight settings, for the session (state-model 10). fromVar takes the
+        default for anything missing or not finite, so a void var resets. */
+    juce::var toVar() const;
+    void fromVar (const juce::var& state);
+
     /** Renders the monitor mix into `destination`.
 
         @param destination   stereo, cleared and written by this call

@@ -4137,6 +4137,9 @@ void LuthierAudioProcessor::writeState (juce::MemoryBlock& destData, juce::JSON:
     root->setProperty ("metronome", metronome.toVar());
     root->setProperty ("clickToMain", isClickToMain());
 
+    // live-performance 7: the performer's monitor mix, never part of a preset.
+    root->setProperty ("monitor", monitorMix.toVar());
+
     // output-normalization.md 6: session state, not preset data.
     root->setProperty ("normalization", outputNormalization.toVar());
 
@@ -4425,6 +4428,10 @@ void LuthierAudioProcessor::restoreState (const void* data, int sizeInBytes, Res
         metronome.fromVar (root->getProperty ("metronome"));
 
     setClickToMain (root->hasProperty ("clickToMain") && (bool) root->getProperty ("clickToMain"));
+
+    // live-performance 7: undo and A/B leave the live monitor as it is.
+    if (scope == RestoreScope::full)
+        monitorMix.fromVar (root->getProperty ("monitor"));
 
     // The tune keeps its own undo stack (TUNE-HELP-ONBOARDING, DECISIONS "TUNE in
     // the plugin"): a plugin undo or redo leaves the tune as it is.
