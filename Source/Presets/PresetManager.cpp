@@ -204,7 +204,11 @@ void PresetManager::addSearchFolder (const juce::File& folder)
     if (folder.isDirectory() && ! searchFolders.contains (folder))
     {
         searchFolders.add (folder);
-        refresh();
+
+        // Before the first read of the list there is nothing to bring up to
+        // date: that read scans every folder (ensureScanned).
+        if (scanned.load())
+            refresh();
     }
 }
 

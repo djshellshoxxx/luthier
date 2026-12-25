@@ -5,6 +5,7 @@
 #include "UiPreferences.h"   // REALISM-C
 #include "../PluginProcessor.h"
 #include "MidiMappingActions.h"
+#include "../Presets/SavedPresetFolders.h"
 #include "../Accessibility/Accessibility.h"
 #include "../Accessibility/Localisation.h"
 #include "NoiseGroups.h"
@@ -2880,6 +2881,7 @@ FileLocationsPage::FileLocationsPage (LuthierAudioProcessor& p)
             if (folder.isDirectory())
             {
                 processor.getPresetManager().addSearchFolder (folder);
+                SavedPresetFolders::add (folder);
                 folderList.updateContent();
             }
         });
@@ -2905,6 +2907,7 @@ FileLocationsPage::FileLocationsPage (LuthierAudioProcessor& p)
         if (juce::isPositiveAndBelow (row, folders.size()))
         {
             processor.getPresetManager().removeSearchFolder (folders[row]);
+            SavedPresetFolders::remove (folders[row]);
             folderList.deselectAllRows();
             folderList.updateContent();
             folderList.repaint();

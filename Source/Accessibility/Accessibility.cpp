@@ -812,9 +812,40 @@ void AccessibilitySettings::fromVar (const juce::var& state)
     resetAllShortcuts();
 
     if (auto* bindings = root->getProperty ("shortcuts").getDynamicObject())
-        for (const auto& property : bindings->getProperties())
-            rebind (property.name.toString(),
-                    juce::KeyPress::createFromDescription (property.value.toString()));
+        applySavedShortcuts (*bindings);
+}
+
+void AccessibilitySettings::applySavedShortcuts (const juce::DynamicObject& saved)
+{
+    // The saved keys go in together. One at a time, an action moved onto
+    // another's default key would clash with it until that one had moved too.
+    std::vector<const ShortcutBinding*> rebound;
+
+    for (auto& binding : shortcuts)
+    {
+        if (! saved.hasProperty (binding.id))
+            continue;
+
+        const auto key = juce::KeyPress::createFromDescription (saved.getProperty (binding.id).toString());
+
+        const bool taken = key.isValid() && std::any_of (rebound.begin(), rebound.end(),
+                                                         [&key] (const auto* other) { return other->key == key; });
+        if (! taken)
+        {
+            binding.key = key;
+            rebound.push_back (&binding);
+        }
+    }
+
+    // What the user chose wins over the default of an action they left alone,
+    // which a later version may have added.
+    for (auto& binding : shortcuts)
+        if (std::find (rebound.begin(), rebound.end(), &binding) == rebound.end())
+            for (const auto* other : rebound)
+                if (binding.key.isValid() && binding.key == other->key)
+                    binding.key = {};
+
+    sendChangeMessage();
 }
 
 juce::File AccessibilitySettings::getConfigFile()

@@ -12,6 +12,7 @@
 #include "Updates/CrashWriter.h"   // SPEC-SWEEP: UT-16
 #include "Workshop/FamilyDefaults.h"   // guitar-illustration.md 12.3 (VISUAL-WORKSHOP-QA)
 #include "Presets/FactoryPresets.h"
+#include "Presets/SavedPresetFolders.h"
 #include "Presets/ExactRestore.h"   // a stored normalised value, restored so it reads back exactly
 #include "Support/ErrorLog.h"
 #include "Support/HostClock.h"
@@ -263,6 +264,7 @@ LuthierAudioProcessor::LuthierAudioProcessor()
     {
         AccessibilitySettings::get().load();
         Localisation::get().setLocale (Localisation::get().getLocale());
+        SavedPresetFolders::restore (presets);   // only names them: the scan stays lazy
 
         telemetry.loadSettings();
         telemetry.setTransport (createHttpsTransport());

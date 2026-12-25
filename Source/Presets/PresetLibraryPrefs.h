@@ -20,6 +20,7 @@ class PresetLibraryPrefs
 {
 public:
     static constexpr int kMaxRecent = 30;
+    static constexpr int kSchema = 1;
     static const char* const kMagic;   ///< "luthier.presetlibrary"
 
     static PresetLibraryPrefs& get();
