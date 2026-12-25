@@ -476,6 +476,9 @@ void Looper::prepare (double sampleRate, double maxSeconds)
         layer.prepareFilters (sr);
     }
 
+    // The first take always starts in the first layer; the others wait to be used.
+    layers.front().ensureStorage();
+
     reset();
     if (preserveTake)
         loopLength.store (preservedLoopLength, std::memory_order_relaxed);

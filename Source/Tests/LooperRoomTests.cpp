@@ -16,8 +16,10 @@ namespace
 {
     constexpr double kSr = 48000.0;
 
-    /** Runs `seconds` of a constant through the looper and returns the last sample out. */
-    float feed (Looper& looper, double seconds, float value)
+    /** Runs `seconds` of a 100 Hz sine through the looper and returns the peak of the
+        last cycle out. Every whole tenth of a second starts the sine again, so layers
+        and loops line up. */
+    float feed (Looper& looper, double seconds, float level)
     {
         juce::AudioBuffer<float> block (2, 480);
         float last = 0.0f;
@@ -25,10 +27,11 @@ namespace
         for (int done = 0; done < (int) std::round (seconds * looper.getSampleRate()); done += block.getNumSamples())
         {
             for (int ch = 0; ch < 2; ++ch)
-                juce::FloatVectorOperations::fill (block.getWritePointer (ch), value, block.getNumSamples());
+                for (int i = 0; i < block.getNumSamples(); ++i)
+                    block.setSample (ch, i, level * (float) std::sin (juce::MathConstants<double>::twoPi * i / 480.0));
 
             looper.processBlock (block, block.getNumSamples());
-            last = block.getSample (0, block.getNumSamples() - 1);
+            last = block.getMagnitude (0, 0, block.getNumSamples());
         }
 
         return last;
@@ -175,7 +178,7 @@ LUTHIER_TEST (LooperRoom, aLongLoopLoadsWhole)
 
     // Undo still holds the take from before the room grew.
     CHECK (loaded.getLayer (0).undo());
-    CHECK_NEAR (loaded.getLayer (0).readLeft()[1000], 0.5, 1.0e-3);
+    CHECK_NEAR (loaded.getLayer (0).readLeft()[1080], 0.5, 1.0e-3);   // a crest of feed()'s sine
 
     dir.deleteRecursively();
 }
@@ -184,7 +187,7 @@ LUTHIER_TEST (LooperRoom, onlyLayersInUseTakeMemory)
 {
     Looper looper;
     looper.prepare (kSr, 5.0);
-    CHECK (layersWithMemory (looper) == 0);
+    CHECK (layersWithMemory (looper) == 1);   // the first, ready for the first take
 
     looper.press();
     feed (looper, 1.0, 0.25f);
