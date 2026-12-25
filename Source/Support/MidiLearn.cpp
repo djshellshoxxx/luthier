@@ -124,6 +124,8 @@ juce::String MidiLearnManager::getLearningParameterId() const
 //==============================================================================
 void MidiLearnManager::rebuildLookup() noexcept
 {
+    refusedSource.store (-1);   // the map has changed, so the refusal is old news
+
     // Message thread, under `lock`. The table is built aside and swapped in
     // under the spin lock, so the audio thread waits at most for the swap.
     auto fresh = std::make_unique<LookupTable>();
@@ -318,15 +320,19 @@ bool MidiLearnManager::isStoredGlobally (const Mapping& m) const
     return false;
 }
 
+bool MidiLearnManager::isGlobalCopyOf (const Mapping& g, const Mapping& m) noexcept
+{
+    // A session-only mapping may mask a global one for the same control on
+    // another source: that one is not what is being removed.
+    return g.parameterId == m.parameterId && (m.global || g.ccNumber == m.ccNumber);
+}
+
 bool MidiLearnManager::eraseGlobalCopies (const Mapping& m)
 {
     bool erased = false;
 
-    // A session-only mapping may mask a global one for the same control on
-    // another source: that one is not what is being removed.
     for (int i = globalMappings.size(); --i >= 0;)
-        if (const auto& g = globalMappings.getReference (i);
-            g.parameterId == m.parameterId && (m.global || g.ccNumber == m.ccNumber))
+        if (isGlobalCopyOf (globalMappings.getReference (i), m))
         {
             globalMappings.remove (i);
             erased = true;
@@ -657,6 +663,40 @@ bool MidiLearnManager::isMappingGlobal (const juce::String& parameterId) const
             return m.global;
 
     return false;
+}
+
+bool MidiLearnManager::findGlobalCopy (const juce::String& parameterId, Mapping& copy)
+{
+    loadGlobalMappings();   // another instance may have written the file
+    const juce::ScopedLock sl (lock);
+
+    for (const auto& m : mappings)
+        if (m.parameterId == parameterId)
+            for (const auto& g : globalMappings)
+                if (isGlobalCopyOf (g, m))
+                {
+                    copy = g;
+                    return true;
+                }
+
+    return false;
+}
+
+void MidiLearnManager::restoreGlobalCopy (const Mapping& copy)
+{
+    loadGlobalMappings();
+
+    {
+        const juce::ScopedLock sl (lock);
+
+        for (int i = globalMappings.size(); --i >= 0;)
+            if (globalMappings.getReference (i).parameterId == copy.parameterId)
+                globalMappings.remove (i);
+
+        globalMappings.add (copy);
+    }
+
+    saveGlobalMappings();
 }
 
 //==============================================================================

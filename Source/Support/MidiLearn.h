@@ -40,6 +40,14 @@ public:
         parameter or source wins). */
     void setMappingGlobal (const juce::String& parameterId, bool isGlobal);
     bool isMappingGlobal (const juce::String& parameterId) const;
+
+    /** The entry of the user's file that removing the parameter's mapping takes
+        with it, which the mapping here need not be flagged for: it was learned
+        again, or another instance made it global. False if there is none. */
+    bool findGlobalCopy (const juce::String& parameterId, Mapping& copy);
+
+    /** Puts such an entry back in the user's file, as it was. */
+    void restoreGlobalCopy (const Mapping& copy);
     static juce::File getGlobalMappingsFile();
     static void setGlobalMappingsFileForTesting (const juce::File& file);
 
@@ -209,6 +217,7 @@ private:
     void mergeGlobalMappings (const std::bitset<kNumSources>& claimed = {});   // under `lock`
     bool hasRoomFor (const juce::String& parameterId, int ccNumber) const;
     bool isStoredGlobally (const Mapping& m) const;   // under `lock`
+    static bool isGlobalCopyOf (const Mapping& g, const Mapping& m) noexcept;
     bool eraseGlobalCopies (const Mapping& m);        // under `lock`; true if the file must be saved
 
     /** A CC caught while learning, handed to the message thread (-1 = none). */

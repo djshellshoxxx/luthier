@@ -9,7 +9,9 @@ void remove (LuthierAudioProcessor& processor, const juce::String& parameterId)
     auto& learn = processor.getMidiLearn();
     const juce::String description ("Remove MIDI mapping"), actionClass ("midi-mapping-delete");
 
-    if (! learn.isMappingGlobal (parameterId))
+    MidiLearnManager::Mapping stored;
+
+    if (! learn.findGlobalCopy (parameterId, stored))
     {
         processor.pushUndoAction (description, actionClass, parameterId);
         learn.removeMappingForParameter (parameterId);
@@ -18,11 +20,11 @@ void remove (LuthierAudioProcessor& processor, const juce::String& parameterId)
 
     // The history belongs to the processor, so it cannot outlive it.
     processor.pushUndoCallback (description, actionClass, parameterId,
-        [&processor, parameterId, before = learn.toVar()]
+        [&processor, parameterId, before = learn.toVar(), stored]
         {
             auto& manager = processor.getMidiLearn();
-            manager.fromVar (before);
-            manager.setMappingGlobal (parameterId, true);
+            manager.restoreGlobalCopy (stored);
+            manager.fromVar (before);   // reads the file, so it comes after
         },
         [&processor, parameterId] { processor.getMidiLearn().removeMappingForParameter (parameterId); });
 

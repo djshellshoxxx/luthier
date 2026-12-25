@@ -114,6 +114,34 @@ LUTHIER_TEST (MidiLearnGlobal, undoingARemovalPutsTheMappingBackInTheUsersFile)
     CHECK (! global.text().contains (ParamIDs::ampGain));
 }
 
+LUTHIER_TEST (MidiLearnGlobal, undoingTheRemovalOfAnUnflaggedCopyRestoresTheFile)
+{
+    ScopedGlobalMappingsFile global;
+    LuthierAudioProcessor processor;
+    auto& learn = processor.getMidiLearn();
+
+    // Learned again with the same knob, the mapping here is no longer flagged.
+    makeGlobal (learn, ParamIDs::ampGain, 88);
+    learn.setMappingRange (ParamIDs::ampGain, 0.25, 0.5, true);
+    const auto file = global.text();
+    learn.addMapping (ParamIDs::ampGain, 88);
+    CHECK (! learn.isMappingGlobal (ParamIDs::ampGain));
+
+    MidiMappingActions::remove (processor, ParamIDs::ampGain);
+    CHECK (! global.text().contains (ParamIDs::ampGain));
+    processor.undo();
+    CHECK (learn.getCcForParameter (ParamIDs::ampGain) == 88);
+    CHECK_MSG (global.text() == file, "the user's file is not what it was");
+
+    // A session mapping on another knob leaves the file alone both ways.
+    learn.addMapping (ParamIDs::ampGain, 20);
+    MidiMappingActions::remove (processor, ParamIDs::ampGain);
+    CHECK (global.text() == file);
+    processor.undo();
+    CHECK (learn.getCcForParameter (ParamIDs::ampGain) == 20);
+    CHECK (global.text() == file);
+}
+
 LUTHIER_TEST (MidiLearnGlobal, removingByCcAndFromAnOlderInstanceSticks)
 {
     ScopedGlobalMappingsFile global;
@@ -383,6 +411,10 @@ LUTHIER_TEST (MidiLearnSources, aFullSourceRefusesMoreAndKeepsWhatAFileHolds)
     CHECK (learn.getRefusedSource() == 21);
     CHECK (learn.getCcForParameter (extra) == 30);
     CHECK (processor.getNumUndoSteps() == undoSteps);
+
+    learn.removeMappingForParameter (ids[1]);
+    CHECK_MSG (learn.getRefusedSource() < 0, "the refusal outlived the mappings it was about");
+    CHECK (learn.addMapping (ids[1], 21));
 
     // A file with one too many keeps it, undriven.
     auto saved = learn.toVar();
