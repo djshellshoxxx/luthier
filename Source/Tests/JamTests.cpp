@@ -436,6 +436,32 @@ LUTHIER_TEST (Jam, JM11_tuneChangesLandExactlyWithApproaches)
     }
 }
 
+// The tune was built with Loop off, and Loop was switched on afterwards.
+LUTHIER_TEST (Jam, JM11_switchingLoopOnKeepsTheChordsInTheSecondPass)
+{
+    JamBench b;
+    hostBand (b);
+    followTune (b);
+
+    auto map = fourChordMap();
+    map->loop = false;
+    b.engine.setChordMap (std::move (map));
+    b.runSeconds (2.0);
+    b.engine.setChordMapLooping (true);
+    b.runSeconds (30.0);
+
+    const int roots[] = { 9, 5, 0, 7 };
+    const auto bassNotes = b.noteOns (1);
+
+    for (int change = 4; change < 8; ++change)
+    {
+        const auto expected = at (change * 4.0) + kL;
+        const bool played = std::any_of (bassNotes.begin(), bassNotes.end(), [&] (const JamCaptureEvent& e)
+                                         { return e.sample == expected && e.note % 12 == roots[change % 4]; });
+        CHECK_MSG (played, "the second pass lost the chord at " + juce::String (change * 4));
+    }
+}
+
 LUTHIER_TEST (Jam, JM12_predictionFromTheThirdCycle)
 {
     JamBench b;

@@ -259,9 +259,20 @@ const JamStyle* JamEngine::getStyleSlot (int index) const noexcept
              ? styleSlots[(size_t) index].load (std::memory_order_acquire) : nullptr;
 }
 
+void JamEngine::setChordMapLooping (bool shouldLoop)
+{
+    if (latestMap == nullptr || latestMap->loop == shouldLoop)
+        return;
+
+    auto copy = std::make_unique<JamChordMap> (*latestMap);
+    copy->loop = shouldLoop;
+    setChordMap (std::move (copy));
+}
+
 void JamEngine::setChordMap (std::unique_ptr<JamChordMap> map)
 {
     collectGarbage();
+    latestMap = map != nullptr ? std::make_unique<JamChordMap> (*map) : nullptr;
 
     // A map the audio thread never took is simply replaced.
     delete chordMapIncoming.exchange (map.release(), std::memory_order_acq_rel);
@@ -478,6 +489,12 @@ bool JamEngine::usingTuneSource() const noexcept
     }
 
     return false;
+}
+
+bool JamEngine::tuneBassAt (double bandPpq) const noexcept
+{
+    return tuneBassPlaying.load (std::memory_order_relaxed)
+             && (chordMap == nullptr || chordMap->hasBassAt (bandPpq + tuneOffset));
 }
 
 uint64_t JamEngine::laneSeed (int64_t bar, int lane) const noexcept
@@ -1793,7 +1810,7 @@ void JamEngine::fire (const Event& e, int64_t now) noexcept
             applyChordsUpTo (e.musical);
             lastBassStepMusical = e.musical;
 
-            if (tuneBassPlaying.load (std::memory_order_relaxed) || playerIsBass)
+            if (tuneBassAt (e.ppq) || playerIsBass)
                 break;   // the tune's line, or the player, is the bassist
 
             if (! bassChord.isKnown())
@@ -1914,7 +1931,7 @@ void JamEngine::render (const BlockContext& ctx, const juce::MidiBuffer* tuneBas
 
             if (changed && bassSounding && lastBassStepMusical < p.musical && ! stepHere
                   && (state == JamState::playing || state == JamState::ending)
-                  && ! tuneBassPlaying.load (std::memory_order_relaxed) && ! playerIsBass)
+                  && ! tuneBassAt (p.ppq) && ! playerIsBass)
             {
                 const int note = bassLine.resolve ('R', bassChord, {}, 0);
 
@@ -2065,10 +2082,10 @@ void JamEngine::publishStatus (const BlockContext& ctx) noexcept
     status.fillActive = fillActive;
     status.genericGroove = genericGroove;
     status.bassResting = ctx.playerIsBass;
-    status.tuneBassPlaying = ctx.tuneBassActive;
 
     bool found = false;
     const double now = mapping.ppqOf (sampleClock);
+    status.tuneBassPlaying = tuneBassAt (now);
     status.nextChord = nextKnownChord (now, now + cursor.barLength * 2.0, found);
     status.nextSource = ! found ? JamStatus::NextSource::none
                       : usingTuneSource() ? JamStatus::NextSource::tune : JamStatus::NextSource::predicted;

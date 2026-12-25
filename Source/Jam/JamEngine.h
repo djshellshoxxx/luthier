@@ -77,7 +77,8 @@ public:
         ChordSymbol rhythmChord;
         bool playerIsBass = false;
 
-        /** The tune's bass is to play through the Jam bass (11). */
+        /** The tune's bass is to play through the Jam bass (11), in the sections
+            that the chord map says have one. */
         bool tuneBassActive = false;
     };
 
@@ -104,6 +105,9 @@ public:
     /** The tune's chord map, by pointer swap; the old one is freed by
         collectGarbage on the message thread. */
     void setChordMap (std::unique_ptr<JamChordMap> map);
+    /** Loop was switched after the tune was built: the same chords, wrapping or
+        not. Does nothing when the map already agrees. Message thread. */
+    void setChordMapLooping (bool shouldLoop);
     void collectGarbage();
 
     void setSeed (uint64_t seed) noexcept { seedValue.store (seed, std::memory_order_relaxed); }
@@ -267,6 +271,9 @@ private:
     const JamPattern& patternFor (int step) noexcept;
     void buildGenericBar() noexcept;
     bool usingTuneSource() const noexcept;
+
+    /** Whether the tune's bass line is the bassist at this band position (11). */
+    bool tuneBassAt (double bandPpq) const noexcept;
     ChordSymbol nextKnownChord (double afterPpq, double withinPpq, bool& found) const noexcept;
     int walkStepsLeft (const JamPattern& pattern, int step) const noexcept;
     uint64_t laneSeed (int64_t bar, int lane) const noexcept;
@@ -287,7 +294,7 @@ private:
     std::atomic<JamChordMap*> chordMapIncoming { nullptr };
     JamChordMap* chordMap = nullptr;              ///< audio thread's
     std::atomic<JamChordMap*> chordMapRetired { nullptr };
-    std::unique_ptr<JamChordMap> ownedMap;        ///< the message thread's copy of the live pointer's ownership
+    std::unique_ptr<JamChordMap> latestMap;       ///< the message thread's copy of the newest map
     std::vector<std::unique_ptr<JamChordMap>> retiredMaps;
 
     std::atomic<uint64_t> seedValue { 4849997 };
