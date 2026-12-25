@@ -67,7 +67,8 @@ public:
         int hostNumerator = 4, hostDenominator = 4;
 
         bool tuneRunning = false, tuneFollowingHost = false, tunePlaying = false;
-        double tunePpq = 0.0, tuneBpm = 120.0, tuneBeatsPerBar = 4.0;
+        double tunePpq = 0.0, tuneBpm = 120.0;
+        int tuneNumerator = 4, tuneDenominator = 4;
         bool progressionPlaying = false;
 
         /** LuthierAudioProcessor::getEffectiveTempo(): tap, last host, 120. */

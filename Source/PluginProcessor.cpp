@@ -2203,7 +2203,8 @@ void LuthierAudioProcessor::processSlice (juce::AudioBuffer<float>& buffer, juce
         ctx.tunePlaying = tunePlayer.isPlaying();
         ctx.tunePpq = tuneTransport.ppq;
         ctx.tuneBpm = tuneTransport.bpm;
-        ctx.tuneBeatsPerBar = tuneSession.getTune().getBeatsPerBar();
+        ctx.tuneNumerator = tuneSession.getTune().meta.timeSigNumerator;
+        ctx.tuneDenominator = tuneSession.getTune().meta.timeSigDenominator;
         ctx.effectiveTempo = tapTempo.getEffectiveBpm (hostTempo.load(), hostPlaying);
         ctx.rhythmDriving = engine.getRhythmEngine().isDriving();
         ctx.rhythmChord = engine.getRhythmEngine().getCurrentChord();

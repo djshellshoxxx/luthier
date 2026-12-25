@@ -444,10 +444,13 @@ void JamEngine::buildGenericBar() noexcept
     genericBar.hasBass = true;
     genericBar.drums[jam::kick][0] = 'x';
 
-    for (int s = 0; s < steps; s += spq)
+    // The beat is the meter's own: seven eighths in 7/8, not three and a half quarters.
+    const int beat = juce::jmax (1, spq * 4 / juce::jmax (4, cursor.denominator));
+
+    for (int s = 0; s < steps; s += beat)
         genericBar.drums[jam::hat][(size_t) s] = 'x';
 
-    const int lastBeat = ((steps - 1) / spq) * spq;
+    const int lastBeat = ((steps - 1) / beat) * beat;
     genericBar.drums[jam::snare][(size_t) lastBeat] = 'x';
     genericBar.bass[0] = 'R';
 }
@@ -943,10 +946,10 @@ void JamEngine::updateClock (const BlockContext& ctx, int64_t blockStart, int nu
         status.meterNumerator = ctx.hostNumerator;
         status.meterDenominator = ctx.hostDenominator;
     }
-    else if (ctx.tuneRunning && ctx.tuneBeatsPerBar > 0.0)
+    else if (ctx.tuneRunning && ctx.tuneNumerator > 0 && ctx.tuneDenominator > 0)
     {
-        status.meterNumerator = juce::jlimit (1, 16, (int) std::round (ctx.tuneBeatsPerBar));
-        status.meterDenominator = 4;
+        status.meterNumerator = juce::jmin (16, ctx.tuneNumerator);
+        status.meterDenominator = ctx.tuneDenominator;
     }
     else
     {

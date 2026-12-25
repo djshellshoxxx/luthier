@@ -869,6 +869,37 @@ LUTHIER_TEST (Jam, JM22_unsupportedMeterPlaysTheGenericBar)
     }
 }
 
+// 2.3: without a host the meter is the tune's, eighths included.
+LUTHIER_TEST (Jam, aTuneInAnEighthNoteMeterKeepsItsBar)
+{
+    auto play = [] (int numerator, int denominator, JamStatus& status)
+    {
+        JamBench b;
+        followTune (b);
+        b.settings.style = 8;   // Ballad has a 6/8 bar
+        b.beforeBlock = [=] (JamBench& bench)
+        {
+            bench.context.tunePlaying = bench.context.tuneRunning = true;
+            bench.context.tuneNumerator = numerator;
+            bench.context.tuneDenominator = denominator;
+            bench.context.tuneBpm = 120.0;
+            bench.context.tunePpq = (double) bench.position / bench.sr * 2.0;
+        };
+        b.engine.setChordMap (fourChordMap());
+        b.runSeconds (6.0);
+        return b.engine.getStatusChannel().read (status);
+    };
+
+    JamStatus seven, six;
+    CHECK (play (7, 8, seven));
+    CHECK (seven.meterNumerator == 7 && seven.meterDenominator == 8);
+    CHECK (seven.stepsInBar == 14);
+
+    CHECK (play (6, 8, six));
+    CHECK (six.meterNumerator == 6 && six.meterDenominator == 8);
+    CHECK_MSG (! six.genericGroove, "the style's own 6/8 bar was not used");
+}
+
 LUTHIER_TEST (Jam, JM23_cycleJumpResyncs)
 {
     JamBench b;
