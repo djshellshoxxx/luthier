@@ -67,6 +67,10 @@ public:
     // Any thread (atomics).
     uint32_t droppedCount() const noexcept;
 
+    /** Messages that did not reach a pedal: droppedCount() without the echoes
+        for a screen that nobody has open. */
+    uint32_t lostCount() const noexcept;
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl;

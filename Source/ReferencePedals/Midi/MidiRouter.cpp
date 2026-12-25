@@ -36,7 +36,7 @@ struct MidiRouter::Impl
         return freed;
     }
     std::atomic<const MapSnap*> borrowed { nullptr };
-    std::atomic<uint32_t> dropped { 0 };
+    std::atomic<uint32_t> dropped { 0 }, echoDropped { 0 };
     SpscRing<MidiEv, 1024> input;
     SpscRing<MidiEv, 256> priority;
     SpscRing<UiEv, 512> feedback;
@@ -166,7 +166,7 @@ struct MidiRouter::Impl
             // Activity is presentation-only; dropping it cannot alter routing.
             if (feedback.sizeApprox() < feedback.capacity() - 4)
                 feedback.push ({ UiEvKind::Activity, write.slot, write.paramIdx, write.norm, (uint32_t) offset, 0 });
-            else drop();
+            else echoDropped.fetch_add (1, std::memory_order_relaxed);
         }
     }
     bool learnEvent (MidiSrc type, int ch, int num, int value, int64_t t) noexcept
@@ -459,6 +459,8 @@ bool MidiRouter::pollLearn (LearnCapture& c)
 }
 int MidiRouter::drainUi (UiEv* out, int cap) noexcept { return out && cap > 0 ? (int) impl->feedback.popMany (out, (size_t) cap) : 0; }
 uint32_t MidiRouter::droppedCount() const noexcept
-{ return impl->dropped.load (std::memory_order_relaxed) + impl->input.dropped() + impl->priority.dropped() + impl->captures.dropped() + impl->feedback.dropped(); }
+{ return lostCount() + impl->echoDropped.load (std::memory_order_relaxed) + impl->captures.dropped() + impl->feedback.dropped(); }
+uint32_t MidiRouter::lostCount() const noexcept
+{ return impl->dropped.load (std::memory_order_relaxed) + impl->input.dropped() + impl->priority.dropped(); }
 }
 

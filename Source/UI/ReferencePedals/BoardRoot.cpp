@@ -79,6 +79,7 @@ BoardRoot::BoardRoot(BoardModel& m,LuthierAudioProcessor* p):model(m),processor(
     const auto ui=BoardUiState::read(model.getBoardSettings().ui);cables.setToggleState(ui.cables,juce::dontSendNotification);canvas.setCables(ui.cables);zoomTo(ui.zoom);viewport.setViewPosition(ui.scrollX,ui.scrollY);
     viewport.onScroll=[this]{saveView();};
     model.addListener(this);refresh();
+    if(processor)noticeTimer.startTimerHz(4);
 }
 BoardRoot::~BoardRoot(){settingsPopup.close();canvas.setMeterSource({});canvas.cancelDrag();canvas.onError=nullptr;canvas.closeInspectors();canvas.onFocus=nullptr;canvas.onLearn=nullptr;viewport.onScroll=nullptr;stopTimer();flushView();model.removeListener(this);toolbarViewport.setViewedComponent(nullptr,false);viewport.setViewedComponent(nullptr,false);}
 void BoardRoot::refresh()
@@ -86,10 +87,23 @@ void BoardRoot::refresh()
     const juce::ScopedValueSetter<bool> guard(refreshing,true);const auto s=model.getBoardSettings();
     style.setSelectedId((int)s.style+1,juce::dontSendNotification);if(!modeAttachment)mode.setSelectedId((int)s.mode+1,juce::dontSendNotification);if(!mixLawAttachment)mixLaw.setSelectedId((int)s.mixLaw+1,juce::dontSendNotification);
     if(!mixAttachment)mix.setValue(s.mix,juce::dontSendNotification);if(!enabledAttachment)enabled.setToggleState(s.enabled,juce::dontSendNotification);if(!tempoAttachment)tempo.setValue(s.tempoBpm,juce::dontSendNotification);
-    undo.setEnabled(model.canUndo());redo.setEnabled(model.canRedo());browser.refresh();const auto info=model.getTopologyInfo();
+    undo.setEnabled(model.canUndo());redo.setEnabled(model.canRedo());browser.refresh();
     if(!savingView&&!settingFocus)statusError.clear();
-    status.setText(statusError.isNotEmpty()?statusError:juce::String(model.getInstanceCount())+" pedals | latency "+juce::String(info.latencyTotal)+" samples | "+info.note,juce::dontSendNotification);
-    status.setColour(juce::Label::textColourId,statusError.isNotEmpty()?Palette::warning:Palette::textPrimary);layoutContent();
+    showStatus();
+}
+void BoardRoot::showStatus()
+{
+    const auto info=model.getTopologyInfo();const auto warning=statusError.isNotEmpty()?statusError:noticeText;
+    status.setText(warning.isNotEmpty()?warning:juce::String(model.getInstanceCount())+" pedals | latency "+juce::String(info.latencyTotal)+" samples | "+info.note,juce::dontSendNotification);
+    status.setColour(juce::Label::textColourId,warning.isNotEmpty()?Palette::warning:Palette::textPrimary);layoutContent();
+}
+void BoardRoot::updateNotice(double nowSeconds)
+{
+    if(!processor)return;
+    const auto next=notice.update(processor->getEngine().getReferencePedals().readMeters(),nowSeconds);
+    // While a control is being learned the line says what to do next; the notice waits.
+    if(next==noticeText||learnBoard||!learnId.isNull())return;
+    noticeText=next;showStatus();
 }
 void BoardRoot::saveView()
 {
@@ -114,7 +128,7 @@ void BoardRoot::showError(const juce::String& text)
 }
 void BoardRoot::layoutContent()
 {
-    auto r=getLocalBounds();toolbarViewport.setBounds(r.removeFromTop(64));status.setVisible(statusError.isNotEmpty()||(getHeight()>=360&&!compact));status.setBounds(status.isVisible()?r.removeFromBottom(20):juce::Rectangle<int>());
+    auto r=getLocalBounds();toolbarViewport.setBounds(r.removeFromTop(64));status.setVisible(statusError.isNotEmpty()||noticeText.isNotEmpty()||(getHeight()>=360&&!compact));status.setBounds(status.isVisible()?r.removeFromBottom(20):juce::Rectangle<int>());
     const bool showBrowser=!compact&&getWidth()>=760;browser.setVisible(showBrowser);if(showBrowser)browser.setBounds(r.removeFromLeft(200));viewport.setBounds(r);
 }
 void BoardRoot::paint(juce::Graphics& g){AnimationPolicy::notePaint(*this);g.fillAll(Palette::backgroundDeep);}

@@ -5,6 +5,7 @@
 #include "BoardUiState.h"
 #include "BoardViewport.h"
 #include "OwnedCallout.h"
+#include "StatusBar.h"
 #include <juce_audio_processors/juce_audio_processors.h>
 namespace luthier {class LuthierAudioProcessor;}
 namespace luthier::reference
@@ -21,6 +22,8 @@ public:
     juce::String statusText() const {return status.getText();}
     void setCompact(bool);
     void saveView();
+    /** Puts what the board did to protect the sound on the status line. Runs four times a second. */
+    void updateNotice(double nowSeconds);
     void openSettings();
     juce::Component* findHostControl(const juce::String&);
     juce::Component* revealHostControl(const juce::String&);
@@ -28,6 +31,7 @@ public:
     BoardCanvas& boardCanvas(){return canvas;}
 private:
     void refresh();
+    void showStatus();
     void showError(const juce::String&);
     void layoutContent();
     void settingsChanged() override {refresh();}
@@ -57,7 +61,9 @@ private:
     juce::ComboBox style,mode,mixLaw;
     juce::Label status,zoomLabel;
     bool compact=false,refreshing=false,savingView=false,settingFocus=false;
-    juce::String statusError;
+    juce::String statusError,noticeText;
+    BoardNotice notice;
+    juce::TimedCallback noticeTimer{[this]{if(isShowing())updateNotice(juce::Time::getMillisecondCounterHiRes()*.001);}};
     float zoom=1.f;
     uint32_t mixGesture=0;
     bool pendingView=false;
