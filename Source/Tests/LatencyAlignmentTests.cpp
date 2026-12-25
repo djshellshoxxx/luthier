@@ -554,7 +554,9 @@ LUTHIER_TEST (LatencyAlignment, aBodySlotAndThePiezoAreOneArrival)
     for (int block : { 64, 512 })
         for (double slotMix : { 0.0, 0.5, 1.0 })
         {
-            int starts[3] = {};
+            // The Modal body answers at once, so nothing waits there: the pick reaches the
+            // piezo before the top rings, and the Convolution body must keep that distance.
+            int starts[2][3] = {};
             int latency = 0;
 
             for (int i = 0; i < 3; ++i)
@@ -563,16 +565,21 @@ LUTHIER_TEST (LatencyAlignment, aBodySlotAndThePiezoAreOneArrival)
                 r.block = block;
                 r.slotMix = slotMix;
                 r.piezoMic = 0.5 * i;
-                starts[i] = startOf (r.run (impulse));
+                starts[1][i] = startOf (r.run (impulse));
                 latency = r.bodyLatency;
+
+                r.mode = BodyEngine::Mode::Modal;
+                starts[0][i] = startOf (r.run (impulse));
+                CHECK (r.bodyLatency == 0);
             }
 
-            // Within the few samples the piezo's and the mic's own filters differ by.
             CHECK (latency == juce::jmax (block, 128));
-            CHECK_MSG (std::abs (starts[0] - starts[2]) <= 8 && std::abs (starts[1] - starts[2]) <= 8,
-                       "block " + juce::String (block) + ", mix " + juce::String (slotMix) + ": the piezo is heard at "
-                         + juce::String (starts[0]) + ", the body at " + juce::String (starts[2])
-                         + ", the two together from " + juce::String (starts[1]));
+
+            for (int i = 0; i < 3; ++i)
+                CHECK_MSG (std::abs (starts[1][i] - latency - starts[0][i]) <= 8,
+                           "block " + juce::String (block) + ", mix " + juce::String (slotMix) + ", piezo to mic " + juce::String (0.5 * i)
+                             + ": heard at " + juce::String (starts[1][i]) + ", not at "
+                             + juce::String (starts[0][i]) + " + " + juce::String (latency));
         }
 }
 

@@ -1012,11 +1012,11 @@ LUTHIER_TEST (MidiIntake, aTapWhoseNoteOffWasLostIsLetGo)
         setPlain (p, ParamIDs::tapChannel, 2.0f);
         rig.run (2);
 
-        // Fret 5 of the low string, tapped at fret 12.
-        rig.midi.addEvent (juce::MidiMessage::noteOn (1, 45, (juce::uint8) 100), 0);
+        // Fret 5 of channel 1's string, the high E, tapped at fret 12.
+        rig.midi.addEvent (juce::MidiMessage::noteOn (1, 69, (juce::uint8) 100), 0);
         rig.block();
         rig.run (8);
-        rig.midi.addEvent (juce::MidiMessage::noteOn (2, 52, (juce::uint8) 100), 0);
+        rig.midi.addEvent (juce::MidiMessage::noteOn (2, 76, (juce::uint8) 100), 0);
         rig.block();
         rig.run (8);
         CHECK_MSG (tap.isTapping (0), how + "nothing was tapped to begin with");
@@ -1027,8 +1027,8 @@ LUTHIER_TEST (MidiIntake, aTapWhoseNoteOffWasLostIsLetGo)
         }
         else
         {
-            rig.midi.addEvent (juce::MidiMessage::noteOff (2, 52), 0);
-            rig.midi.addEvent (juce::MidiMessage::noteOff (1, 45), 0);
+            rig.midi.addEvent (juce::MidiMessage::noteOff (2, 76), 0);
+            rig.midi.addEvent (juce::MidiMessage::noteOff (1, 69), 0);
             rig.bypassed();
         }
 
@@ -1036,7 +1036,7 @@ LUTHIER_TEST (MidiIntake, aTapWhoseNoteOffWasLostIsLetGo)
         for (int s = 0; s < engine.getNumStrings(); ++s)
             CHECK_MSG (! tap.isTapping (s), how + "string " + juce::String (s) + " is still tapped");
 
-        rig.midi.addEvent (juce::MidiMessage::noteOn (1, 43, (juce::uint8) 100), 0);
+        rig.midi.addEvent (juce::MidiMessage::noteOn (1, 67, (juce::uint8) 100), 0);
         rig.block();
         rig.run (8);
         const double expected = engine.getTuningEngine().computeFrequency (0, 3.0, 0.0);

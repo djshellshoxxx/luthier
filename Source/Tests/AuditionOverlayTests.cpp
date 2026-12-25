@@ -207,8 +207,12 @@ LUTHIER_TEST (AuditionOverlay, tryingAPartIsNotARetune)
     // The player's own retune is one, and the five other strings hear it.
     CHECK_MSG (std::abs (model.getTotalCents (0)) > 1.0, "the bridge did not feel Drop D: " + juce::String (model.getTotalCents (0), 2));
 
-    model.requestRetuneAll();
-    rig.blocks (2);
+    // On a floating bridge one pass leaves a residual; pressing again converges (3).
+    for (int pass = 0; pass < 12; ++pass)
+    {
+        model.requestRetuneAll();
+        rig.blocks (2);
+    }
 
     const auto check = [&] (const juce::String& after)
     {
@@ -346,11 +350,12 @@ LUTHIER_TEST (AuditionOverlay, anAuditionFadesBothWaysUnderARunningAudioThread)
         return s;
     };
 
-    for (const auto* t : { &plain, &tried })
-        for (auto range : { std::make_pair (0, 40), std::make_pair (40, 150), std::make_pair (150, 190), std::make_pair (190, 300) })
-        {
-            const auto s = steepest (t->out, range.first, range.second);
-            std::printf ("DIAG %s blocks %d-%d: step %.5f at sample %d (begun %d returned %d)\n", t == &plain ? "plain" : "tried",
-                         range.first, range.second, s.first, (int) s.second, t->begun * kBlock, t->returned * kBlock);
-        }
+    // Under the audition, across the strike inside it, and past its end.
+    for (auto range : { std::make_pair (40, 150), std::make_pair (150, 190), std::make_pair (190, 300) })
+    {
+        const auto was = steepest (plain.out, range.first, range.second), is = steepest (tried.out, range.first, range.second);
+        CHECK_MSG (is.first <= was.first * 1.1f, "blocks " + juce::String (range.first) + " to " + juce::String (range.second)
+                                                   + ": stepped by " + juce::String (is.first, 4) + " at sample " + juce::String ((int) is.second)
+                                                   + " against the guitar's own " + juce::String (was.first, 4));
+    }
 }

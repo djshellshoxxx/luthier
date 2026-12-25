@@ -1372,6 +1372,7 @@ void LuthierEngine::panic() noexcept
 
     feedbackLoop.reset();
     ebowDriver.reset();
+    acMic.reset();   // the way from the strings to the external mics is a delay too
     scrape.stopAll();
     slap.reset();
 
