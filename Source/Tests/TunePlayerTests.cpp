@@ -109,7 +109,7 @@ namespace
         explicit Harness (const Tune& tune)
         {
             player.prepare (kSr, 512);
-            player.setTimeline (timelineOf (tune), tune.meta.tempoBpm, tune.getBeatsPerBar());
+            player.setTimeline (timelineOf (tune), tune.meta.tempoBpm, tune.getBeatsPerBar(), tune.getClickBeats());
         }
 
         void run (juce::int64 samples, int blockSize,
@@ -598,6 +598,32 @@ LUTHIER_TEST (TunePlayer, aCountInWaitsABarAndClicksIt)
     {
         CHECK (h.clicks[i].sample == (juce::int64) i * kBeat);
         CHECK (h.clicks[i].downbeat == (i == 0));
+    }
+}
+
+// A bar of 7/8 is three and a half quarter notes: a click per eighth, and an
+// accent on every bar line, in the count-in and in the tune.
+LUTHIER_TEST (TunePlayer, eighthNoteMetersClickTheirOwnBeats)
+{
+    for (const int beats : { 6, 7 })
+    {
+        auto tune = makeTune();
+        tune.meta.timeSigNumerator = beats;
+        tune.meta.timeSigDenominator = 8;
+
+        Harness h (tune);
+        h.player.setCountInBars (1);
+        h.player.setMetronome (true);
+        h.player.play();
+        h.run (kBeat / 2 * beats * 3, 441);
+
+        CHECK_MSG ((int) h.clicks.size() == beats * 3, juce::String ((int) h.clicks.size()) + " clicks in three bars");
+
+        for (size_t i = 0; i < h.clicks.size(); ++i)
+        {
+            CHECK (h.clicks[i].sample == (juce::int64) i * kBeat / 2);
+            CHECK (h.clicks[i].downbeat == ((int) i % beats == 0));
+        }
     }
 }
 

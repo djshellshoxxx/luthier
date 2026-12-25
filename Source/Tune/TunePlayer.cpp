@@ -28,7 +28,8 @@ void TunePlayer::prepare (double newSampleRate, int)
 }
 
 //==============================================================================
-void TunePlayer::setTimeline (std::unique_ptr<TuneTimeline> timeline, double tempoBpm, double beatsPerBar)
+void TunePlayer::setTimeline (std::unique_ptr<TuneTimeline> timeline, double tempoBpm, double beatsPerBar,
+                              double beatLength)
 {
     std::unique_ptr<TuneTimeline> displaced, displacedPass;
 
@@ -41,6 +42,7 @@ void TunePlayer::setTimeline (std::unique_ptr<TuneTimeline> timeline, double tem
         nextPassNumber = -1;
         waitingTempo = juce::jlimit (Tune::kMinTempo, Tune::kMaxTempo, tempoBpm);
         waitingBarBeats = juce::jmax (0.25, beatsPerBar);
+        waitingClickBeats = juce::jmax (0.125, beatLength);
     }
 
     // `displaced` and `displacedPass` are destroyed here, on the message thread.
@@ -567,6 +569,7 @@ bool TunePlayer::swapInWaiting (double atAbsolute, int offset, double& shift,
     hasWaiting = false;
     tempo = waitingTempo;
     barBeats = waitingBarBeats;
+    clickBeats = waitingClickBeats;
     return true;
 }
 
@@ -924,12 +927,13 @@ void TunePlayer::renderSegments (double from, double to, bool canSwap, bool host
         // The count-in's clicks, on the beats before the start.
         if (countInBeats > 0.0)
         {
-            for (int k = (int) std::ceil (countInBeats - kEps); k >= 1; --k)
+            for (int k = (int) std::ceil (countInBeats / clickBeats - kEps); k >= 1; --k)
             {
-                const double at = suppressBefore - (double) k;
+                const double before = (double) k * clickBeats;
+                const double at = suppressBefore - before;
 
                 if (at >= segFrom && at < segEnd)
-                    addClick (offsetOf (at), std::abs (std::fmod ((double) k, barBeats)) < 1.0e-6);
+                    addClick (offsetOf (at), std::abs (std::remainder (before, barBeats)) < 1.0e-6);
             }
         }
 
@@ -938,9 +942,9 @@ void TunePlayer::renderSegments (double from, double to, bool canSwap, bool host
         {
             const double upTo = juce::jmin (localTo, length);
 
-            for (double beat = std::ceil (juce::jmax (0.0, localFrom)); beat < upTo; beat += 1.0)
-                if (passStart + beat >= suppressBefore - kEps)
-                    addClick (offsetOf (passStart + beat), std::abs (std::fmod (beat, barBeats)) < 1.0e-6);
+            for (double n = std::ceil (juce::jmax (0.0, localFrom) / clickBeats); n * clickBeats < upTo; n += 1.0)
+                if (const double beat = n * clickBeats; passStart + beat >= suppressBefore - kEps)
+                    addClick (offsetOf (passStart + beat), std::abs (std::remainder (beat, barBeats)) < 1.0e-6);
         }
 
         if (swapAtEnd)

@@ -367,6 +367,10 @@ struct Tune
     /** Quarter-note beats per bar: 4 in 4/4, 3 in 3/4 and in 6/8. */
     double getBeatsPerBar() const noexcept;
 
+    /** One click of the metronome in quarter notes: the written beat of an
+        eighth or sixteenth meter, a quarter note otherwise. */
+    double getClickBeats() const noexcept { return juce::jmin (1.0, 4.0 / (double) juce::jmax (1, meta.timeSigDenominator)); }
+
     int getNumSections() const noexcept { return (int) arrangement.sections.size(); }
     bool isValidSection (int index) const noexcept;
 

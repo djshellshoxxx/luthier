@@ -118,8 +118,11 @@ public:
 
     /** Hands over a new timeline (after an edit, a load, a tempo change). It
         plays from the next bar line, or at once when paused. `tempoBpm` drives
-        the internal clock; `beatsPerBar` sets the bar lines and the count-in. */
-    void setTimeline (std::unique_ptr<TuneTimeline> timeline, double tempoBpm, double beatsPerBar);
+        the internal clock; `beatsPerBar` sets the bar lines and the count-in,
+        and `clickBeats` the length of the beats they and the metronome click.
+        Both in quarter notes: 7/8 is 3.5 and 0.5. */
+    void setTimeline (std::unique_ptr<TuneTimeline> timeline, double tempoBpm, double beatsPerBar,
+                      double clickBeats = 1.0);
 
     void clearTimeline();
     bool hasTimeline() const;
@@ -304,7 +307,7 @@ private:
 
     std::unique_ptr<TuneTimeline> waiting;       ///< From setTimeline, for the next bar line.
     bool hasWaiting = false;                     ///< (A waiting nullptr clears the timeline.)
-    double waitingTempo = 120.0, waitingBarBeats = 4.0;
+    double waitingTempo = 120.0, waitingBarBeats = 4.0, waitingClickBeats = 1.0;
 
     std::unique_ptr<TuneTimeline> nextPass;      ///< Improvise's prebuilt next pass.
     int nextPassNumber = -1;
@@ -347,7 +350,7 @@ private:
     bool running = false;
     bool wasFollowingHost = false;
     double tempo = 120.0;
-    double barBeats = 4.0;
+    double barBeats = 4.0, clickBeats = 1.0;
     int currentPass = 0;
 
     /*  The internal clock: a base position plus whole samples since it was
