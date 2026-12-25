@@ -677,6 +677,29 @@ LUTHIER_TEST (TunePlayer, rhythmChangesArriveForTheMessageThread)
     CHECK (change.sectionIndex == 0);
 }
 
+LUTHIER_TEST (TunePlayer, pauseKeepsThePassTheLineWasImprovisedFor)
+{
+    auto tune = makeTune();
+    tune.arrangement.sections[0].melody->source = MelodySource::improvise;
+    tune.arrangement.sections[0].melody->notes.clear();
+
+    Harness h (tune);
+    h.player.setLoop (true);
+    h.player.play();
+    h.run (512, 512);
+    CHECK (h.player.getImprovisedPass() == 0);
+    h.player.setNextPassTimeline (timelineOf (tune, 1), 1);
+    h.run (kBeat * 36, 512);
+    CHECK (h.player.getImprovisedPass() == 1);
+
+    h.player.pause();
+    h.run (1024, 512);
+    CHECK (h.player.getImprovisedPass() == 1);
+    h.player.play();
+    h.run (1024, 512);
+    CHECK_MSG (h.player.getImprovisedPass() == 1, "Freeze would store a line nobody heard");
+}
+
 LUTHIER_TEST (TunePlayer, anImprovisedTuneGetsAPrebuiltTimelineEachPass)
 {
     auto tune = makeTune();

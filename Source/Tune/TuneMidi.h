@@ -140,6 +140,9 @@ public:
         timeline (built with the next `improvisePass`). */
     bool needsRebuildEachPass() const noexcept { return improvises; }
 
+    /** The options' improvisePass this was built with. */
+    int getImprovisePass() const noexcept { return improvisePass; }
+
     /** The occurrence playing at `ppq`, or -1 past the end without loop. */
     int findSpanAt (double ppq, bool loop) const noexcept;
 
@@ -224,6 +227,7 @@ private:
     std::vector<TuneRhythmChange> rhythmChanges;
     double lengthPpq = 0.0;
     bool improvises = false;
+    int improvisePass = 0;
 };
 
 //==============================================================================

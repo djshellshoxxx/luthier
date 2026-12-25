@@ -486,6 +486,7 @@ void TunePlayer::publishState() noexcept
     playingSpan.store (span, std::memory_order_relaxed);
     playingSection.store (span >= 0 ? active->getSections()[(size_t) span].sectionIndex : -1, std::memory_order_relaxed);
     pass.store (currentPass, std::memory_order_relaxed);
+    improvisedPass.store (active != nullptr ? active->getImprovisePass() : 0, std::memory_order_relaxed);
     countingIn.store (running && countInBeats > 0.0 && now < suppressBefore - kEps, std::memory_order_relaxed);
 }
 

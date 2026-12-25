@@ -1109,7 +1109,7 @@ void TunePanel::buildMelody()
     {
         const int index = session.getSelectedSection();
         const int span = findSpanToFreeze (session.getTune(), index, player.getPlayingSpan());
-        const int pass = improvisedPassFor (player.getPass(), juce::jmax (0, span));
+        const int pass = improvisedPassFor (player.getImprovisedPass(), juce::jmax (0, span));
 
         session.edit (TuneEditClass::melodyRecord, "Record melody (Improvise freeze)",
                       [index, pass] (Tune& t) { return freezeImprovisedPass (t, index, pass); });

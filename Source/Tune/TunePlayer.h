@@ -220,6 +220,10 @@ public:
 
     int getPass() const noexcept            { return pass.load (std::memory_order_relaxed); }
 
+    /** The pass the sounding timeline was improvised for. Pause and Stop put
+        getPass() back to 0 while that timeline stays. */
+    int getImprovisedPass() const noexcept  { return improvisedPass.load (std::memory_order_relaxed); }
+
     //==========================================================================
     // Audio thread
 
@@ -332,7 +336,7 @@ private:
     std::atomic<double> position { 0.0 };
     std::atomic<int> playingSpan { -1 };
     std::atomic<int> playingSection { -1 };
-    std::atomic<int> pass { 0 };
+    std::atomic<int> pass { 0 }, improvisedPass { 0 };
     std::atomic<bool> countingIn { false };
     std::atomic<bool> followingHost { false };
 

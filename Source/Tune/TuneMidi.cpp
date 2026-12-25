@@ -238,6 +238,7 @@ namespace
 TuneTimeline TuneTimeline::build (const Tune& tune, const TuneMidiOptions& options)
 {
     TuneTimeline timeline;
+    timeline.improvisePass = options.improvisePass;
     Builder b (tune, options);
 
     const auto spans = tune.getPlayOrder();
