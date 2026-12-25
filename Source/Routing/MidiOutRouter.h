@@ -139,7 +139,9 @@ private:
                    int numSamples, int reservedBytes) noexcept;
 
     /** One source's unreleased note-ons, per channel and note. Only string
-        activity counts past one: two strings can sound the same pitch. */
+        activity counts past one: two strings can sound the same pitch. Each
+        string counts once per pitch, since the engine reports no end for a note
+        that a hammer-on replaces and the same line may come round for hours. */
     struct HeldNotes
     {
         std::array<std::array<juce::uint8, 128>, 16> count {};
@@ -158,6 +160,7 @@ private:
     juce::MidiBuffer captured;
     juce::MidiBuffer rhythm;
     std::array<HeldNotes, kNumSources> held {};
+    std::array<juce::uint16, 128> stringsOn {};   ///< string activity: the strings counted for each pitch
     juce::uint16 sustainHeld = 0;   ///< pass-through channels left with CC 64 above 0
     std::atomic<bool> drainRequested { false };
     int lastChannel = 1, lastJamDrumChannel = 10, lastJamBassChannel = 11;

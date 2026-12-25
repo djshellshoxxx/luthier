@@ -11,6 +11,7 @@
 #include "../Support/BoundedMidi.h"
 
 #include <map>
+#include <set>
 
 using namespace luthier;
 using namespace luthier::tests;
@@ -321,6 +322,46 @@ LUTHIER_TEST (MidiOut, aFullBufferRetriesTheReleasesNextBlock)
         CHECK ((int) out.last.size() == 1);
         CHECK ((int) out.held.size() == left);
     }
+}
+
+LUTHIER_TEST (MidiOut, aLongLegatoLineIsReleasedOnceNotOncePerNote)
+{
+    MidiOutRouter router;
+    router.prepare (kSr, kBlock);
+    juce::MidiBuffer midi;
+    midi.ensureSize (BoundedMidi::kReserveBytes);
+    Out out;
+
+    auto cfg = Bench::only (&MidiOutConfig::stringActivity);
+    StringActivityQueue activity;
+
+    // Hammer-ons: the engine reports each new note, and no end for the old one.
+    for (int i = 0; i < 200; ++i)
+    {
+        activity.clear();
+        activity.push ({ 0, 2, 60, 0.8f, true });
+        activity.push ({ 100, 2, 62, 0.8f, true });
+        router.emit (midi, cfg, activity, kBlock);
+        out.take (midi);
+        CHECK (out.last.size() == 2);   // the stream itself is as the engine played it
+    }
+
+    activity.clear();
+    router.requestDrain();
+    router.emit (midi, cfg, activity, kBlock);
+    out.take (midi);
+    CHECK_MSG (out.last.size() == 2, juce::String ((int) out.last.size()) + " releases for two notes");
+
+    std::set<int> released;
+    for (const auto& m : out.last)
+        if (m.isNoteOff())
+            released.insert (m.getNoteNumber());
+    CHECK (released == (std::set<int> { 60, 62 }));
+
+    router.requestDrain();
+    router.emit (midi, cfg, activity, kBlock);
+    out.take (midi);
+    CHECK (out.last.empty());
 }
 
 LUTHIER_TEST (MidiOut, twoStringsOnOnePitchStayTrackedUntilBothEnd)

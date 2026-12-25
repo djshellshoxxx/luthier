@@ -48,6 +48,7 @@ void MidiOutRouter::reset() noexcept
     // receiving device is never left showing a value we think we already sent.
     lastSentMacro.fill (-1.0f);
     held = {};
+    stringsOn.fill (0);
     sustainHeld = 0;
     drainRequested.store (false, std::memory_order_relaxed);
 
@@ -174,6 +175,9 @@ void MidiOutRouter::drain (Source source, juce::MidiBuffer& dest, int reservedBy
             }
 
     notes.drainPending = remaining;
+
+    if (source == Source::stringActivity && ! remaining)
+        stringsOn.fill (0);
 }
 
 int MidiOutRouter::emitExtra (Source source, juce::MidiBuffer& dest, const juce::MidiBuffer& events,
@@ -287,7 +291,16 @@ void MidiOutRouter::emitImpl (juce::MidiBuffer& midiMessages, const MidiOutConfi
                                    : juce::MidiMessage::noteOff (channel, note);
 
             if (append (midiMessages, reservedBytes, message.getRawData(), message.getRawDataSize(), offset))
-                track (Source::stringActivity, message.getRawData(), message.getRawDataSize());
+            {
+                auto& strings = stringsOn[(size_t) note];
+                const auto bit = (juce::uint16) (1u << juce::jlimit (0, 15, e.stringIndex));
+
+                if (((strings & bit) != 0) != e.isNoteOn)
+                {
+                    strings = (juce::uint16) (strings ^ bit);
+                    track (Source::stringActivity, message.getRawData(), message.getRawDataSize());
+                }
+            }
         }
 
         if (stringActivity.getDroppedCount() > 0)
