@@ -2,7 +2,6 @@
 #pragma once
 #include "../PedalBase.h"
 #include "../Common/Lfo.h"
-#include "../Common/OnePole.h"
 #include "../Common/NoiseGen.h"
 #include <array>
 namespace luthier::reference::models
@@ -30,12 +29,14 @@ private:
     void render(double*,double*,int,bool internalBypass) noexcept;
     void onParamChanged(int,float) noexcept override;
     void updateSweepOffsets() noexcept;
+    void retarget(double depth) noexcept;
     std::array<double,4> sweepOffsets{};
     common::Lfo oscillator;
-    common::OnePole highpass[2];
     common::NoiseGen noise;
     // Stage-major [stage][channel] so both channels' stage k are adjacent.
     std::array<std::array<double,2>,4> states{};
+    // common::OnePole's highpass with both channels' histories adjacent.
+    double highpassA=0,highpassB=1,highpassInput[2]{},highpassLow[2]{};
     std::array<double,4> mismatch{};
     double allpass[4][2]{},allpassStep[4][2]{},triangleCoefficient=0,fadeStep=0;
     double lastSpeed=-1,lastVariant=-1,cachedRate=1;int coefficientClock=0;
