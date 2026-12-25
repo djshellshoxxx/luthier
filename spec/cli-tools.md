@@ -205,7 +205,7 @@ because the tool was not built for this revision of the document.
 | `--rate <hz>` | number | 48000 | Output sample rate. Clamped to 8000..192000. |
 | `--depth <bits>` | integer | 24 | Output bit depth. Passed to the audio file writer; a depth the format cannot write prints `That format does not support <n>-bit.` and exits `1`. For `.flac`, a value above 24 is lowered to 24. |
 | `--tail <seconds>` | number | 4 | Time rendered after the last MIDI event. Clamped to 0..30. |
-| `--tempo <bpm>` | number | 120 | Tempo of a `--audition` phrase. In the code it is used only when building the audition phrase; it is not passed to the engine for tempo-synced effects, although the usage text says "for tempo-synced effects". |
+| `--tempo <bpm>` | number | 120 | Tempo of a `--audition` phrase and of the tempo-synced effects. Outside 20..300 it prints `--tempo goes from 20 to 300 bpm, not <n>.` and exits `1`. A `--midi` file plays at the tempo written in it; the synced effects follow `--tempo`. |
 | `--verbose`, `-v` | - | off | During a render, print the instrument, preset, resource summary, event count, durations, latency and a progress line at every 10 percent. No effect on other commands. |
 | `--list-guitars` | - | - | Print the instrument count, then the instruments grouped by category with a description. Exit `0`. |
 | `--list-phrases` | - | - | Print the built-in audition phrase names. Exit `0`. |

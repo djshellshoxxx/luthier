@@ -61,6 +61,30 @@ expect_wav("${OUT_DIR}/audition.wav" 20000)
 run_ok(--midi --midi "${MIDI}" --preset "Modern Metal Chug" --tail 1 --out "${OUT_DIR}/riff.wav")
 expect_wav("${OUT_DIR}/riff.wav" 1000000)
 
+# --tempo reaches the synced effects: this preset's delay repeats every half beat. The
+# same command renders the same file, so a different file is the tempo's doing.
+run_ok(--tempo --audition "Single Note" --preset "Ambient Swell" --tail 1 --tempo 120 --out "${OUT_DIR}/tempo_a.wav")
+run_ok(--tempo --audition "Single Note" --preset "Ambient Swell" --tail 1 --tempo 120 --out "${OUT_DIR}/tempo_b.wav")
+run_ok(--tempo --midi "${MIDI}" --preset "Ambient Swell" --tail 1 --out "${OUT_DIR}/tempo_c.wav")
+run_ok(--tempo --midi "${MIDI}" --preset "Ambient Swell" --tail 1 --tempo 90 --out "${OUT_DIR}/tempo_d.wav")
+foreach(take a b c d)
+    file(SHA256 "${OUT_DIR}/tempo_${take}.wav" tempo_${take})
+endforeach()
+if(NOT tempo_a STREQUAL tempo_b)
+    message(FATAL_ERROR "the same render came out different")
+endif()
+if(tempo_c STREQUAL tempo_d)
+    message(FATAL_ERROR "--tempo does not reach the synced effects")
+endif()
+
+foreach(bad 0 19 301 -5)
+    execute_process(COMMAND "${RENDER}" --audition "Single Note" --tempo ${bad} --out "${OUT_DIR}/bad.wav"
+                    RESULT_VARIABLE rc OUTPUT_QUIET ERROR_QUIET)
+    if(rc EQUAL 0 OR EXISTS "${OUT_DIR}/bad.wav")
+        message(FATAL_ERROR "--tempo ${bad} was accepted")
+    endif()
+endforeach()
+
 execute_process(COMMAND "${RENDER}" --no-such-flag RESULT_VARIABLE rc OUTPUT_QUIET ERROR_QUIET)
 if(rc EQUAL 0)
     message(FATAL_ERROR "an unknown option was accepted")

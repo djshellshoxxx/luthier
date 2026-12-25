@@ -211,6 +211,8 @@ bool parseArguments (int argc, char* argv[], Options& options)
         return {};
     };
 
+    constexpr double kMinTempo = 20.0, kMaxTempo = 300.0;
+
     // The whole token as a finite number, or nothing.
     auto parseNumber = [] (const juce::String& text, double& value)
     {
@@ -247,6 +249,12 @@ bool parseArguments (int argc, char* argv[], Options& options)
             if (! parseNumber (argv[i + 1], number))
             {
                 std::cerr << arg << " needs a number, not \"" << argv[i + 1] << "\"." << std::endl;
+                return false;
+            }
+
+            if (arg == "--tempo" && (number < kMinTempo || number > kMaxTempo))
+            {
+                std::cerr << "--tempo goes from " << kMinTempo << " to " << kMaxTempo << " bpm, not " << number << "." << std::endl;
                 return false;
             }
         }
@@ -615,8 +623,11 @@ int render (RenderHost& host, const Options& options, const juce::MidiMessageSeq
     const int blockSize = 512;
     const double sr = juce::jlimit (8000.0, 192000.0, options.sampleRate);
 
+    // Synced delays, LFOs and the rhythm run on it, from the first block.
+    host.engine.setTempoBpm (options.tempo);
     host.setPlayConfigDetails (0, 2, sr, blockSize);
     host.prepareToPlay (sr, blockSize);
+    host.engine.setTempoBpm (options.tempo);
 
     const double musicSeconds = juce::jmax (0.25, sequence.getEndTime());
     const double totalSeconds = musicSeconds + juce::jlimit (0.0, 30.0, options.tailSeconds);
