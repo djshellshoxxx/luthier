@@ -530,11 +530,7 @@ LooperTab::LooperTab (LuthierAudioProcessor& p)
         strip.undo = std::make_unique<juce::TextButton> ("Undo");
         strip.undo->onClick = [this, i]
         {
-            auto& layer = looper().getLayer (i);
-
-            if (! layer.undo())
-                layer.redo();
-
+            looper().undoOrRedoLayer (i);
             refresh();
         };
         addAndMakeVisible (*strip.undo);

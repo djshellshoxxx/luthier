@@ -366,15 +366,12 @@ bool LoopLayer::undo()
 
     ensureHistoryBuffers();
 
-    for (int channel = 0; channel < 2; ++channel)
-        redoBuffer.copyFrom (channel, 0, audio, channel, 0, capacity);
-
+    // Traded, not copied: a loop can be four minutes long and the audio thread waits
+    // outside meanwhile.
+    std::swap (redoBuffer, audio);
+    std::swap (audio, undoBuffer);
     redoSamples = recordedSamples;
     redoFilled = true;
-
-    for (int channel = 0; channel < 2; ++channel)
-        audio.copyFrom (channel, 0, undoBuffer, channel, 0, capacity);
-
     recordedSamples = undoSamples;
     undoFilled = false;
 
@@ -387,16 +384,10 @@ bool LoopLayer::redo()
         return false;
 
     ensureHistoryBuffers();
-
-    for (int channel = 0; channel < 2; ++channel)
-        undoBuffer.copyFrom (channel, 0, audio, channel, 0, capacity);
-
+    std::swap (undoBuffer, audio);
+    std::swap (audio, redoBuffer);
     undoSamples = recordedSamples;
     undoFilled = true;
-
-    for (int channel = 0; channel < 2; ++channel)
-        audio.copyFrom (channel, 0, redoBuffer, channel, 0, capacity);
-
     recordedSamples = redoSamples;
     redoFilled = false;
 
@@ -544,6 +535,13 @@ bool Looper::restoreCleared()
     clearedLoopLength = 0;
     storageAccess.release();
     return restored;
+}
+
+bool Looper::undoOrRedoLayer (int index)
+{
+    AudioStorageGuard storageAccess (*this);
+    auto& layer = getLayer (index);
+    return layer.undo() || layer.redo();
 }
 
 LoopLayer& Looper::getLayer (int index) noexcept

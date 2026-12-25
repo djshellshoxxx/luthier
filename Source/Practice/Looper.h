@@ -116,6 +116,9 @@ public:
     //==========================================================================
     /** Copies the layer's audio aside so it can be restored. Message thread. */
     void pushUndo();
+
+    /** Not while the audio thread has the layer: a running looper goes through
+        Looper::undoOrRedoLayer(). */
     bool undo();
     bool redo();
 
@@ -217,6 +220,10 @@ public:
 
     /** Puts back what the last clear() removed. False if nothing to restore. */
     bool restoreCleared();
+
+    /** Undoes a layer's last change or, with nothing to undo, puts it back. False if
+        there is neither. Message thread; safe while the loop plays. */
+    bool undoOrRedoLayer (int index);
 
     /** practice-tools 2: a loop is quantised to bars when the metronome is
         running. The caller supplies the bar length; zero means free. */

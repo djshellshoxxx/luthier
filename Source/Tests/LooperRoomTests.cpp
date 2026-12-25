@@ -9,6 +9,9 @@
 
 #include <juce_events/juce_events.h>
 
+#include <atomic>
+#include <thread>
+
 using namespace luthier;
 using namespace luthier::tests;
 
@@ -181,6 +184,64 @@ LUTHIER_TEST (LooperRoom, aLongLoopLoadsWhole)
     CHECK_NEAR (loaded.getLayer (0).readLeft()[1080], 0.5, 1.0e-3);   // a crest of feed()'s sine
 
     dir.deleteRecursively();
+}
+
+/*  The panel's per-layer Undo, pressed while the loop plays: it trades the two takes with
+    the audio thread kept out. (A race here is ThreadSanitizer's to find; this gives it the
+    case.) */
+LUTHIER_TEST (LooperRoom, undoingALayerWhileItPlaysTradesTheTakes)
+{
+    Looper looper;
+    looper.prepare (kSr);
+    const int length = (int) (kSr * 2.0);
+    juce::AudioBuffer<float> take (2, length);
+    auto& layer = looper.getLayer (0);
+
+    const auto fill = [&take] (float value)
+    {
+        for (int ch = 0; ch < 2; ++ch)
+            juce::FloatVectorOperations::fill (take.getWritePointer (ch), value, take.getNumSamples());
+    };
+
+    CHECK (! looper.undoOrRedoLayer (0));   // nothing to take back yet
+    fill (0.25f);
+    CHECK (looper.importLayer (0, take) == length);
+    layer.pushUndo();
+    fill (0.5f);
+    CHECK (looper.importLayer (0, take) == length);
+    looper.press();
+    CHECK (looper.getState() == Looper::State::playing);
+
+    std::atomic<bool> stop { false };
+    std::atomic<int> blocks { 0 };
+
+    std::thread audio ([&]
+    {
+        juce::AudioBuffer<float> block (2, 480);
+
+        while (! stop.load())
+        {
+            block.clear();
+            looper.processBlock (block, 480);
+            ++blocks;
+            std::this_thread::yield();
+        }
+    });
+
+    while (blocks.load() < 10)
+        std::this_thread::yield();
+
+    for (int i = 0; i < 100; ++i)
+    {
+        CHECK (looper.undoOrRedoLayer (0));
+        const float expected = i % 2 == 0 ? 0.25f : 0.5f;
+        CHECK (layer.readLeft()[0] == expected && layer.readRight()[length - 1] == expected && layer.getRecordedSamples() == length);
+        std::this_thread::yield();
+    }
+
+    stop = true;
+    audio.join();
+    CHECK (looper.getState() == Looper::State::playing);
 }
 
 LUTHIER_TEST (LooperRoom, onlyLayersInUseTakeMemory)
