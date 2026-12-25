@@ -99,6 +99,7 @@ void AmpEngine::prepare (double sampleRate, int /*maxBlockSize*/)
 
     // A real amp takes about 30 seconds to come out of standby.
     warmupGain.prepare (sr, 8.0);
+    setWarmupTime();
     warmupGain.snapTo (standby ? 0.0 : 1.0);
 
     updateVoicing();
@@ -251,7 +252,11 @@ void AmpEngine::setMidBoost (bool on) noexcept   { midBoost = on; updateFilters(
 
 void AmpEngine::setStandby (bool on) noexcept
 {
+    if (on == standby)   // re-sent every block
+        return;
+
     standby = on;
+    setWarmupTime();
     warmupGain.setTarget (on ? 0.0 : 1.0);
 }
 

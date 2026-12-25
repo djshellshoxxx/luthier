@@ -164,6 +164,10 @@ private:
     void updateVoicing() noexcept;
     void updateFilters() noexcept;
     void updateBeyondStock() noexcept;
+    void setToneControl (double& control, double n) noexcept;
+
+    /** Into standby is a switch, softened; out of it the valves warm up. */
+    void setWarmupTime() noexcept { warmupGain.setTime (standby ? 0.02 : 8.0); }
 
     inline double preampStage (double x, int stageIndex) noexcept;
     inline double powerAmpStage (double x) noexcept;
