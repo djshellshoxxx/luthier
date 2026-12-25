@@ -3,6 +3,7 @@
 #include "AsciiTabWriter.h" // FEAT2-TAB
 #include "TabFingering.h"  // tab-import-export 8
 #include "GuitarProLegacyReader.h"
+#include "GuitarProRhythm.h"
 #include "TabImportPipeline.h"
 #include "../Export/MidiProfiles.h"
 #include "../Export/MidiFileWriter.h"
@@ -11,6 +12,7 @@
 #include <cmath>
 #include <functional>   // SPEC-SWEEP NE-4
 #include <map>
+#include <set>
 
 namespace luthier
 {
@@ -134,6 +136,24 @@ namespace
     }
 
     /** The measures of a track that fall inside the requested range. */
+    /** <type>, dots and, for a triplet's length, how it is squeezed. */
+    juce::String writtenTypeForBeats (double beats)
+    {
+        const auto lengths = GuitarProRhythm::split (juce::roundToInt (juce::jlimit (0.0, 64.0, beats) * GuitarProRhythm::kTicksPerBeat));
+
+        if (lengths.size() == 1 && lengths[0].triplet
+              && std::abs (beats * GuitarProRhythm::kTicksPerBeat - lengths[0].ticks) < 0.1)
+            return "        <type>" + juce::String (lengths[0].name).toLowerCase() + "</type>\n"
+                   "        <time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>\n";
+
+        juce::String text = "        <type>" + noteTypeForBeats (beats) + "</type>\n";
+
+        for (int dot = 0; dot < dotsForBeats (beats); ++dot)
+            text << "        <dot/>\n";
+
+        return text;
+    }
+
     void resolveRange (const PerformanceScore& score, const ScoreTrack& track,
                        const NotationExportOptions& options,
                        int& firstMeasure, int& lastMeasure)
@@ -429,7 +449,7 @@ juce::String NotationExporter::renderMusicXml (const PerformanceScore& score,
                         xml << "      <note>\n        <rest/>\n"
                             << "        <duration>" << (int) std::round (restBeats * divisions) << "</duration>\n"
                             << "        <voice>" << (voiceIndex + 1) << "</voice>\n"
-                            << "        <type>" << noteTypeForBeats (restBeats) << "</type>\n      </note>\n";
+                            << writtenTypeForBeats (restBeats) << "      </note>\n";
                         writtenTo = noteAsPlayed.startBeat;
                     }
 
@@ -478,7 +498,7 @@ juce::String NotationExporter::renderMusicXml (const PerformanceScore& score,
                         << "        <duration>" << (int) std::round (restBeats * divisions)
                         << "</duration>\n"
                         << "        <voice>" << (voiceIndex + 1) << "</voice>\n"
-                        << "        <type>" << noteTypeForBeats (restBeats) << "</type>\n"
+                        << writtenTypeForBeats (restBeats)
                         << "      </note>\n";
 
                     writtenTo = note.startBeat;
@@ -510,10 +530,7 @@ juce::String NotationExporter::renderMusicXml (const PerformanceScore& score,
                     << "        <duration>" << (int) std::round (note.durationBeats * divisions)
                     << "</duration>\n"
                     << "        <voice>" << (voiceIndex + 1) << "</voice>\n"
-                    << "        <type>" << noteTypeForBeats (note.durationBeats) << "</type>\n";
-
-                for (int dot = 0; dot < dotsForBeats (note.durationBeats); ++dot)
-                    xml << "        <dot/>\n";
+                    << writtenTypeForBeats (note.durationBeats);
 
                 // ---- technical: string, fret, and the techniques ------------------
                 // The standard staff has no fret numbers to hang these on, so
@@ -764,8 +781,11 @@ bool NotationExporter::writeMidi (const PerformanceScore& score, const juce::Fil
                 if (note->stringIndex != stringIndex)
                     continue;
 
-                const double startTicks = (measureStart + note->startBeat) * ticksPerQuarter;
-                const double endTicks = startTicks + note->durationBeats * ticksPerQuarter;
+                // Whole ticks here, as the file has: a hair of a tick between the end of a
+                // note and the same note struck again filed the end after the start.
+                const double startTicks = std::round ((measureStart + note->startBeat) * ticksPerQuarter);
+                const double endTicks = juce::jmax (startTicks + 1.0,
+                                                    std::round ((measureStart + note->startBeat + note->durationBeats) * ticksPerQuarter));
 
                 // CC 68 is legato, which is how a hammer-on or pull-off survives
                 // into a MIDI file at all.
@@ -904,6 +924,168 @@ bool NotationExporter::writeMidi (const PerformanceScore& score, const juce::Fil
 }
 
 //==============================================================================
+namespace
+{
+    /*  Guitar Pro 7's marks. The numbers and the places they stand in are the format's
+        own: let ring, accents, vibrato, trills and ghost notes belong to the note, and
+        pick strokes, slaps, pops and the bar to the beat. As note properties, which is
+        where they were written, Guitar Pro passes over them. */
+    enum GpifSlide { gpShift = 1, gpLegato = 2, gpOutDown = 4, gpOutUp = 8, gpInFromBelow = 16, gpInFromAbove = 32 };
+    enum GpifAccent { gpStaccato = 1, gpAccent = 8 };
+
+    void writeGpifBeatProperties (juce::String& xml, const std::vector<const ScoreNote*>& notes)
+    {
+        using Type = ScoreTechnique::Type;
+        juce::String properties;
+
+        const auto any = [&notes] (Type type)
+        {
+            for (const auto* n : notes)
+                if (const auto* found = n->findTechnique (type))
+                    return found;
+
+            return (const ScoreTechnique*) nullptr;
+        };
+
+        if (any (Type::pickStrokeUp) != nullptr)
+            properties << "        <Property name=\"PickStroke\"><Direction>Up</Direction></Property>\n";
+        else if (any (Type::pickStrokeDown) != nullptr)
+            properties << "        <Property name=\"PickStroke\"><Direction>Down</Direction></Property>\n";
+
+        if (any (Type::slap) != nullptr)
+            properties << "        <Property name=\"Slapped\"><Enable/></Property>\n";
+
+        if (any (Type::pop) != nullptr)
+            properties << "        <Property name=\"Popped\"><Enable/></Property>\n";
+
+        // SPEC-SWEEP NE-12: the bar, with its curve's first, middle and last points
+        // (100 = a whole tone).
+        if (const auto* whammy = any (Type::whammy))
+        {
+            const auto valueAt = [whammy] (size_t index)
+            {
+                return whammy->curve.empty() ? whammy->value
+                                             : whammy->curve[juce::jmin (index, whammy->curve.size() - 1)].second;
+            };
+
+            const auto middle = whammy->curve.empty() ? (size_t) 0 : whammy->curve.size() / 2;
+            const auto last = whammy->curve.empty() ? (size_t) 0 : whammy->curve.size() - 1;
+
+            properties << "        <Property name=\"WhammyBar\"><Enable/></Property>\n"
+                       << "        <Property name=\"WhammyBarOriginValue\"><Float>" << juce::String (valueAt (0) * 50.0, 2) << "</Float></Property>\n"
+                       << "        <Property name=\"WhammyBarMiddleValue\"><Float>" << juce::String (valueAt (middle) * 50.0, 2) << "</Float></Property>\n"
+                       << "        <Property name=\"WhammyBarDestinationValue\"><Float>" << juce::String (valueAt (last) * 50.0, 2) << "</Float></Property>\n";
+        }
+
+        if (properties.isNotEmpty())
+            xml << "      <Properties>\n" << properties << "      </Properties>\n";
+    }
+
+    /** One <Note>. A note written as several tied ones is struck by the first of them
+        (`begins`) and left by the last (`ends`). */
+    void writeGpifNote (juce::String& xml, int id, const ScoreNote& note, const ScoreTrack& track,
+                        bool begins, bool ends, bool legatoOrigin)
+    {
+        using Type = ScoreTechnique::Type;
+        juce::String properties, marks;
+        int slides = 0, accents = 0;
+
+        const auto enable = [&properties] (const char* name)
+        {
+            properties << "        <Property name=\"" << name << "\"><Enable/></Property>\n";
+        };
+
+        const auto number = [&properties] (const char* name, double value)
+        {
+            properties << "        <Property name=\"" << name << "\"><Float>" << juce::String (value, 2) << "</Float></Property>\n";
+        };
+
+        const auto harmonic = [&properties] (const char* type)
+        {
+            properties << "        <Property name=\"HarmonicType\"><HType>" << type << "</HType></Property>\n";
+        };
+
+        for (const auto& technique : note.techniques)
+        {
+            if (ends)
+                switch (technique.type)
+                {
+                    case Type::slideShift:  slides |= gpShift; break;
+                    case Type::slideLegato: slides |= gpLegato; break;
+                    case Type::slideUp:     slides |= gpOutUp; break;
+                    case Type::slideDown:   slides |= gpOutDown; break;
+                    case Type::slideOut:    slides |= technique.value > note.fret ? gpOutUp : gpOutDown; break;
+                    default: break;
+                }
+
+            if (! begins)
+                continue;
+
+            // notation-export 2.2 promises full technique fidelity here.
+            switch (technique.type)
+            {
+                case Type::bend:
+                case Type::bendRelease:
+                case Type::preBend:
+                {
+                    const double full = technique.value * 50.0;
+                    enable ("Bended");
+                    number ("BendOriginValue", technique.type == Type::preBend ? full : 0.0);
+                    number ("BendMiddleValue", technique.type == Type::bend ? full * 0.5 : full);
+                    number ("BendDestinationValue", technique.type == Type::bendRelease ? 0.0 : full);
+                    break;
+                }
+
+                case Type::slideIn:            slides |= technique.value > note.fret ? gpInFromAbove : gpInFromBelow; break;
+                case Type::hammerOn:
+                case Type::pullOff:            enable ("HopoDestination"); break;
+                case Type::palmMute:           enable ("PalmMuted"); break;
+                case Type::deadNote:           enable ("Muted"); break;
+                case Type::tap:                enable ("Tapped"); break;
+                case Type::naturalHarmonic:    harmonic ("Natural"); break;
+                case Type::pinchHarmonic:      harmonic ("Pinch"); break;
+                case Type::artificialHarmonic: harmonic ("Artificial"); break;
+                case Type::tapHarmonic:        harmonic ("Tap"); break;
+                case Type::vibrato:            marks << "      <Vibrato>Slight</Vibrato>\n"; break;
+                case Type::letRing:            marks << "      <LetRing/>\n"; break;
+                case Type::ghostNote:          marks << "      <AntiAccent>Normal</AntiAccent>\n"; break;
+                case Type::accent:             accents |= gpAccent; break;
+                case Type::staccato:           accents |= gpStaccato; break;
+
+                case Type::trill:
+                {
+                    // The other note's pitch, counted without the capo as the tuning is.
+                    const int open = track.tuning[(size_t) juce::jlimit (0, kMaxStrings - 1, note.stringIndex)];
+                    marks << "      <Trill>" << juce::jlimit (0, 127, open + (technique.value > 0.0 ? juce::roundToInt (technique.value) : note.fret + 2)) << "</Trill>\n";
+                    break;
+                }
+
+                default: break;   // the beat's, or a slide out, above
+            }
+        }
+
+        if (ends && legatoOrigin)
+            enable ("HopoOrigin");
+
+        if (slides != 0)
+            properties << "        <Property name=\"Slide\"><Flags>" << slides << "</Flags></Property>\n";
+
+        if (accents != 0)
+            marks << "      <Accent>" << accents << "</Accent>\n";
+
+        if (! begins || ! ends)
+            marks << "      <Tie origin=\"" << (ends ? "false" : "true") << "\" destination=\"" << (begins ? "false" : "true") << "\"/>\n";
+
+        xml << "    <Note id=\"" << id << "\">\n" << marks
+            << "      <Properties>\n"
+            << "        <Property name=\"String\"><String>" << (track.numStrings - 1 - note.stringIndex) << "</String></Property>\n"
+            << "        <Property name=\"Fret\"><Fret>" << note.fret << "</Fret></Property>\n"
+            << properties
+            << "      </Properties>\n"
+            << "    </Note>\n";
+    }
+}
+
 juce::String NotationExporter::renderGuitarProXml (const PerformanceScore& score,
                                                    const NotationExportOptions& options) const
 {
@@ -924,6 +1106,14 @@ juce::String NotationExporter::renderGuitarProXml (const PerformanceScore& score
         << "    <Artist>" << escapeXml (meta.artist) << "</Artist>\n"
         << "    <Tempo>" << juce::String (meta.tempoBpm, 1) << "</Tempo>\n"
         << "  </Score>\n"
+        // Guitar Pro takes the tempo and the order of the tracks from here.
+        << "  <MasterTrack>\n"
+        << "    <Tracks>0</Tracks>\n"
+        << "    <Automations>\n"
+        << "      <Automation><Type>Tempo</Type><Linear>false</Linear><Bar>0</Bar><Position>0</Position>"
+        << "<Visible>true</Visible><Value>" << juce::String (meta.tempoBpm, 1) << " 2</Value></Automation>\n"
+        << "    </Automations>\n"
+        << "  </MasterTrack>\n"
         << "  <Tracks>\n"
         << "    <Track id=\"0\">\n"
         << "      <Name>" << escapeXml (track.name) << "</Name>\n"
@@ -1013,28 +1203,40 @@ juce::String NotationExporter::renderGuitarProXml (const PerformanceScore& score
 
     juce::String beatsXml, notesXml, rhythmsXml, barsXml, voicesXml;
 
-    // GPIF's note values, from the MusicXML names this writer already uses.
-    const auto gpNoteValue = [] (double beats)
-    {
-        const auto type = noteTypeForBeats (beats);
-
-        if (type == "breve" || type == "whole") return juce::String ("Whole");
-        if (type == "half")                     return juce::String ("Half");
-        if (type == "quarter")                  return juce::String ("Quarter");
-        if (type == "eighth")                   return juce::String ("Eighth");
-        return type;   // 16th, 32nd, 64th
-    };
-
-    const auto addRhythm = [&rhythmsXml, &gpNoteValue] (int id, double beats)
+    const auto addRhythm = [&rhythmsXml] (int id, const GuitarProLength& length)
     {
         rhythmsXml << "    <Rhythm id=\"" << id << "\">\n"
-                   << "      <NoteValue>" << gpNoteValue (beats) << "</NoteValue>\n";
+                   << "      <NoteValue>" << length.name << "</NoteValue>\n";
 
-        if (const int dots = dotsForBeats (beats); dots > 0)
-            rhythmsXml << "      <AugmentationDot count=\"" << dots << "\"/>\n";
+        if (length.dots > 0)
+            rhythmsXml << "      <AugmentationDot count=\"" << length.dots << "\"/>\n";
+
+        if (length.triplet)
+            rhythmsXml << "      <PrimaryTuplet num=\"3\" den=\"2\"/>\n";
 
         rhythmsXml << "    </Rhythm>\n";
     };
+
+    const auto plannedBars = GuitarProRhythm::plan (track, firstMeasure, lastMeasure);
+
+    // A hammer-on or pull-off is marked on both of its notes: the score has it on
+    // the one it sounds.
+    std::set<const ScoreNote*> legatoOrigins;
+    {
+        std::array<const ScoreNote*, kMaxStrings> last {};
+
+        for (int m = firstMeasure; m <= lastMeasure && juce::isPositiveAndBelow (m, (int) track.measures.size()); ++m)
+            for (const auto* note : track.measures[(size_t) m].collectNotes())
+            {
+                auto& previous = last[(size_t) juce::jlimit (0, kMaxStrings - 1, note->stringIndex)];
+
+                if (previous != nullptr && (note->hasTechnique (ScoreTechnique::Type::hammerOn)
+                                              || note->hasTechnique (ScoreTechnique::Type::pullOff)))
+                    legatoOrigins.insert (previous);
+
+                previous = note;
+            }
+    }
 
     for (int measureIndex = firstMeasure; measureIndex <= lastMeasure; ++measureIndex)
     {
@@ -1079,232 +1281,80 @@ juce::String NotationExporter::renderGuitarProXml (const PerformanceScore& score
         juce::String voiceList;
         juce::StringArray chordsPlaced;   // SPEC-SWEEP NE-13: the first note at a symbol carries it
 
-        for (size_t v = 0; v < 4; ++v)
+        const auto& bar = plannedBars[(size_t) (measureIndex - firstMeasure)];
+        const bool silent = std::all_of (bar.voices.begin(), bar.voices.end(), [] (const auto& v) { return v.empty(); });
+
+        for (size_t v = 0; v < bar.voices.size(); ++v)
         {
-            if (v >= measure.voices.size() || measure.voices[v].notes.empty())
+            if (bar.voices[v].empty() && ! (silent && v == 0))
             {
                 voiceList << (v > 0 ? " " : "") << "-1";
                 continue;
             }
 
-            const auto& voice = measure.voices[v];
             juce::String beatList;
-            double position = 0.0;
+            int position = 0;
 
-            for (size_t i = 0; i < voice.notes.size();)
+            const auto restUntil = [&] (int tick)
             {
-                // The notes that start together are one beat.
-                size_t end = i + 1;
-
-                while (end < voice.notes.size() && std::abs (voice.notes[end].startBeat - voice.notes[i].startBeat) < 1.0e-6)
-                    ++end;
-
-                const auto& first = voice.notes[i];
-
-                if (first.startBeat > position + 1.0e-6)
+                for (const auto& length : GuitarProRhythm::split (tick - position))
                 {
-                    const double gap = first.startBeat - position;
                     beatsXml << "    <Beat id=\"" << beatId << "\">\n"
                              << "      <Rhythm ref=\"" << beatId << "\"/>\n"
                              << "    </Beat>\n";
-                    addRhythm (beatId, gap);
+                    addRhythm (beatId, length);
                     beatList << (beatList.isEmpty() ? "" : " ") << beatId++;
                 }
 
-                double length = first.durationBeats;
+                position = juce::jmax (position, tick);
+            };
 
-                if (end < voice.notes.size())
-                    length = juce::jmin (length, voice.notes[end].startBeat - first.startBeat);
+            for (const auto& struck : bar.voices[v])
+            {
+                restUntil (struck.start);
+                const auto lengths = GuitarProRhythm::split (struck.end - struck.start);
 
-                length = juce::jmax (0.0625, length);
-
-                juce::String noteList;
-
-                for (size_t k = i; k < end; ++k)
-                    noteList << (k > i ? " " : "") << (noteId + (int) (k - i));
-
-                beatsXml << "    <Beat id=\"" << beatId << "\">\n"
-                         << "      <Notes>" << noteList << "</Notes>\n"
-                         << "      <Rhythm ref=\"" << beatId << "\"/>\n";
-
-                // SPEC-SWEEP NE-13: the beat names its chord's diagram.
-                for (const auto& [beat, symbol] : measure.chordSymbols)
-                    if (std::abs (first.startBeat - beat) < 1.0e-6 && ! chordsPlaced.contains (symbol + "@" + juce::String (beat))
-                          && chordNames.contains (symbol))
-                    {
-                        beatsXml << "      <Chord>" << chordNames.indexOf (symbol) << "</Chord>\n";
-                        chordsPlaced.add (symbol + "@" + juce::String (beat));
-                    }
-
-                // SPEC-SWEEP NE-12: whammy is a beat property in GPIF, with its
-                // curve's first, middle and last points (100 = a whole tone).
-                for (size_t k = i; k < end; ++k)
+                for (size_t piece = 0; piece < lengths.size(); ++piece)
                 {
-                    if (const auto* whammy = voice.notes[k].findTechnique (ScoreTechnique::Type::whammy))
+                    const bool begins = piece == 0 && ! struck.tiedIn;
+                    const bool ends = piece + 1 == lengths.size() && ! struck.tiedOut;
+                    juce::String noteList;
+
+                    for (size_t k = 0; k < struck.notes.size(); ++k)
+                        noteList << (k > 0 ? " " : "") << (noteId + (int) k);
+
+                    beatsXml << "    <Beat id=\"" << beatId << "\">\n"
+                             << "      <Notes>" << noteList << "</Notes>\n"
+                             << "      <Rhythm ref=\"" << beatId << "\"/>\n";
+
+                    if (begins)
                     {
-                        const auto valueAt = [whammy] (size_t index)
-                        {
-                            return whammy->curve.empty() ? whammy->value
-                                                         : whammy->curve[juce::jmin (index, whammy->curve.size() - 1)].second;
-                        };
+                        const auto& first = *struck.notes.front();
 
-                        const auto middle = whammy->curve.empty() ? (size_t) 0 : whammy->curve.size() / 2;
-                        const auto last = whammy->curve.empty() ? (size_t) 0 : whammy->curve.size() - 1;
+                        // SPEC-SWEEP NE-13: the beat names its chord's diagram.
+                        for (const auto& [beat, symbol] : measure.chordSymbols)
+                            if (std::abs (first.startBeat - beat) < 1.0e-6 && ! chordsPlaced.contains (symbol + "@" + juce::String (beat))
+                                  && chordNames.contains (symbol))
+                            {
+                                beatsXml << "      <Chord>" << chordNames.indexOf (symbol) << "</Chord>\n";
+                                chordsPlaced.add (symbol + "@" + juce::String (beat));
+                            }
 
-                        beatsXml << "      <Properties>\n"
-                                 << "        <Property name=\"WhammyBar\"><Enable/></Property>\n"
-                                 << "        <Property name=\"WhammyBarOriginValue\"><Float>" << juce::String (valueAt (0) * 50.0, 2) << "</Float></Property>\n"
-                                 << "        <Property name=\"WhammyBarMiddleValue\"><Float>" << juce::String (valueAt (middle) * 50.0, 2) << "</Float></Property>\n"
-                                 << "        <Property name=\"WhammyBarDestinationValue\"><Float>" << juce::String (valueAt (last) * 50.0, 2) << "</Float></Property>\n"
-                                 << "      </Properties>\n";
-                        break;
+                        writeGpifBeatProperties (beatsXml, struck.notes);
                     }
+
+                    beatsXml << "    </Beat>\n";
+                    addRhythm (beatId, lengths[piece]);
+                    beatList << (beatList.isEmpty() ? "" : " ") << beatId++;
+
+                    for (const auto* note : struck.notes)
+                        writeGpifNote (notesXml, noteId++, *note, track, begins, ends, legatoOrigins.count (note) > 0);
                 }
 
-                beatsXml << "    </Beat>\n";
-                addRhythm (beatId, length);
-                beatList << (beatList.isEmpty() ? "" : " ") << beatId++;
-
-                for (size_t k = i; k < end; ++k)
-                {
-                    const auto* note = &voice.notes[k];
-
-                    notesXml << "    <Note id=\"" << noteId << "\">\n"
-                             << "      <Properties>\n"
-                             << "        <Property name=\"String\"><String>"
-                             << (track.numStrings - 1 - note->stringIndex) << "</String></Property>\n"
-                             << "        <Property name=\"Fret\"><Fret>" << note->fret
-                             << "</Fret></Property>\n";
-
-                    // notation-export 2.2 promises full technique fidelity here.
-                    for (const auto& technique : note->techniques)
-                    {
-                        switch (technique.type)
-                        {
-                            case ScoreTechnique::Type::bend:
-                            case ScoreTechnique::Type::bendRelease:
-                            case ScoreTechnique::Type::preBend:
-                                notesXml << "        <Property name=\"Bended\"><Enable/></Property>\n"
-                                         << "        <Property name=\"BendDestinationValue\"><Float>"
-                                         << juce::String (technique.value * 50.0, 2)
-                                         << "</Float></Property>\n";
-                                break;
-
-                            case ScoreTechnique::Type::slideUp:
-                                notesXml << "        <Property name=\"Slide\"><Flags>1</Flags></Property>\n";
-                                break;
-
-                            case ScoreTechnique::Type::slideDown:
-                                notesXml << "        <Property name=\"Slide\"><Flags>2</Flags></Property>\n";
-                                break;
-
-                            case ScoreTechnique::Type::slideLegato:
-                                notesXml << "        <Property name=\"Slide\"><Flags>4</Flags></Property>\n";
-                                break;
-
-                            case ScoreTechnique::Type::slideShift:
-                                notesXml << "        <Property name=\"Slide\"><Flags>8</Flags></Property>\n";
-                                break;
-
-                            case ScoreTechnique::Type::slideIn:
-                                notesXml << "        <Property name=\"Slide\"><Flags>16</Flags></Property>\n";
-                                break;
-
-                            case ScoreTechnique::Type::slideOut:
-                                notesXml << "        <Property name=\"Slide\"><Flags>32</Flags></Property>\n";
-                                break;
-
-                            case ScoreTechnique::Type::hammerOn:
-                            case ScoreTechnique::Type::pullOff:
-                                notesXml << "        <Property name=\"HopoOrigin\"><Enable/></Property>\n";
-                                break;
-
-                            case ScoreTechnique::Type::palmMute:
-                                notesXml << "        <Property name=\"PalmMuted\"><Enable/></Property>\n";
-                                break;
-
-                            case ScoreTechnique::Type::naturalHarmonic:
-                                notesXml << "        <Property name=\"HarmonicType\">"
-                                         << "<HType>Natural</HType></Property>\n";
-                                break;
-
-                            case ScoreTechnique::Type::pinchHarmonic:
-                                notesXml << "        <Property name=\"HarmonicType\">"
-                                         << "<HType>Pinch</HType></Property>\n";
-                                break;
-
-                            case ScoreTechnique::Type::artificialHarmonic:
-                                notesXml << "        <Property name=\"HarmonicType\">"
-                                         << "<HType>Artificial</HType></Property>\n";
-                                break;
-
-                            case ScoreTechnique::Type::tapHarmonic:
-                                notesXml << "        <Property name=\"HarmonicType\">"
-                                         << "<HType>Tap</HType></Property>\n";
-                                break;
-
-                            case ScoreTechnique::Type::tap:
-                                notesXml << "        <Property name=\"Tapped\"><Enable/></Property>\n";
-                                break;
-
-                            case ScoreTechnique::Type::vibrato:
-                                notesXml << "        <Property name=\"Vibrato\"><Enable/></Property>\n";
-                                break;
-
-                            case ScoreTechnique::Type::deadNote:
-                                notesXml << "        <Property name=\"Muted\"><Enable/></Property>\n";
-                                break;
-
-                            // auto-articulation.md 9 (FEAT-ASSIST): Guitar Pro's pickstroke.
-                            case ScoreTechnique::Type::pickStrokeUp:
-                                notesXml << "        <Property name=\"PickStroke\"><Direction>Up</Direction></Property>\n";
-                                break;
-
-                            case ScoreTechnique::Type::pickStrokeDown:
-                                notesXml << "        <Property name=\"PickStroke\"><Direction>Down</Direction></Property>\n";
-                                break;
-
-                            case ScoreTechnique::Type::whammy:
-                                // Whammy is a bar event in Guitar Pro: written on the beat
-                                // above (SPEC-SWEEP NE-12 - it was an XML comment).
-                                break;
-
-                            // SPEC-SWEEP NE-12: the rest of the note-level techniques GPIF has.
-                            case ScoreTechnique::Type::letRing:
-                                notesXml << "        <Property name=\"LetRing\"><Enable/></Property>\n";
-                                break;
-
-                            case ScoreTechnique::Type::ghostNote:
-                                notesXml << "        <Property name=\"AntiAccent\"><Enable/></Property>\n";
-                                break;
-
-                            case ScoreTechnique::Type::accent:
-                                notesXml << "        <Property name=\"Accent\"><Flags>1</Flags></Property>\n";
-                                break;
-
-                            case ScoreTechnique::Type::staccato:
-                                notesXml << "        <Property name=\"Accent\"><Flags>4</Flags></Property>\n";
-                                break;
-
-                            case ScoreTechnique::Type::trill:
-                                notesXml << "        <Property name=\"Trill\"><Fret>"
-                                         << juce::roundToInt (technique.value) << "</Fret></Property>\n";
-                                break;
-
-                            default:
-                                break;
-                        }
-                    }
-
-                    notesXml << "      </Properties>\n"
-                             << "    </Note>\n";
-
-                    ++noteId;
-                }
-
-                position = first.startBeat + length;
-                i = end;
+                position = juce::jmax (position, struck.end);
             }
+
+            restUntil (bar.ticks);
 
             voicesXml << "    <Voice id=\"" << voiceId << "\">\n"
                       << "      <Beats>" << beatList << "</Beats>\n"
@@ -1347,6 +1397,7 @@ bool NotationExporter::writeGuitarPro (const PerformanceScore& score, const juce
     auto xmlData = std::make_unique<juce::MemoryInputStream> (
         xml.toRawUTF8(), xml.getNumBytesAsUTF8(), true);
 
+    builder.addEntry (new juce::MemoryInputStream ("7.0", 3, true), 9, "VERSION", juce::Time::getCurrentTime());
     builder.addEntry (xmlData.release(), 9, "Content/score.gpif",
                       juce::Time::getCurrentTime());
 
@@ -1944,65 +1995,125 @@ bool NotationImporter::readMusicXml (const juce::String& text, PerformanceScore&
         }
     };
 
-    const double beatsPerMeasure = (double) juce::jmax (1, numerator) * 4.0
-                                     / (double) juce::jmax (1, denominator);
+    double metre = (double) juce::jmax (1, numerator) * 4.0 / (double) juce::jmax (1, denominator);
+    const double firstMetre = metre;
+    bool metreChanges = false;
+
+    // What a bar says of itself holds from where it is said, and only what it says: a
+    // key change mid-piece carries no <divisions>, and does not change them.
+    const auto applyAttributes = [&] (const juce::XmlElement& attributes)
+    {
+        if (auto* value = attributes.getChildByName ("divisions"))
+            divisions = juce::jmax (1, value->getAllSubText().getIntValue());
+
+        if (auto* time = attributes.getChildByName ("time"))
+            if (const int beats = time->getChildElementAllSubText ("beats", "0").getIntValue(),
+                          type = time->getChildElementAllSubText ("beat-type", "0").getIntValue();
+                beats > 0 && type > 0)
+            {
+                metre = (double) juce::jmin (64, beats) * 4.0 / (double) juce::jmin (64, type);
+                metreChanges = metreChanges || std::abs (metre - firstMetre) > 1.0e-9;
+            }
+
+        if (auto* transpose = attributes.getChildByName ("transpose"))
+            transposeSemitones = juce::jlimit (-48, 48,
+                                               transpose->getChildElementAllSubText ("chromatic", "0").getIntValue()
+                                               + 12 * transpose->getChildElementAllSubText ("octave-change", "0").getIntValue());
+
+        if (auto* details = attributes.getChildByName ("staff-details"))
+        {
+            if (auto* lines = details->getChildByName ("staff-lines"))
+            {
+                track.numStrings = juce::jlimit (1, kMaxStrings, lines->getAllSubText().getIntValue());
+                tuningByLine.assign ((size_t) track.numStrings + 1, -1);
+            }
+            else if (tuningByLine.empty())
+            {
+                tuningByLine.assign ((size_t) track.numStrings + 1, -1);
+            }
+
+            for (auto* st : details->getChildWithTagNameIterator ("staff-tuning"))
+            {
+                const int line = st->getIntAttribute ("line", 0);
+                if (line < 1 || line > track.numStrings)
+                    continue;
+
+                static const int offs[7] = { 9, 11, 0, 2, 4, 5, 7 };   // A B C D E F G
+                const auto stepName = st->getChildElementAllSubText ("tuning-step", "E");
+                const int idx = juce::jlimit (0, 6, (int) (stepName.isEmpty() ? 4 : stepName[0] - 'A'));
+                const int midi = (st->getChildElementAllSubText ("tuning-octave", "2").getIntValue() + 1) * 12
+                                   + offs[idx] + st->getChildElementAllSubText ("tuning-alter", "0").getIntValue();
+                tuningByLine[(size_t) line] = juce::jlimit (0, 127, midi);
+            }
+
+            bool complete = ! tuningByLine.empty();
+            for (int line = 1; line <= track.numStrings && complete; ++line)
+                complete = tuningByLine[(size_t) line] >= 0;
+
+            if (complete)
+                for (int line = 1; line <= track.numStrings; ++line)
+                    track.tuning[(size_t) (track.numStrings - line)] = tuningByLine[(size_t) line];
+
+            if (auto* capo = details->getChildByName ("capo"))
+                track.capoFret = juce::jlimit (0, 24, capo->getAllSubText().getIntValue());
+        }
+    };
+
+    // How far into itself a bar's notes and rests reach.
+    const auto contentOf = [&divisions] (const juce::XmlElement& measure)
+    {
+        int perBeat = divisions;
+        double at = 0.0, furthest = 0.0;
+
+        for (auto* element : measure.getChildIterator())
+        {
+            if (element->hasTagName ("attributes"))
+                if (auto* value = element->getChildByName ("divisions"))
+                    perBeat = juce::jmax (1, value->getAllSubText().getIntValue());
+
+            const double length = element->getChildElementAllSubText ("duration", "0").getDoubleValue() / (double) perBeat;
+
+            if (element->hasTagName ("backup"))
+                at = juce::jmax (0.0, at - length);
+            else if (element->hasTagName ("forward") || (element->hasTagName ("note") && element->getChildByName ("chord") == nullptr))
+                at += length;
+
+            furthest = juce::jmax (furthest, at);
+        }
+
+        return furthest;
+    };
 
     int measureIndex = 0;
+    double measureStart = 0.0;
 
     for (auto* measure : part->getChildWithTagNameIterator ("measure"))
     {
-        if (auto* attributes = measure->getChildByName ("attributes"))
-        {
-            divisions = juce::jmax (1, attributes->getChildElementAllSubText ("divisions",
-                                                                              "480").getIntValue());
+        /*  A bar is as long as its metre says, whatever its notes add up to: this
+            writer lets a note ring past the bar line. One marked implicit has the
+            length of what is in it, and at the start of the piece it is a pickup,
+            which ends on the first bar line. */
+        const bool implicit = measure->getStringAttribute ("implicit") == "yes"
+                                || (measureIndex == 0 && measure->getStringAttribute ("number") == "0");
+        const double content = implicit ? contentOf (*measure) : 0.0;
+        const bool partial = implicit && content > 1.0e-6 && content < metre - 1.0e-6;
 
-            if (auto* transpose = attributes->getChildByName ("transpose"))
-                transposeSemitones = juce::jlimit (-48, 48,
-                                                   transpose->getChildElementAllSubText ("chromatic", "0").getIntValue()
-                                                   + 12 * transpose->getChildElementAllSubText ("octave-change", "0").getIntValue());
+        if (partial && measureIndex == 0)
+            measureStart = metre - content;
 
-            if (auto* details = attributes->getChildByName ("staff-details"))
-            {
-                track.numStrings = juce::jlimit (
-                    1, kMaxStrings,
-                    details->getChildElementAllSubText ("staff-lines", "6").getIntValue());
-
-                tuningByLine.assign ((size_t) track.numStrings + 1, -1);
-
-                for (auto* st : details->getChildWithTagNameIterator ("staff-tuning"))
-                {
-                    const int line = st->getIntAttribute ("line", 0);
-                    if (line < 1 || line > track.numStrings)
-                        continue;
-
-                    static const int offs[7] = { 9, 11, 0, 2, 4, 5, 7 };   // A B C D E F G
-                    const auto stepName = st->getChildElementAllSubText ("tuning-step", "E");
-                    const int idx = juce::jlimit (0, 6, (int) (stepName.isEmpty() ? 4 : stepName[0] - 'A'));
-                    const int midi = (st->getChildElementAllSubText ("tuning-octave", "2").getIntValue() + 1) * 12
-                                       + offs[idx] + st->getChildElementAllSubText ("tuning-alter", "0").getIntValue();
-                    tuningByLine[(size_t) line] = juce::jlimit (0, 127, midi);
-                }
-
-                bool complete = ! tuningByLine.empty();
-                for (int line = 1; line <= track.numStrings && complete; ++line)
-                    complete = tuningByLine[(size_t) line] >= 0;
-
-                if (complete)
-                    for (int line = 1; line <= track.numStrings; ++line)
-                        track.tuning[(size_t) (track.numStrings - line)] = tuningByLine[(size_t) line];
-
-                if (auto* capo = details->getChildByName ("capo"))
-                    track.capoFret = juce::jlimit (0, 24, capo->getAllSubText().getIntValue());
-            }
-        }
-
-        beat = (double) measureIndex * beatsPerMeasure;
+        beat = measureStart;
         double voiceBeat = beat;
         double pendingGraceBeats = 0.0;   // SPEC-SWEEP NE-9
         double lastNoteStart = beat;   // where a <chord/> note starts
 
         for (auto* element : measure->getChildIterator())
         {
+            if (element->hasTagName ("attributes"))
+            {
+                applyAttributes (*element);
+                continue;
+            }
+
             if (element->hasTagName ("backup"))
             {
                 const double duration =
@@ -2189,13 +2300,17 @@ bool NotationImporter::readMusicXml (const juce::String& text, PerformanceScore&
                 voiceBeat = startBeat + soundingBeats;   // SPEC-SWEEP NE-9: the grace's time included
         }
 
+        measureStart += partial ? content : metre;
         ++measureIndex;
     }
 
     for (int i = 0; i < kMaxStrings; ++i)
         flushString (i, 1.0e12);
 
-    destination.endCapture ((double) measureIndex * beatsPerMeasure);
+    destination.endCapture (measureStart);
+
+    if (metreChanges)
+        lastDiagnostics.warnings.add ("The time signature changes during the piece; bar lines use the first one.");
 
     if (notesRead == 0)
     {
@@ -2253,6 +2368,7 @@ bool NotationImporter::readGuitarPro (const juce::File& file, PerformanceScore& 
 bool NotationImporter::readGpif (const juce::String& text, PerformanceScore& destination)
 {
     lastError.clear();
+    lastDiagnostics = {};
 
     const auto root = juce::parseXML (text);
 
@@ -2304,22 +2420,44 @@ bool NotationImporter::readGpif (const juce::String& text, PerformanceScore& des
         return nullptr;
     };
 
+    const auto timeOf = [] (const juce::XmlElement& masterBar)
+    {
+        const auto time = juce::StringArray::fromTokens (masterBar.getChildElementAllSubText ("Time", "4/4"), "/", "");
+        return time.size() == 2 ? std::pair { juce::jlimit (1, 64, time[0].getIntValue()), juce::jlimit (1, 64, time[1].getIntValue()) }
+                                : std::pair { 4, 4 };
+    };
+
     // ---- the score's header ---------------------------------------------------------
-    const double tempo = juce::jlimit (20.0, 400.0, root->getChildByName ("Score") != nullptr
-                                                      ? root->getChildByName ("Score")->getChildElementAllSubText ("Tempo", "120").getDoubleValue()
-                                                      : 120.0);
+    /*  Guitar Pro keeps the tempo in the master track, "120 2": a number and the note
+        that beats it. Luthier's own files had it in <Score> alone, and are told by
+        having no master track; their note marks are read as they were written then. */
+    const auto* masterTrack = root->getChildByName ("MasterTrack");
+    const bool earlyLuthier = masterTrack == nullptr;
+    double tempo = root->getChildByName ("Score") != nullptr
+                     ? root->getChildByName ("Score")->getChildElementAllSubText ("Tempo", "120").getDoubleValue() : 120.0;
+
+    if (masterTrack != nullptr)
+        if (auto* automations = masterTrack->getChildByName ("Automations"))
+            for (auto* automation : automations->getChildWithTagNameIterator ("Automation"))
+                if (automation->getChildElementAllSubText ("Type", {}) == "Tempo")
+                {
+                    const auto value = juce::StringArray::fromTokens (automation->getChildElementAllSubText ("Value", {}), " ", "");
+                    constexpr double beatsOf[] = { 1.0, 0.5, 1.0, 1.5, 2.0, 3.0 };
+
+                    if (const double bpm = value[0].getDoubleValue(); bpm > 0.0)
+                    {
+                        tempo = bpm * beatsOf[juce::jlimit (0, 5, value.size() > 1 ? value[1].getIntValue() : 2)];
+                        break;
+                    }
+                }
+
     int numerator = 4, denominator = 4;
 
     if (auto* masterBars = root->getChildByName ("MasterBars"))
         if (auto* first = masterBars->getChildByName ("MasterBar"))
-        {
-            const auto time = juce::StringArray::fromTokens (first->getChildElementAllSubText ("Time", "4/4"), "/", "");
+            std::tie (numerator, denominator) = timeOf (*first);
 
-            if (time.size() == 2)
-                numerator = juce::jmax (1, time[0].getIntValue()), denominator = juce::jmax (1, time[1].getIntValue());
-        }
-
-    destination.beginCapture (tempo > 0.0 ? tempo : 120.0, numerator, denominator);
+    destination.beginCapture (juce::jlimit (20.0, 400.0, tempo > 0.0 ? tempo : 120.0), numerator, denominator);
 
     if (auto* score = root->getChildByName ("Score"))
     {
@@ -2327,185 +2465,483 @@ bool NotationImporter::readGpif (const juce::String& text, PerformanceScore& des
         destination.getMeta().artist = score->getChildElementAllSubText ("Artist", {});
     }
 
+    // ---- which track ------------------------------------------------------------------
+    struct Part
+    {
+        const juce::XmlElement* track = nullptr;
+        int staves = 1;
+        bool percussion = false;
+    };
+
+    std::vector<Part> parts;   // in the order each master bar lists their bars
+
+    {
+        const auto tracks = indexById ("Tracks", "Track");
+        std::vector<int> order;
+
+        if (masterTrack != nullptr)
+            order = ids (masterTrack->getChildElementAllSubText ("Tracks", {}));
+
+        if (order.empty())
+            if (auto* list = root->getChildByName ("Tracks"))
+                for (auto* item : list->getChildWithTagNameIterator ("Track"))
+                    order.push_back (item->getIntAttribute ("id", -1));
+
+        for (const int id : order)
+        {
+            if (tracks.count (id) == 0)
+                continue;
+
+            Part part;
+            part.track = tracks.at (id);
+
+            if (auto* staves = part.track->getChildByName ("Staves"))
+                part.staves = juce::jmax (1, staves->getNumChildElements());
+
+            if (auto* set = part.track->getChildByName ("InstrumentSet"))
+                part.percussion = set->getChildElementAllSubText ("Type", {}).equalsIgnoreCase ("drumKit");
+
+            if (auto* midi = part.track->getChildByName ("GeneralMidi"))
+                part.percussion = part.percussion || midi->getStringAttribute ("table").equalsIgnoreCase ("Percussion")
+                                    || midi->getChildElementAllSubText ("PrimaryChannel", {}).trim() == "9";
+
+            if (auto* midi = part.track->getChildByName ("MidiConnection"))
+                part.percussion = part.percussion || midi->getChildElementAllSubText ("PrimaryChannel", {}).trim() == "9";
+
+            parts.push_back (part);
+        }
+    }
+
+    // A master bar lists one bar for every staff of every track; -1 stands for a whole track.
+    const auto barOf = [&parts] (const std::vector<int>& barIds, size_t wanted)
+    {
+        size_t index = 0;
+
+        for (size_t p = 0; p < parts.size() && index < barIds.size(); ++p)
+        {
+            if (p == wanted)
+                return barIds[index];
+
+            index += barIds[index] < 0 ? 1u : (size_t) parts[p].staves;
+        }
+
+        return parts.empty() && ! barIds.empty() ? barIds.front() : -1;
+    };
+
+    const auto voicesOf = [&bars, &voices, &ids] (int barId)
+    {
+        std::vector<const juce::XmlElement*> found;
+
+        if (bars.count (barId) > 0)
+            for (const int id : ids (bars.at (barId)->getChildElementAllSubText ("Voices", {})))
+                found.push_back (id >= 0 && voices.count (id) > 0 ? voices.at (id) : nullptr);
+
+        return found;
+    };
+
+    size_t chosen = 0;
+    {
+        const auto hasNotes = [&] (size_t part)
+        {
+            if (auto* masterBars = root->getChildByName ("MasterBars"))
+                for (auto* masterBar : masterBars->getChildWithTagNameIterator ("MasterBar"))
+                    for (const auto* voice : voicesOf (barOf (ids (masterBar->getChildElementAllSubText ("Bars", {})), part)))
+                        if (voice != nullptr)
+                            for (const int id : ids (voice->getChildElementAllSubText ("Beats", {})))
+                                if (beats.count (id) > 0 && beats.at (id)->getChildByName ("Notes") != nullptr)
+                                    return true;
+
+            return false;
+        };
+
+        int firstPitched = juce::isPositiveAndBelow (preferredTrack, (int) parts.size()) && ! parts[(size_t) preferredTrack].percussion
+                             && hasNotes ((size_t) preferredTrack) ? preferredTrack : -1;
+
+        for (size_t p = 0; firstPitched < 0 && p < juce::jmin ((size_t) 128, parts.size()); ++p)
+            if (! parts[p].percussion && hasNotes (p))
+                firstPitched = (int) p;
+
+        if (firstPitched < 0 && ! parts.empty())
+        {
+            lastError = "That Guitar Pro file has no pitched notes Luthier can read.";
+            return false;
+        }
+
+        chosen = (size_t) juce::jmax (0, firstPitched);
+
+        if (parts.size() > 1)
+        {
+            juce::StringArray names;
+
+            for (size_t p = 0; p < parts.size(); ++p)
+                names.add (juce::String ((int) p + 1) + " " + parts[p].track->getChildElementAllSubText ("Name", {}).trim()
+                             + (parts[p].percussion ? " (drums)" : ""));
+
+            lastDiagnostics.warnings.add ("Read track " + juce::String ((int) chosen + 1) + " of " + juce::String ((int) parts.size())
+                                            + " (" + names.joinIntoString (", ") + ").");
+        }
+    }
+
     auto& track = destination.getTrack (0);
     std::vector<int> pitches;   // GPIF string 0 is the lowest
 
-    if (auto* tracks = root->getChildByName ("Tracks"))
-        if (auto* firstTrack = tracks->getChildByName ("Track"))
-        {
-            track.name = firstTrack->getChildElementAllSubText ("Name", track.name);
+    if (chosen < parts.size())
+    {
+        const auto& from = *parts[chosen].track;
+        track.name = from.getChildElementAllSubText ("Name", track.name);
 
-            // The tuning, from the staff's properties.
-            std::function<void (const juce::XmlElement&)> findTuning = [&] (const juce::XmlElement& e)
-            {
-                if (e.hasTagName ("Property") && e.getStringAttribute ("name") == "Tuning")
-                    pitches = ids (e.getChildElementAllSubText ("Pitches", {}));
-                else if (e.hasTagName ("Property") && e.getStringAttribute ("name") == "CapoFret")
-                    track.capoFret = e.getChildElementAllSubText ("Fret", "0").getIntValue();
+        // From the staff that is read, or from the track in files that have no staves.
+        const auto* owner = &from;
 
-                for (auto* child : e.getChildIterator())
-                    findTuning (*child);
-            };
+        if (auto* staves = from.getChildByName ("Staves"))
+            if (auto* staff = staves->getFirstChildElement())
+                if (property (staff, "Tuning") != nullptr)
+                    owner = staff;
 
-            findTuning (*firstTrack);
-        }
+        if (auto* tuning = property (owner, "Tuning"))
+            pitches = ids (tuning->getChildElementAllSubText ("Pitches", {}));
+
+        if (auto* capo = property (owner, "CapoFret"))
+            track.capoFret = juce::jlimit (0, 24, capo->getChildElementAllSubText ("Fret", "0").getIntValue());
+    }
 
     if (pitches.empty())
         pitches = { 40, 45, 50, 55, 59, 64 };
 
     track.numStrings = juce::jlimit (1, kMaxStrings, (int) pitches.size());
 
+    for (auto& pitch : pitches)
+        pitch = juce::jlimit (0, 127, pitch);
+
     for (int s = 0; s < track.numStrings; ++s)
         track.tuning[(size_t) s] = pitches[(size_t) (track.numStrings - 1 - s)];
 
     // ---- the bars ----------------------------------------------------------------------
-    const auto noteValueBeats = [] (const juce::XmlElement* rhythm)
+    const auto lengthOf = [&rhythms] (const juce::XmlElement* beat)
     {
-        if (rhythm == nullptr)
+        const auto* ref = beat->getChildByName ("Rhythm");
+        const auto found = ref != nullptr ? rhythms.find (ref->getIntAttribute ("ref", -1)) : rhythms.end();
+
+        if (found == rhythms.end())
             return 1.0;
 
-        const auto value = rhythm->getChildElementAllSubText ("NoteValue", "Quarter");
-        double beats = 1.0;
+        const auto* rhythm = found->second;
+        const auto value = rhythm->getChildElementAllSubText ("NoteValue", "Quarter").trim();
+        double length = 1.0;
 
-        if (value == "Whole")        beats = 4.0;
-        else if (value == "Half")    beats = 2.0;
-        else if (value == "Quarter") beats = 1.0;
-        else if (value == "Eighth")  beats = 0.5;
-        else if (value == "16th")    beats = 0.25;
-        else if (value == "32nd")    beats = 0.125;
-        else if (value == "64th")    beats = 0.0625;
+        for (const auto& [name, quarters] : { std::pair { "Long", 16.0 }, { "DoubleWhole", 8.0 }, { "Whole", 4.0 }, { "Half", 2.0 },
+                                              { "Eighth", 0.5 }, { "16th", 0.25 }, { "32nd", 0.125 }, { "64th", 0.0625 },
+                                              { "128th", 0.03125 }, { "256th", 0.015625 } })
+            if (value == name)
+                length = quarters;
 
-        const int dots = rhythm->getChildByName ("AugmentationDot") != nullptr
-                           ? rhythm->getChildByName ("AugmentationDot")->getIntAttribute ("count", 0) : 0;
+        if (auto* dot = rhythm->getChildByName ("AugmentationDot"))
+            length *= 2.0 - std::pow (0.5, juce::jlimit (0, 4, dot->getIntAttribute ("count", 0)));
 
-        double add = beats * 0.5, total = beats;
+        for (const auto* name : { "PrimaryTuplet", "SecondaryTuplet" })
+            if (auto* tuplet = rhythm->getChildByName (name))
+                length *= (double) juce::jlimit (1, 64, tuplet->getIntAttribute ("den", 1))
+                            / (double) juce::jlimit (1, 64, tuplet->getIntAttribute ("num", 1));
 
-        for (int d = 0; d < dots; ++d, add *= 0.5)
-            total += add;
-
-        return total;
+        return length;
     };
 
-    int notesRead = 0;
+    struct Read
+    {
+        double start = 0.0, end = 0.0;
+        int stringIndex = 0, fret = 0, midi = 60;
+        bool legatoOrigin = false, legatoTarget = false;
+        std::vector<ScoreTechnique> techniques;
+    };
+
+    std::vector<Read> found;
+    constexpr size_t kMaxNotes = 200000;   // a small file can name one bar any number of times
+    std::map<std::pair<size_t, int>, size_t> lastOn;   // by voice and string, for ties
     double barStart = 0.0;
+    bool metreChanges = false, stoppedEarly = false;
+
+    const auto enabled = [&property] (const juce::XmlElement* owner, const char* name) { return property (owner, name) != nullptr; };
+    const auto numberOf = [&property] (const juce::XmlElement* owner, const char* name)
+    {
+        const auto* p = property (owner, name);
+        const double value = p != nullptr ? p->getChildElementAllSubText ("Float", "0").getDoubleValue() / 50.0 : 0.0;
+        return std::isfinite (value) ? juce::jlimit (-24.0, 24.0, value) : 0.0;
+    };
+
+    // What is said where a note is left, so on the last of its tied parts.
+    const auto readEnding = [&] (const juce::XmlElement* note, Read& to)
+    {
+        using Type = ScoreTechnique::Type;
+
+        if (enabled (note, "HopoOrigin"))
+            (earlyLuthier ? to.legatoTarget : to.legatoOrigin) = true;
+
+        if (auto* slide = property (note, "Slide"))
+        {
+            const int flags = slide->getChildElementAllSubText ("Flags", "0").getIntValue();
+
+            const auto add = [&] (int bit, Type type, int value)
+            {
+                if ((flags & bit) != 0)
+                    to.techniques.push_back ({ type, (double) juce::jlimit (0, 36, value) });
+            };
+
+            if (earlyLuthier)
+            {
+                const Type types[] = { Type::slideUp, Type::slideDown, Type::slideLegato, Type::slideShift, Type::slideIn, Type::slideOut };
+
+                for (int i = 0; i < 6; ++i)
+                    if ((flags & (1 << i)) != 0)
+                        to.techniques.push_back ({ types[i] });
+            }
+            else
+            {
+                add (gpShift, Type::slideShift, to.fret);         // the fret it lands on is filled in below
+                add (gpLegato, Type::slideLegato, to.fret);
+                add (gpOutDown, Type::slideDown, to.fret - 5);
+                add (gpOutUp, Type::slideUp, to.fret + 5);
+                add (gpInFromBelow, Type::slideIn, 0);
+                add (gpInFromAbove, Type::slideIn, to.fret + 3);
+            }
+        }
+    };
 
     if (auto* masterBars = root->getChildByName ("MasterBars"))
     {
+        bool firstBar = true;
+
         for (auto* masterBar : masterBars->getChildWithTagNameIterator ("MasterBar"))
         {
-            const auto time = juce::StringArray::fromTokens (masterBar->getChildElementAllSubText ("Time", "4/4"), "/", "");
-            const double barBeats = time.size() == 2 ? juce::jmax (1, time[0].getIntValue()) * 4.0 / juce::jmax (1, time[1].getIntValue())
-                                                     : 4.0;
+            const auto time = timeOf (*masterBar);
+            const double barBeats = time.first * 4.0 / time.second;
+            metreChanges = metreChanges || time != std::pair { numerator, denominator };
+            const auto barVoices = voicesOf (barOf (ids (masterBar->getChildElementAllSubText ("Bars", {})), chosen));
 
-            const auto barIds = ids (masterBar->getChildElementAllSubText ("Bars", {}));
+            // A pickup ends on the first bar line rather than starting the first bar.
+            double pickupRest = 0.0;
 
-            if (! barIds.empty() && bars.count (barIds.front()) > 0)
+            if (std::exchange (firstBar, false) && masterTrack != nullptr && masterTrack->getChildByName ("Anacrusis") != nullptr)
             {
-                for (const int voiceIdNumber : ids (bars.at (barIds.front())->getChildElementAllSubText ("Voices", {})))
+                double content = 0.0;
+
+                for (const auto* voice : barVoices)
                 {
-                    if (voiceIdNumber < 0 || voices.count (voiceIdNumber) == 0)
+                    double sum = 0.0;
+
+                    if (voice != nullptr)
+                        for (const int id : ids (voice->getChildElementAllSubText ("Beats", {})))
+                            if (beats.count (id) > 0 && beats.at (id)->getChildByName ("GraceNotes") == nullptr)
+                                sum += lengthOf (beats.at (id));
+
+                    content = juce::jmax (content, sum);
+                }
+
+                pickupRest = juce::jlimit (0.0, barBeats, barBeats - content);
+            }
+
+            for (size_t v = 0; v < barVoices.size(); ++v)
+            {
+                if (barVoices[v] == nullptr)
+                    continue;
+
+                double position = barStart + pickupRest;
+                double graceBeats = 0.0;
+
+                for (const int beatIdNumber : ids (barVoices[v]->getChildElementAllSubText ("Beats", {})))
+                {
+                    if (beats.count (beatIdNumber) == 0)
                         continue;
 
-                    double position = barStart;
-
-                    for (const int beatIdNumber : ids (voices.at (voiceIdNumber)->getChildElementAllSubText ("Beats", {})))
+                    if (found.size() >= kMaxNotes)
                     {
-                        if (beats.count (beatIdNumber) == 0)
+                        stoppedEarly = true;
+                        break;
+                    }
+
+                    const auto* beat = beats.at (beatIdNumber);
+                    const bool grace = beat->getChildByName ("GraceNotes") != nullptr;
+
+                    // A grace note has no time of its own: as in MusicXML, it takes the
+                    // first eighth of a beat of the note it leads into.
+                    const double written = grace ? 0.125 : lengthOf (beat);
+                    const double start = position + graceBeats;
+                    const double end = grace ? start + written : position + juce::jmax (written, graceBeats + 0.0625);
+
+                    for (const int noteIdNumber : ids (beat->getChildElementAllSubText ("Notes", {})))
+                    {
+                        if (notes.count (noteIdNumber) == 0)
                             continue;
 
-                        const auto* beat = beats.at (beatIdNumber);
-                        const juce::XmlElement* rhythm = nullptr;
+                        using Type = ScoreTechnique::Type;
+                        const auto* note = notes.at (noteIdNumber);
+                        const auto* stringProperty = property (note, "String");
+                        const auto* fretProperty = property (note, "Fret");
 
-                        if (auto* ref = beat->getChildByName ("Rhythm"))
-                            if (rhythms.count (ref->getIntAttribute ("ref", -1)) > 0)
-                                rhythm = rhythms.at (ref->getIntAttribute ("ref", -1));
+                        if (stringProperty == nullptr || fretProperty == nullptr)
+                            continue;
 
-                        const double length = noteValueBeats (rhythm);
+                        const int gpString = juce::jlimit (0, track.numStrings - 1,
+                                                           stringProperty->getChildElementAllSubText ("String", "0").getIntValue());
+                        const auto key = std::pair { v, gpString };
 
-                        for (const int noteIdNumber : ids (beat->getChildElementAllSubText ("Notes", {})))
+                        // A tied note goes on; it is not struck again.
+                        if (auto* tie = note->getChildByName ("Tie"); tie != nullptr && tie->getBoolAttribute ("destination"))
+                            if (const auto open = lastOn.find (key); open != lastOn.end() && std::abs (found[open->second].end - start) < 1.0e-3)
+                            {
+                                found[open->second].end = end;
+                                readEnding (note, found[open->second]);
+                                continue;
+                            }
+
+                        Read r;
+                        r.start = start;
+                        r.end = end;
+                        r.stringIndex = track.numStrings - 1 - gpString;
+                        r.fret = juce::jlimit (0, 36, fretProperty->getChildElementAllSubText ("Fret", "0").getIntValue());
+                        r.midi = juce::jlimit (0, 127, pitches[(size_t) gpString] + track.capoFret + r.fret);
+
+                        // The techniques this writer (and GP7) name.
+                        const auto add = [&r] (Type type, double value = 0.0) { r.techniques.push_back ({ type, value }); };
+
+                        if (enabled (note, "BendDestinationValue"))
                         {
-                            if (notes.count (noteIdNumber) == 0)
-                                continue;
+                            const double origin = numberOf (note, "BendOriginValue"), middle = numberOf (note, "BendMiddleValue"),
+                                         last = numberOf (note, "BendDestinationValue");
 
-                            const auto* note = notes.at (noteIdNumber);
-                            const auto* stringProperty = property (note, "String");
-                            const auto* fretProperty = property (note, "Fret");
-
-                            if (stringProperty == nullptr || fretProperty == nullptr)
-                                continue;
-
-                            const int gpString = juce::jlimit (0, track.numStrings - 1,
-                                                               stringProperty->getChildElementAllSubText ("String", "0").getIntValue());
-                            const int fret = fretProperty->getChildElementAllSubText ("Fret", "0").getIntValue();
-                            const int stringIndex = track.numStrings - 1 - gpString;
-                            const int midi = juce::jlimit (0, 127, pitches[(size_t) gpString] + fret);
-
-                            destination.noteStarted (stringIndex, fret, midi, 440.0 * std::pow (2.0, (midi - 69) / 12.0),
-                                                     0.8, position);
-
-                            // The note techniques this writer (and GP7) name.
-                            if (auto* bend = property (note, "BendDestinationValue"))
-                            {
-                                ScoreTechnique t;
-                                t.type = ScoreTechnique::Type::bend;
-                                t.value = bend->getChildElementAllSubText ("Float", "0").getDoubleValue() / 50.0;
-                                destination.addTechnique (stringIndex, t);
-                            }
-
-                            if (auto* slide = property (note, "Slide"))
-                            {
-                                const int flags = slide->getChildElementAllSubText ("Flags", "0").getIntValue();
-                                const std::pair<int, ScoreTechnique::Type> slides[] =
-                                {
-                                    { 1, ScoreTechnique::Type::slideUp }, { 2, ScoreTechnique::Type::slideDown },
-                                    { 4, ScoreTechnique::Type::slideLegato }, { 8, ScoreTechnique::Type::slideShift },
-                                    { 16, ScoreTechnique::Type::slideIn }, { 32, ScoreTechnique::Type::slideOut }
-                                };
-
-                                for (const auto& [bit, type] : slides)
-                                    if ((flags & bit) != 0)
-                                        destination.addTechnique (stringIndex, { type });
-                            }
-
-                            if (property (note, "HopoOrigin") != nullptr)
-                                destination.addTechnique (stringIndex, { ScoreTechnique::Type::hammerOn });
-
-                            if (property (note, "PalmMuted") != nullptr)
-                                destination.addTechnique (stringIndex, { ScoreTechnique::Type::palmMute });
-
-                            if (property (note, "Muted") != nullptr)
-                                destination.addTechnique (stringIndex, { ScoreTechnique::Type::deadNote });
-
-                            if (property (note, "Tapped") != nullptr)
-                                destination.addTechnique (stringIndex, { ScoreTechnique::Type::tap });
-
-                            if (property (note, "Vibrato") != nullptr)
-                                destination.addTechnique (stringIndex, { ScoreTechnique::Type::vibrato });
-
-                            if (property (note, "LetRing") != nullptr)
-                                destination.addTechnique (stringIndex, { ScoreTechnique::Type::letRing });
-
-                            if (auto* harmonic = property (note, "HarmonicType"))
-                            {
-                                const auto type = harmonic->getChildElementAllSubText ("HType", "Natural");
-                                destination.addTechnique (stringIndex, { type == "Natural" ? ScoreTechnique::Type::naturalHarmonic
-                                                                       : type == "Pinch"   ? ScoreTechnique::Type::pinchHarmonic
-                                                                       : type == "Tap"     ? ScoreTechnique::Type::tapHarmonic
-                                                                                           : ScoreTechnique::Type::artificialHarmonic });
-                            }
-
-                            destination.noteEnded (stringIndex, position + length);
-                            ++notesRead;
+                            if (juce::jmax (origin, middle) > last + 0.01)  add (Type::bendRelease, juce::jmax (origin, middle));
+                            else if (origin > 0.01)                         add (Type::preBend, last);
+                            else                                            add (Type::bend, last);
                         }
 
-                        position += length;
+                        readEnding (note, r);
+                        r.legatoTarget = r.legatoTarget || enabled (note, "HopoDestination");
+
+                        for (const auto& [name, type] : { std::pair { "PalmMuted", Type::palmMute }, { "Muted", Type::deadNote },
+                                                          { "Tapped", Type::tap } })
+                            if (enabled (note, name))
+                                add (type);
+
+                        if (enabled (note, "Vibrato") || note->getChildByName ("Vibrato") != nullptr)
+                            add (Type::vibrato);
+
+                        if (enabled (note, "LetRing") || note->getChildByName ("LetRing") != nullptr)
+                            add (Type::letRing);
+
+                        if (note->getChildElementAllSubText ("AntiAccent", {}).trim().equalsIgnoreCase ("Normal"))
+                            add (Type::ghostNote);
+
+                        const int accents = note->getChildElementAllSubText ("Accent", "0").getIntValue();
+
+                        if ((accents & gpStaccato) != 0)
+                            add (Type::staccato);
+
+                        if ((accents & ~gpStaccato) != 0)
+                            add (Type::accent);
+
+                        if (auto* trill = note->getChildByName ("Trill"))
+                            add (Type::trill, (double) juce::jlimit (0, 36, trill->getAllSubText().getIntValue() - pitches[(size_t) gpString]));
+
+                        if (auto* harmonic = property (note, "HarmonicType"))
+                        {
+                            const auto type = harmonic->getChildElementAllSubText ("HType", "Natural");
+
+                            if (type != "NoHarmonic")
+                                add (type == "Natural" ? Type::naturalHarmonic : type == "Pinch" ? Type::pinchHarmonic
+                                       : type == "Tap" ? Type::tapHarmonic : Type::artificialHarmonic);
+                        }
+
+                        if (auto* stroke = property (beat, "PickStroke"))
+                            add (stroke->getChildElementAllSubText ("Direction", {}) == "Up" ? Type::pickStrokeUp : Type::pickStrokeDown);
+
+                        if (enabled (beat, "Slapped"))
+                            add (Type::slap);
+
+                        if (enabled (beat, "Popped"))
+                            add (Type::pop);
+
+                        if (enabled (beat, "WhammyBar"))
+                        {
+                            ScoreTechnique whammy;
+                            whammy.type = Type::whammy;
+                            whammy.curve = { { 0.0, numberOf (beat, "WhammyBarOriginValue") }, { 0.5, numberOf (beat, "WhammyBarMiddleValue") },
+                                             { 1.0, numberOf (beat, "WhammyBarDestinationValue") } };
+
+                            for (const auto& point : whammy.curve)
+                                if (std::abs (point.second) > std::abs (whammy.value))
+                                    whammy.value = point.second;
+
+                            r.techniques.push_back (whammy);
+                        }
+
+                        lastOn[key] = found.size();
+                        found.push_back (std::move (r));
+                    }
+
+                    if (grace)
+                    {
+                        graceBeats = juce::jmin (0.5, graceBeats + written);
+                    }
+                    else
+                    {
+                        position += written;
+                        graceBeats = 0.0;
                     }
                 }
             }
 
             barStart += barBeats;
+
+            if (stoppedEarly)
+                break;
         }
     }
+
+    std::stable_sort (found.begin(), found.end(), [] (const Read& a, const Read& b) { return a.start < b.start; });
+
+    {
+        std::array<int, kMaxStrings> previous {};
+        previous.fill (-1);
+
+        for (size_t i = 0; i < found.size(); ++i)
+        {
+            auto& last = previous[(size_t) found[i].stringIndex];
+
+            if (last >= 0)
+            {
+                auto& before = found[(size_t) last];
+                before.end = juce::jmin (before.end, juce::jmax (before.start, found[i].start));
+
+                for (auto& technique : before.techniques)
+                    if (! earlyLuthier && (technique.type == ScoreTechnique::Type::slideShift || technique.type == ScoreTechnique::Type::slideLegato))
+                        technique.value = (double) found[i].fret;
+            }
+
+            if (found[i].legatoTarget || (last >= 0 && found[(size_t) last].legatoOrigin))
+                found[i].techniques.push_back ({ last >= 0 && ! earlyLuthier && found[i].fret < found[(size_t) last].fret
+                                                   ? ScoreTechnique::Type::pullOff : ScoreTechnique::Type::hammerOn });
+
+            last = (int) i;
+        }
+    }
+
+    for (const auto& r : found)
+    {
+        destination.noteStarted (r.stringIndex, r.fret, r.midi, 440.0 * std::pow (2.0, (r.midi - 69) / 12.0), 0.8, r.start);
+
+        for (const auto& technique : r.techniques)
+            destination.addTechnique (r.stringIndex, technique);
+
+        destination.noteEnded (r.stringIndex, r.end);
+    }
+
+    const int notesRead = (int) found.size();
+    lastDiagnostics.notes = notesRead;
+
+    if (metreChanges)
+        lastDiagnostics.warnings.add ("The time signature changes during the piece; bar lines use the first one.");
+
+    if (stoppedEarly)
+        lastDiagnostics.warnings.add ("The file has more notes than can be read; the bars after them were left out.");
 
     destination.endCapture (barStart);
 
