@@ -270,6 +270,7 @@ private:
     const JamStyle* activeStyle() const noexcept;
     const JamMeterSet* activeMeter() const noexcept;
     const JamPattern& patternFor (int step) noexcept;
+    int genericBeatSteps() const noexcept;
     void buildGenericBar() noexcept;
     bool usingTuneSource() const noexcept;
 
@@ -349,6 +350,7 @@ private:
     int baseIntensity = 3, effectiveIntensity = 3, dynamicsOffset = 0, hintIntensity = 0;
     bool genericGroove = false;
     JamPattern genericBar;
+    int genericBeat = 0;   ///< steps per beat genericBar was built with
     bool fillActive = false;
     int fillStartStep = 0;
     const JamPattern* fillPattern = nullptr;

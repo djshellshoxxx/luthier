@@ -436,16 +436,22 @@ const JamMeterSet* JamEngine::activeMeter() const noexcept
     return nullptr;
 }
 
+int JamEngine::genericBeatSteps() const noexcept
+{
+    // The beat is the meter's own: seven eighths in 7/8, not three and a half
+    // quarters. A triplet grid has no step on the eighth, so there it stays the quarter.
+    const int spq = cursor.stepsPerQuarter, denominator = juce::jmax (4, cursor.denominator);
+    return juce::jmax (1, (spq * 4) % denominator == 0 ? spq * 4 / denominator : spq);
+}
+
 void JamEngine::buildGenericBar() noexcept
 {
     // 3: kick on 1, hat on every beat, snare on the last beat, bass root on 1.
-    const int steps = cursor.stepsInBar, spq = cursor.stepsPerQuarter;
+    const int steps = cursor.stepsInBar, beat = genericBeatSteps();
+    genericBeat = beat;
     genericBar.clear (steps);
     genericBar.hasBass = true;
     genericBar.drums[jam::kick][0] = 'x';
-
-    // The beat is the meter's own: seven eighths in 7/8, not three and a half quarters.
-    const int beat = juce::jmax (1, spq * 4 / juce::jmax (4, cursor.denominator));
 
     for (int s = 0; s < steps; s += beat)
         genericBar.drums[jam::hat][(size_t) s] = 'x';
@@ -462,7 +468,7 @@ const JamPattern& JamEngine::patternFor (int step) noexcept
 
     if (genericGroove || meter == nullptr)
     {
-        if (genericBar.steps != cursor.stepsInBar)
+        if (genericBar.steps != cursor.stepsInBar || genericBeat != genericBeatSteps())   // 3/4 and 6/8 are as long
             buildGenericBar();
 
         return genericBar;
@@ -948,7 +954,7 @@ void JamEngine::updateClock (const BlockContext& ctx, int64_t blockStart, int nu
     }
     else if (ctx.tuneRunning && ctx.tuneNumerator > 0 && ctx.tuneDenominator > 0)
     {
-        status.meterNumerator = juce::jmin (16, ctx.tuneNumerator);
+        status.meterNumerator = ctx.tuneNumerator;
         status.meterDenominator = ctx.tuneDenominator;
     }
     else
@@ -1517,7 +1523,7 @@ void JamEngine::beginBar() noexcept
         marker.sample = barSample + latency;
         marker.ppq = cursor.barStart;
         marker.bpm = currentBpm;
-        marker.barLengthQuarters = (int) std::round (cursor.barLength);
+        marker.setMeter (cursor.numerator, cursor.denominator);
         marker.part = 2;
         marker.style = (int16_t) markerStyle;
         marker.variation = (int16_t) markerVariation;
@@ -1711,7 +1717,7 @@ void JamEngine::noteCapture (int64_t sample, double ppq, int part, int note, int
     e.sample = sample;
     e.ppq = ppq;
     e.bpm = currentBpm;
-    e.barLengthQuarters = (int) std::round (cursor.barLength);
+    e.setMeter (cursor.numerator, cursor.denominator);
     e.part = (int8_t) part;
     e.note = (uint8_t) juce::jlimit (0, 127, note);
     e.velocity = (uint8_t) juce::jlimit (0, 127, velocity);

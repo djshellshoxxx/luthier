@@ -3,6 +3,8 @@
     as the record of what played and when. */
 
 #include "JamTestHarness.h"
+#include "../Jam/JamMidiExport.h"
+#include <set>
 
 using namespace luthier;
 using namespace luthier::tests;
@@ -898,6 +900,106 @@ LUTHIER_TEST (Jam, aTuneInAnEighthNoteMeterKeepsItsBar)
     CHECK (play (6, 8, six));
     CHECK (six.meterNumerator == 6 && six.meterDenominator == 8);
     CHECK_MSG (! six.genericGroove, "the style's own 6/8 bar was not used");
+}
+
+LUTHIER_TEST (Jam, thePlainBarFitsTheMeterAndTheGrid)
+{
+    // Which quarters of the third bar the hat and the snare fall on.
+    auto play = [] (int style, int numerator, int denominator, int part)
+    {
+        JamBench b;
+        hostBand (b);
+        b.settings.style = style;
+        b.numerator = numerator;
+        b.denominator = denominator;
+        b.chord (0, kAm);
+        b.runSeconds (12.0);
+
+        JamStatus status;
+        b.engine.getStatusChannel().read (status);
+        const double bar = numerator * 4.0 / denominator;
+        std::set<int> hits;   // in twelfths of a quarter, a unit both grids share
+
+        if (status.genericGroove)
+            for (const auto& e : b.noteOns (0))
+                if (e.ppq >= 2.0 * bar - 0.01 && e.ppq < 3.0 * bar - 0.01)
+                    if ((part == 0) == (e.note == 42 || e.note == 44 || e.note == 46))
+                        hits.insert ((int) std::lround ((e.ppq - 2.0 * bar) * 12.0));
+
+        return hits;
+    };
+
+    JamStyleLibrary library;
+    int triplet = 0;
+    while (triplet < jam::kNumFactoryStyles
+             && (library.getFactoryStyle (triplet)->grid != 12 || library.getFactoryStyle (triplet)->findMeter (6, 8) != nullptr))
+        ++triplet;
+    CHECK (triplet < jam::kNumFactoryStyles);
+
+    // Triplets have no step on the eighth: the hat keeps the quarter.
+    CHECK (play (triplet, 6, 8, 0) == (std::set<int> { 0, 12, 24 }));
+    CHECK (play (triplet, 7, 8, 0).size() <= 4);
+
+    // Straight sixteenths have one.
+    int straight = 0;
+    while (straight < jam::kNumFactoryStyles
+             && (library.getFactoryStyle (straight)->grid != 16 || library.getFactoryStyle (straight)->findMeter (7, 8) != nullptr))
+        ++straight;
+    CHECK (straight < jam::kNumFactoryStyles);
+    CHECK (play (straight, 7, 8, 0) == (std::set<int> { 0, 6, 12, 18, 24, 30, 36 }));
+}
+
+LUTHIER_TEST (Jam, aLongTuneBarIsNotCutShort)
+{
+    for (const auto& [numerator, denominator] : { std::pair { 18, 8 }, { 24, 16 }, { 7, 8 } })
+    {
+        JamBench b;
+        followTune (b);
+        b.beforeBlock = [n = numerator, d = denominator] (JamBench& bench)
+        {
+            bench.context.tunePlaying = bench.context.tuneRunning = true;
+            bench.context.tuneNumerator = n;
+            bench.context.tuneDenominator = d;
+            bench.context.tuneBpm = 120.0;
+            bench.context.tunePpq = (double) bench.position / bench.sr * 2.0;
+        };
+        b.engine.setChordMap (fourChordMap());
+        b.runSeconds (20.0);
+
+        double intoBar = 0.0, barQuarters = 0.0, samplesPerQuarter = 0.0;
+        CHECK (b.engine.getBarPosition (b.position, intoBar, barQuarters, samplesPerQuarter));
+        CHECK_NEAR (barQuarters, numerator * 4.0 / denominator, 1.0e-9);
+
+        // What is dragged out starts on the band's bar line, in its meter.
+        JamMidiExportOptions options;
+        options.bars = 2;
+        const auto file = JamMidiExport::build (b.events(), options);
+        int found = 0;
+
+        for (int i = 0; i < file.getTrack (0)->getNumEvents(); ++i)
+        {
+            const auto& m = file.getTrack (0)->getEventPointer (i)->message;
+
+            if (m.isTimeSignatureMetaEvent())
+            {
+                int top = 0, bottom = 0;
+                m.getTimeSignatureInfo (top, bottom);
+                CHECK_MSG (top == numerator && bottom == denominator, juce::String (top) + "/" + juce::String (bottom));
+                ++found;
+            }
+        }
+
+        CHECK (found == 1);
+
+        const auto all = b.events();
+        const auto cut = b.engine.getCapture().copyLastBars (2);
+        double last = 0.0, first = 1.0e9;
+        for (const auto& e : all) last = juce::jmax (last, e.ppq);
+        for (const auto& e : cut) first = juce::jmin (first, e.ppq);
+        const double from = (std::floor (last / barQuarters + 1.0e-9) - 1.0) * barQuarters;
+        CHECK_MSG (cut.size() < all.size() && first >= from - 1.0e-6 && first < from + 0.1,
+                   "the cut starts at " + juce::String (first) + ", the bar at " + juce::String (from));
+    }
 }
 
 LUTHIER_TEST (Jam, JM23_cycleJumpResyncs)
