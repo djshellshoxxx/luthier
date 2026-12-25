@@ -81,79 +81,191 @@ namespace
                    .replace ("'", "&apos;");
     }
 
-    /** The MusicXML note type for a duration in beats. */
-    juce::String noteTypeForBeats (double beats)
+    /** Divisions per quarter note: a high number keeps triplets and sixteenths exact in
+        integer arithmetic, which is what MusicXML wants. */
+    constexpr int kMusicXmlDivisions = 480;
+
+    /** One length in MusicXML: <duration>, what `beforeType` puts after it, and <type>. */
+    juce::String writtenLength (const GuitarProLength& length, const juce::String& beforeType)
     {
-        struct Entry { double beats; const char* name; };
+        juce::String text = "        <duration>" + juce::String (length.ticks * kMusicXmlDivisions / GuitarProRhythm::kTicksPerBeat)
+                              + "</duration>\n" + beforeType
+                              + "        <type>" + juce::String (length.name).toLowerCase() + "</type>\n";
 
-        static const Entry kTypes[] =
-        {
-            { 8.0,    "breve"   },
-            { 4.0,    "whole"   },
-            { 2.0,    "half"    },
-            { 1.0,    "quarter" },
-            { 0.5,    "eighth"  },
-            { 0.25,   "16th"    },
-            { 0.125,  "32nd"    },
-            { 0.0625, "64th"    }
-        };
-
-        // The longest type that is not longer than the note; dots are handled by
-        // the caller, which knows whether the remainder is worth notating.
-        for (const auto& entry : kTypes)
-            if (beats >= entry.beats * 0.99)
-                return entry.name;
-
-        return "64th";
-    }
-
-    /** How many dots a duration wants, given its base type. */
-    int dotsForBeats (double beats)
-    {
-        const auto base = noteTypeForBeats (beats);
-
-        struct Entry { const char* name; double beats; };
-
-        static const Entry kBeats[] =
-        {
-            { "breve", 8.0 }, { "whole", 4.0 }, { "half", 2.0 }, { "quarter", 1.0 },
-            { "eighth", 0.5 }, { "16th", 0.25 }, { "32nd", 0.125 }, { "64th", 0.0625 }
-        };
-
-        double baseBeats = 0.0625;
-
-        for (const auto& entry : kBeats)
-            if (base == entry.name)
-                baseBeats = entry.beats;
-
-        if (beats >= baseBeats * 1.75 * 0.99)
-            return 2;
-
-        if (beats >= baseBeats * 1.5 * 0.99)
-            return 1;
-
-        return 0;
-    }
-
-    /** The measures of a track that fall inside the requested range. */
-    /** <type>, dots and, for a triplet's length, how it is squeezed. */
-    juce::String writtenTypeForBeats (double beats)
-    {
-        const auto lengths = GuitarProRhythm::split (juce::roundToInt (juce::jlimit (0.0, 64.0, beats) * GuitarProRhythm::kTicksPerBeat));
-
-        if (lengths.size() == 1 && lengths[0].triplet
-              && std::abs (beats * GuitarProRhythm::kTicksPerBeat - lengths[0].ticks) < 0.1)
-            return "        <type>" + juce::String (lengths[0].name).toLowerCase() + "</type>\n"
-                   "        <time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>\n";
-
-        juce::String text = "        <type>" + noteTypeForBeats (beats) + "</type>\n";
-
-        for (int dot = 0; dot < dotsForBeats (beats); ++dot)
+        for (int dot = 0; dot < length.dots; ++dot)
             text << "        <dot/>\n";
+
+        if (length.triplet)
+            text << "        <time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>\n";
 
         return text;
     }
 
+    /** One <note>. `begins`: it is struck here, and says how; otherwise it goes on from
+        the note before it. `goesOn`: the next note goes on from this one. */
+    void writeMusicXmlNote (juce::String& xml, const ScoreNote& note, const GuitarProLength& length, const juce::String& voiceTag,
+                            bool standardStaff, bool chordMember, bool begins, bool goesOn, bool graceTarget)
+    {
+        juce::String step;
+        int alter = 0, octave = 0;
+
+        // The standard staff writes a note an octave higher than it
+        // sounds, matching the clef's clef-octave-change above.
+        PerformanceScore::getMusicXmlPitch (standardStaff ? note.midiNote + 12 : note.midiNote,
+                                            step, alter, octave);
+
+        xml << "      <note>\n";
+
+        // Notes that start together are a chord.
+        if (chordMember)
+            xml << "        <chord/>\n";
+
+        xml << "        <pitch><step>" << step << "</step>";
+
+        if (alter != 0)
+            xml << "<alter>" << alter << "</alter>";
+
+        xml << "<octave>" << octave << "</octave></pitch>\n"
+            << writtenLength (length, juce::String (begins ? "" : "        <tie type=\"stop\"/>\n")
+                                                + (goesOn ? "        <tie type=\"start\"/>\n" : "") + voiceTag);
+
+        // ---- technical: string, fret, and the techniques ------------------
+        // The standard staff has no fret numbers to hang these on, so
+        // it skips the whole <technical> group (Task X: distinct from
+        // the ASCII/GP tab lane, which is where this detail belongs).
+        xml << "        <notations>\n";
+
+        if (! begins) xml << "          <tied type=\"stop\"/>\n";
+        if (goesOn)   xml << "          <tied type=\"start\"/>\n";
+
+        // What a note is played with is said once, where it is struck.
+        static const std::vector<ScoreTechnique> none;
+        const auto& techniques = begins ? note.techniques : none;
+
+        if (! standardStaff)
+        {
+            xml << "          <technical>\n"
+                // MusicXML numbers strings from 1 = the highest, as the
+                // score indexes them from 0 = the highest.
+                << "            <string>" << (note.stringIndex + 1)
+                << "</string>\n"
+                << "            <fret>" << note.fret << "</fret>\n";
+
+            for (const auto& technique : techniques)
+            {
+                switch (technique.type)
+                {
+                    case ScoreTechnique::Type::bend:
+                        xml << "            <bend><bend-alter>"
+                            << juce::String (technique.value, 2)
+                            << "</bend-alter></bend>\n";
+                        break;
+
+                    case ScoreTechnique::Type::bendRelease:
+                        xml << "            <bend><bend-alter>"
+                            << juce::String (technique.value, 2)
+                            << "</bend-alter><release/></bend>\n";
+                        break;
+
+                    case ScoreTechnique::Type::preBend:
+                        xml << "            <bend><bend-alter>"
+                            << juce::String (technique.value, 2)
+                            << "</bend-alter><pre-bend/></bend>\n";
+                        break;
+
+                    case ScoreTechnique::Type::hammerOn:
+                        xml << "            <hammer-on type=\"start\"/>\n";
+                        break;
+
+                    case ScoreTechnique::Type::pullOff:
+                        xml << "            <pull-off type=\"start\"/>\n";
+                        break;
+
+                    case ScoreTechnique::Type::palmMute:
+                        xml << "            <other-technical>palm-mute</other-technical>\n";
+                        break;
+
+                    case ScoreTechnique::Type::naturalHarmonic:
+                        xml << "            <harmonic><natural/></harmonic>\n";
+                        break;
+
+                    case ScoreTechnique::Type::artificialHarmonic:
+                    case ScoreTechnique::Type::pinchHarmonic:
+                    case ScoreTechnique::Type::tapHarmonic:
+                        xml << "            <harmonic><artificial/></harmonic>\n";
+                        break;
+
+                    case ScoreTechnique::Type::tap:
+                        xml << "            <tap/>\n";
+                        break;
+
+                    case ScoreTechnique::Type::deadNote:
+                        xml << "            <other-technical>dead-note</other-technical>\n";
+                        break;
+
+                    // auto-articulation.md 9 (FEAT-ASSIST): pick strokes.
+                    case ScoreTechnique::Type::pickStrokeUp:
+                        xml << "            <up-bow/>\n";
+                        break;
+
+                    case ScoreTechnique::Type::pickStrokeDown:
+                        xml << "            <down-bow/>\n";
+                        break;
+
+                    default:
+                        break;
+                }
+            }
+
+            xml << "          </technical>\n";
+        }
+
+        if (graceTarget)
+            xml << "          <slur type=\"stop\"/>\n";   // SPEC-SWEEP NE-9
+
+        for (const auto& technique : techniques)
+        {
+            switch (technique.type)
+            {
+                case ScoreTechnique::Type::slideUp:
+                case ScoreTechnique::Type::slideDown:
+                case ScoreTechnique::Type::slideShift:
+                    xml << "          <slide type=\"start\"/>\n";
+                    break;
+
+                case ScoreTechnique::Type::slideLegato:
+                    xml << "          <glissando type=\"start\"/>\n";
+                    break;
+
+                case ScoreTechnique::Type::vibrato:
+                    xml << "          <ornaments><wavy-line type=\"start\"/></ornaments>\n";
+                    break;
+
+                case ScoreTechnique::Type::trill:
+                    xml << "          <ornaments><trill-mark/></ornaments>\n";
+                    break;
+
+                case ScoreTechnique::Type::accent:
+                    xml << "          <articulations><accent/></articulations>\n";
+                    break;
+
+                case ScoreTechnique::Type::staccato:
+                    xml << "          <articulations><staccato/></articulations>\n";
+                    break;
+
+                case ScoreTechnique::Type::letRing:
+                    xml << "          <tied type=\"let-ring\"/>\n";
+                    break;
+
+                default:
+                    break;
+            }
+        }
+
+        xml << "        </notations>\n      </note>\n";
+    }
+
+    /** The measures of a track that fall inside the requested range. */
     void resolveRange (const PerformanceScore& score, const ScoreTrack& track,
                        const NotationExportOptions& options,
                        int& firstMeasure, int& lastMeasure)
@@ -290,11 +402,10 @@ juce::String NotationExporter::renderMusicXml (const PerformanceScore& score,
         << "  </part-list>\n"
         << "  <part id=\"P1\">\n";
 
-    // Divisions per quarter note. A high number keeps triplets and sixteenths
-    // exact in integer arithmetic, which is what MusicXML wants.
-    constexpr int divisions = 480;
-
-    juce::StringArray seenChords;
+    /*  Laid out as Guitar Pro's bars are: every voice fills its bar exactly, whatever
+        rings over the next note or the bar line. MusicXML has no positions either, so
+        a bar that holds too much moves every note after it. */
+    const auto bars = GuitarProRhythm::plan (track, firstMeasure, lastMeasure);
 
     for (int measureIndex = firstMeasure; measureIndex <= lastMeasure; ++measureIndex)
     {
@@ -308,7 +419,7 @@ juce::String NotationExporter::renderMusicXml (const PerformanceScore& score,
         if (measureIndex == firstMeasure)
         {
             xml << "      <attributes>\n"
-                << "        <divisions>" << divisions << "</divisions>\n"
+                << "        <divisions>" << kMusicXmlDivisions << "</divisions>\n"
                 << "        <key><fifths>0</fifths></key>\n"
                 << "        <time><beats>" << measure.timeSignatureNumerator
                 << "</beats><beat-type>" << measure.timeSignatureDenominator
@@ -374,8 +485,6 @@ juce::String NotationExporter::renderMusicXml (const PerformanceScore& score,
         {
             for (const auto& [beat, symbol] : measure.chordSymbols)
             {
-                juce::ignoreUnused (beat);
-
                 int rootAlter = 0;
                 juce::String rootStep = symbol.substring (0, 1);
 
@@ -391,71 +500,77 @@ juce::String NotationExporter::renderMusicXml (const PerformanceScore& score,
                     xml << "<root-alter>" << rootAlter << "</root-alter>";
 
                 xml << "</root>\n"
-                    << "        <kind text=\"" << escapeXml (symbol) << "\">other</kind>\n"
-                    << "      </harmony>\n";
+                    << "        <kind text=\"" << escapeXml (symbol) << "\">other</kind>\n";
 
-                seenChords.addIfNotAlreadyThere (symbol);
+                if (const int offset = juce::roundToInt (beat * kMusicXmlDivisions); offset > 0)
+                    xml << "        <offset>" << offset << "</offset>\n";
+
+                xml << "      </harmony>\n";
             }
         }
 
         // ---- notes -------------------------------------------------------------------
-        double writtenTo = 0.0;
+        const auto& bar = bars[(size_t) (measureIndex - firstMeasure)];
+        bool voiceWritten = false;
 
-        for (size_t voiceIndex = 0; voiceIndex < measure.voices.size(); ++voiceIndex)
+        for (size_t voiceIndex = 0; voiceIndex < bar.voices.size(); ++voiceIndex)
         {
-            const auto& voice = measure.voices[voiceIndex];
+            const auto& voice = bar.voices[voiceIndex];
 
-            if (voiceIndex > 0 && writtenTo > 0.0)
+            if (voice.empty() && voiceIndex > 0)
+                continue;
+
+            if (voiceWritten)   // the next voice restarts at the top of the measure
+                xml << "      <backup><duration>" << (bar.ticks * kMusicXmlDivisions / GuitarProRhythm::kTicksPerBeat)
+                    << "</duration></backup>\n";
+
+            voiceWritten = true;
+            const juce::String voiceTag = "        <voice>" + juce::String ((int) voiceIndex + 1) + "</voice>\n";
+            int position = 0;
+
+            const auto restUntil = [&] (int tick)
             {
-                // A second voice restarts at the top of the measure.
-                xml << "      <backup><duration>"
-                    << (int) std::round (writtenTo * divisions) << "</duration></backup>\n";
+                for (const auto& length : GuitarProRhythm::split (tick - position))
+                    xml << "      <note>\n        <rest/>\n" << writtenLength (length, voiceTag) << "      </note>\n";
 
-                writtenTo = 0.0;
-            }
+                position = juce::jmax (position, tick);
+            };
 
-            double graceBeats = 0.0;   // SPEC-SWEEP NE-9: the grace note before this one took this long
-
-            for (size_t noteIndex = 0; noteIndex < voice.notes.size(); ++noteIndex)
+            /*  SPEC-SWEEP NE-9 (notation-export 2.1): a very short note that a
+                hammer-on or pull-off on the same string follows straight away
+                is an ornament - written as a grace note slurred to its target,
+                which takes the grace's time. */
+            const auto isGrace = [&voice] (size_t i)
             {
-                const auto& noteAsPlayed = voice.notes[noteIndex];
+                const auto& struck = voice[i];
+                const auto& n = *struck.notes.front();
 
-                /*  SPEC-SWEEP NE-9 (notation-export 2.1): a very short note that a
-                    hammer-on or pull-off on the same string follows straight away
-                    is an ornament - written as a grace note slurred to its target,
-                    which takes the grace's time. */
-                const auto isGrace = [&voice] (size_t i)
+                if (i + 1 >= voice.size() || struck.notes.size() != 1 || struck.tiedIn || struck.tiedOut || n.durationBeats >= 0.25 - 1.0e-6)
+                    return false;
+
+                const auto& next = *voice[i + 1].notes.front();
+                return next.stringIndex == n.stringIndex
+                       && std::abs (next.startBeat - (n.startBeat + n.durationBeats)) < 1.0e-6
+                       && (next.hasTechnique (ScoreTechnique::Type::hammerOn)
+                             || next.hasTechnique (ScoreTechnique::Type::pullOff));
+            };
+
+            bool graceTarget = false;   // the grace before this note left it its time
+
+            for (size_t beatIndex = 0; beatIndex < voice.size(); ++beatIndex)
+            {
+                const auto& struck = voice[beatIndex];
+
+                if (! graceTarget)
+                    restUntil (struck.start);
+
+                if (isGrace (beatIndex))
                 {
-                    const auto& n = voice.notes[i];
-
-                    if (i + 1 >= voice.notes.size() || n.durationBeats >= 0.25 - 1.0e-6)
-                        return false;
-
-                    if (i > 0 && std::abs (voice.notes[i - 1].startBeat - n.startBeat) < 1.0e-6)
-                        return false;
-
-                    const auto& next = voice.notes[i + 1];
-                    return next.stringIndex == n.stringIndex
-                           && std::abs (next.startBeat - (n.startBeat + n.durationBeats)) < 1.0e-6
-                           && (next.hasTechnique (ScoreTechnique::Type::hammerOn)
-                                 || next.hasTechnique (ScoreTechnique::Type::pullOff));
-                };
-
-                if (isGrace (noteIndex))
-                {
-                    if (noteAsPlayed.startBeat > writtenTo + 1.0e-6)
-                    {
-                        const double restBeats = noteAsPlayed.startBeat - writtenTo;
-                        xml << "      <note>\n        <rest/>\n"
-                            << "        <duration>" << (int) std::round (restBeats * divisions) << "</duration>\n"
-                            << "        <voice>" << (voiceIndex + 1) << "</voice>\n"
-                            << writtenTypeForBeats (restBeats) << "      </note>\n";
-                        writtenTo = noteAsPlayed.startBeat;
-                    }
-
+                    const auto& ornament = *struck.notes.front();
                     juce::String graceStep;
                     int graceAlter = 0, graceOctave = 0;
-                    PerformanceScore::getMusicXmlPitch (noteAsPlayed.midiNote, graceStep, graceAlter, graceOctave);
+                    PerformanceScore::getMusicXmlPitch (standardStaff ? ornament.midiNote + 12 : ornament.midiNote,
+                                                        graceStep, graceAlter, graceOctave);
 
                     xml << "      <note>\n        <grace slash=\"yes\"/>\n"
                         << "        <pitch><step>" << graceStep << "</step>";
@@ -464,215 +579,47 @@ juce::String NotationExporter::renderMusicXml (const PerformanceScore& score,
                         xml << "<alter>" << graceAlter << "</alter>";
 
                     xml << "<octave>" << graceOctave << "</octave></pitch>\n"
-                        << "        <voice>" << (voiceIndex + 1) << "</voice>\n"
+                        << voiceTag
                         << "        <type>16th</type>\n"
-                        << "        <notations>\n          <technical>\n"
-                        << "            <string>" << (noteAsPlayed.stringIndex + 1) << "</string>\n"
-                        << "            <fret>" << noteAsPlayed.fret << "</fret>\n"
-                        << "          </technical>\n"
-                        << "          <slur type=\"start\"/>\n"
+                        << "        <notations>\n";
+
+                    if (! standardStaff)
+                        xml << "          <technical>\n"
+                            << "            <string>" << (ornament.stringIndex + 1) << "</string>\n"
+                            << "            <fret>" << ornament.fret << "</fret>\n"
+                            << "          </technical>\n";
+
+                    xml << "          <slur type=\"start\"/>\n"
                         << "        </notations>\n      </note>\n";
 
-                    graceBeats = noteAsPlayed.durationBeats;
+                    graceTarget = true;   // `position` stays: the target starts where the grace did
                     continue;
                 }
-
-                // The grace's target starts where the grace did and lasts as long as both.
-                auto note = noteAsPlayed;
-                const bool graceTarget = graceBeats > 0.0;
-
-                if (graceTarget)
-                {
-                    note.startBeat -= graceBeats;
-                    note.durationBeats += graceBeats;
-                    graceBeats = 0.0;
-                }
-
-                // A rest, where the voice is silent before this note.
-                if (note.startBeat > writtenTo + 1.0e-6)
-                {
-                    const double restBeats = note.startBeat - writtenTo;
-
-                    xml << "      <note>\n"
-                        << "        <rest/>\n"
-                        << "        <duration>" << (int) std::round (restBeats * divisions)
-                        << "</duration>\n"
-                        << "        <voice>" << (voiceIndex + 1) << "</voice>\n"
-                        << writtenTypeForBeats (restBeats)
-                        << "      </note>\n";
-
-                    writtenTo = note.startBeat;
-                }
-
-                // Notes that start together are a chord.
-                const bool isChordMember = noteIndex > 0 && ! graceTarget
-                    && std::abs (voice.notes[noteIndex - 1].startBeat - noteAsPlayed.startBeat) < 1.0e-6;
-
-                juce::String step;
-                int alter = 0, octave = 0;
-
-                // The standard staff writes a note an octave higher than it
-                // sounds, matching the clef's clef-octave-change above.
-                PerformanceScore::getMusicXmlPitch (standardStaff ? note.midiNote + 12 : note.midiNote,
-                                                    step, alter, octave);
-
-                xml << "      <note>\n";
-
-                if (isChordMember)
-                    xml << "        <chord/>\n";
-
-                xml << "        <pitch><step>" << step << "</step>";
-
-                if (alter != 0)
-                    xml << "<alter>" << alter << "</alter>";
-
-                xml << "<octave>" << octave << "</octave></pitch>\n"
-                    << "        <duration>" << (int) std::round (note.durationBeats * divisions)
-                    << "</duration>\n"
-                    << "        <voice>" << (voiceIndex + 1) << "</voice>\n"
-                    << writtenTypeForBeats (note.durationBeats);
-
-                // ---- technical: string, fret, and the techniques ------------------
-                // The standard staff has no fret numbers to hang these on, so
-                // it skips the whole <technical> group (Task X: distinct from
-                // the ASCII/GP tab lane, which is where this detail belongs).
-                xml << "        <notations>\n";
-
-                if (! standardStaff)
-                {
-                    xml << "          <technical>\n"
-                        // MusicXML numbers strings from 1 = the highest, as the
-                        // score indexes them from 0 = the highest.
-                        << "            <string>" << (note.stringIndex + 1)
-                        << "</string>\n"
-                        << "            <fret>" << note.fret << "</fret>\n";
-
-                    for (const auto& technique : note.techniques)
-                    {
-                        switch (technique.type)
-                        {
-                            case ScoreTechnique::Type::bend:
-                                xml << "            <bend><bend-alter>"
-                                    << juce::String (technique.value, 2)
-                                    << "</bend-alter></bend>\n";
-                                break;
-
-                            case ScoreTechnique::Type::bendRelease:
-                                xml << "            <bend><bend-alter>"
-                                    << juce::String (technique.value, 2)
-                                    << "</bend-alter><release/></bend>\n";
-                                break;
-
-                            case ScoreTechnique::Type::preBend:
-                                xml << "            <bend><bend-alter>"
-                                    << juce::String (technique.value, 2)
-                                    << "</bend-alter><pre-bend/></bend>\n";
-                                break;
-
-                            case ScoreTechnique::Type::hammerOn:
-                                xml << "            <hammer-on type=\"start\"/>\n";
-                                break;
-
-                            case ScoreTechnique::Type::pullOff:
-                                xml << "            <pull-off type=\"start\"/>\n";
-                                break;
-
-                            case ScoreTechnique::Type::palmMute:
-                                xml << "            <other-technical>palm-mute</other-technical>\n";
-                                break;
-
-                            case ScoreTechnique::Type::naturalHarmonic:
-                                xml << "            <harmonic><natural/></harmonic>\n";
-                                break;
-
-                            case ScoreTechnique::Type::artificialHarmonic:
-                            case ScoreTechnique::Type::pinchHarmonic:
-                            case ScoreTechnique::Type::tapHarmonic:
-                                xml << "            <harmonic><artificial/></harmonic>\n";
-                                break;
-
-                            case ScoreTechnique::Type::tap:
-                                xml << "            <tap/>\n";
-                                break;
-
-                            case ScoreTechnique::Type::deadNote:
-                                xml << "            <other-technical>dead-note</other-technical>\n";
-                                break;
-
-                            // auto-articulation.md 9 (FEAT-ASSIST): pick strokes.
-                            case ScoreTechnique::Type::pickStrokeUp:
-                                xml << "            <up-bow/>\n";
-                                break;
-
-                            case ScoreTechnique::Type::pickStrokeDown:
-                                xml << "            <down-bow/>\n";
-                                break;
-
-                            default:
-                                break;
-                        }
-                    }
-
-                    xml << "          </technical>\n";
-                }
-
-                if (graceTarget)
-                    xml << "          <slur type=\"stop\"/>\n";   // SPEC-SWEEP NE-9
-
-                for (const auto& technique : note.techniques)
-                {
-                    switch (technique.type)
-                    {
-                        case ScoreTechnique::Type::slideUp:
-                        case ScoreTechnique::Type::slideDown:
-                        case ScoreTechnique::Type::slideShift:
-                            xml << "          <slide type=\"start\"/>\n";
-                            break;
-
-                        case ScoreTechnique::Type::slideLegato:
-                            xml << "          <glissando type=\"start\"/>\n";
-                            break;
-
-                        case ScoreTechnique::Type::vibrato:
-                            xml << "          <ornaments><wavy-line type=\"start\"/></ornaments>\n";
-                            break;
-
-                        case ScoreTechnique::Type::trill:
-                            xml << "          <ornaments><trill-mark/></ornaments>\n";
-                            break;
-
-                        case ScoreTechnique::Type::accent:
-                            xml << "          <articulations><accent/></articulations>\n";
-                            break;
-
-                        case ScoreTechnique::Type::staccato:
-                            xml << "          <articulations><staccato/></articulations>\n";
-                            break;
-
-                        default:
-                            break;
-                    }
-                }
-
-                xml << "        </notations>\n";
 
                 /*  notation-export 2.1: MusicXML has no whammy element, so a
                     whammy event is written as a text direction. That is the
                     documented round-trip loss for this format - the information
                     survives for a human reader, not for a parser. */
-                if (const auto* whammy = note.findTechnique (ScoreTechnique::Type::whammy))
-                    xml << "      </note>\n"
-                        << "      <direction placement=\"below\"><direction-type><words>"
-                        << "whammy " << juce::String (whammy->value, 2) << " st"
-                        << "</words></direction-type></direction>\n"
-                        << "      <note><rest/><duration>0</duration><voice>"
-                        << (voiceIndex + 1) << "</voice>\n";
+                if (! struck.tiedIn)
+                    for (const auto* note : struck.notes)
+                        if (const auto* whammy = note->findTechnique (ScoreTechnique::Type::whammy))
+                            xml << "      <direction placement=\"below\"><direction-type><words>"
+                                << "whammy " << juce::String (whammy->value, 2) << " st"
+                                << "</words></direction-type></direction>\n";
 
-                xml << "      </note>\n";
+                const auto lengths = GuitarProRhythm::split (struck.end - position);
+                position = struck.end;
 
-                if (! isChordMember)
-                    writtenTo = note.startBeat + note.durationBeats;
+                for (size_t piece = 0; piece < lengths.size(); ++piece)
+                    for (size_t noteIndex = 0; noteIndex < struck.notes.size(); ++noteIndex)
+                        writeMusicXmlNote (xml, *struck.notes[noteIndex], lengths[piece], voiceTag, standardStaff, noteIndex > 0,
+                                           piece == 0 && ! struck.tiedIn, piece + 1 < lengths.size() || struck.tiedOut,
+                                           graceTarget && piece == 0);
+
+                graceTarget = false;
             }
+
+            restUntil (bar.ticks);
         }
 
         xml << "    </measure>\n";
@@ -2090,8 +2037,8 @@ bool NotationImporter::readMusicXml (const juce::String& text, PerformanceScore&
 
     for (auto* measure : part->getChildWithTagNameIterator ("measure"))
     {
-        /*  A bar is as long as its metre says, whatever its notes add up to: this
-            writer lets a note ring past the bar line. One marked implicit has the
+        /*  A bar is as long as its metre says, whatever its notes add up to: older
+            exports let a note ring past the bar line. One marked implicit has the
             length of what is in it, and at the start of the piece it is a pickup,
             which ends on the first bar line. */
         const bool implicit = measure->getStringAttribute ("implicit") == "yes"
@@ -2236,7 +2183,8 @@ bool NotationImporter::readMusicXml (const juce::String& text, PerformanceScore&
             if (tieStop)
             {
                 auto& o = openNotes[(size_t) stringIndex];
-                if (o.open && std::abs (o.end - startBeat) < 1.0e-3)
+                // Ends at the tie or, being shorter than the least length read, past it.
+                if (o.open && o.end > startBeat - 1.0e-3)
                 {
                     o.end = startBeat + juce::jmax (0.0625, soundingBeats);
                     if (! isChord)
@@ -2283,7 +2231,43 @@ bool NotationImporter::readMusicXml (const juce::String& text, PerformanceScore&
                             { harmonic->getChildByName ("natural") != nullptr
                                 ? ScoreTechnique::Type::naturalHarmonic
                                 : ScoreTechnique::Type::artificialHarmonic });
+
+                    if (technical->getChildByName ("up-bow") != nullptr)
+                        destination.addTechnique (stringIndex, { ScoreTechnique::Type::pickStrokeUp });
+
+                    if (technical->getChildByName ("down-bow") != nullptr)
+                        destination.addTechnique (stringIndex, { ScoreTechnique::Type::pickStrokeDown });
+
+                    for (auto* other : technical->getChildWithTagNameIterator ("other-technical"))   // as the writer names them
+                    {
+                        const auto name = other->getAllSubText().trim();
+
+                        if (name == "palm-mute")      destination.addTechnique (stringIndex, { ScoreTechnique::Type::palmMute });
+                        else if (name == "dead-note") destination.addTechnique (stringIndex, { ScoreTechnique::Type::deadNote });
+                    }
                 }
+
+                for (auto* ornaments : notations->getChildWithTagNameIterator ("ornaments"))
+                {
+                    if (ornaments->getChildByName ("wavy-line") != nullptr)
+                        destination.addTechnique (stringIndex, { ScoreTechnique::Type::vibrato });
+
+                    if (ornaments->getChildByName ("trill-mark") != nullptr)
+                        destination.addTechnique (stringIndex, { ScoreTechnique::Type::trill });
+                }
+
+                for (auto* articulations : notations->getChildWithTagNameIterator ("articulations"))
+                {
+                    if (articulations->getChildByName ("accent") != nullptr)
+                        destination.addTechnique (stringIndex, { ScoreTechnique::Type::accent });
+
+                    if (articulations->getChildByName ("staccato") != nullptr)
+                        destination.addTechnique (stringIndex, { ScoreTechnique::Type::staccato });
+                }
+
+                for (auto* tied : notations->getChildWithTagNameIterator ("tied"))
+                    if (tied->getStringAttribute ("type") == "let-ring")
+                        destination.addTechnique (stringIndex, { ScoreTechnique::Type::letRing });
 
                 if (notations->getChildByName ("slide") != nullptr)
                     destination.addTechnique (stringIndex, { ScoreTechnique::Type::slideShift });

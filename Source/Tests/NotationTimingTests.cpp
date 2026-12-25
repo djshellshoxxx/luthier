@@ -9,6 +9,7 @@
 #include "../Notation/NotationExport.h"
 
 #include <algorithm>
+#include <map>
 
 using namespace luthier;
 using namespace luthier::tests;
@@ -225,6 +226,66 @@ LUTHIER_TEST (NotationTiming, aNoteOverTheBarLineMovesNoMusicXmlBar)
     NotationImporter importer;
     CHECK (importer.readMusicXml (exporter.renderMusicXml (score), back));
     checkPlaced (ctx, back, { { 3, 2.5 }, { 6, 2 }, { 8, 1 } }, "over the bar line");
+}
+
+/*  MusicXML has no positions: a voice that adds up to more than its bar moves every note
+    after it, and MuseScore calls the file corrupt. */
+LUTHIER_TEST (NotationTiming, everyMusicXmlVoiceFillsItsBar)
+{
+    using Type = ScoreTechnique::Type;
+    std::vector<Played> ringing, chords;
+
+    // Struck one after another and left to ring, over each other and over the bar line.
+    for (int i = 0; i < 20; ++i)
+        ringing.push_back ({ i % 6, 2 + i / 6, i * 0.4, i * 0.4 + 1.7, {} });
+
+    for (int i = 0; i < 3; ++i)
+        for (int s = 0; s < 4; ++s)
+            chords.push_back ({ s, 2, i * 2.5, i * 2.5 + 2.5 - 0.3 * s, { { s == 0 ? Type::letRing : Type::palmMute, 0.0 } } });
+
+    for (const auto* take : { &ringing, &chords })
+    {
+        PerformanceScore score, back;
+        capture (score, *take, 12.0);
+        const auto xml = NotationExporter().renderMusicXml (score);
+        const auto root = juce::parseXML (xml);
+        CHECK (root != nullptr);
+
+        for (auto* measure : root->getChildByName ("part")->getChildWithTagNameIterator ("measure"))
+        {
+            std::map<int, int> filled;
+            int at = 0;
+
+            for (auto* element : measure->getChildIterator())
+            {
+                const int length = element->getChildElementAllSubText ("duration", "0").getIntValue();
+
+                if (element->hasTagName ("backup"))
+                    at -= length;
+                else if (element->hasTagName ("note") && element->getChildByName ("chord") == nullptr)
+                    filled[element->getChildElementAllSubText ("voice", "0").getIntValue()] = at += length;
+            }
+
+            CHECK (! filled.empty());
+
+            for (const auto& [voice, length] : filled)
+                CHECK_MSG (length == 4 * 480, "bar " + measure->getStringAttribute ("number") + ", voice " + juce::String (voice)
+                                                + " holds " + juce::String (length / 480.0, 3) + " beats of 4");
+        }
+
+        NotationImporter importer;
+        CHECK_MSG (importer.readMusicXml (xml, back), importer.getLastError());
+        const auto got = placed (back);
+        CHECK_MSG (got.size() == take->size(), juce::String ((int) got.size()) + " notes back of " + juce::String ((int) take->size()));
+
+        for (const auto& want : *take)
+            CHECK_MSG (std::any_of (got.begin(), got.end(), [&want] (const Placed& p)
+                       {
+                           return p.note->stringIndex == want.string && p.note->fret == want.fret && std::abs (p.beat - want.start) <= 1.0 / 96.0 + 1.0e-9
+                                    && std::all_of (want.techniques.begin(), want.techniques.end(), [&p] (const ScoreTechnique& t) { return p.note->hasTechnique (t.type); });
+                       }),
+                       "string " + juce::String (want.string) + " fret " + juce::String (want.fret) + " at " + juce::String (want.start, 3) + " is lost or moved");
+    }
 }
 
 /*  A triplet is named as one: a reader that goes by <type> has nothing else. */

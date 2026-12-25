@@ -40,6 +40,12 @@ Entries marked **sound** change what existing presets or sessions play.
 - Guitar Pro export keeps dotted and triplet rhythm, ties, techniques and capo, and its
   import reads tuplets, ties, grace notes, capo, tempo and the pickup bar. A key change in
   MusicXML no longer resets the metre.
+- MusicXML export fills every bar exactly: a note that rings over the next one or over the
+  bar line is cut or tied instead of moving what follows. Chord symbols stand on their beat,
+  and palm mute, dead note, vibrato, trill, accent, staccato, pick strokes and let ring are
+  read back.
+- A layer's Undo and Redo trade the takes while the audio thread is kept out, and no longer
+  copy the whole loop.
 - A failed export keeps the old file.
 
 ## 0.1.0-beta3 (2026-11-25, source `3078f78b`)
