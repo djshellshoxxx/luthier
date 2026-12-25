@@ -188,6 +188,7 @@ void AmpEngine::updateVoicing() noexcept
 
 void AmpEngine::updateFilters() noexcept
 {
+    ++filterDesigns;
     toneStack.setControls (bassNorm, midNorm, trebleNorm);
     updateBeyondStock();
 
@@ -228,6 +229,8 @@ void AmpEngine::updateFilters() noexcept
 
 void AmpEngine::updateBeyondStock() noexcept
 {
+    ++filterDesigns;
+
     // 18 dB per unit of travel past the end: the advanced limits (-0.5, 1.5)
     // are 9 dB of extra cut or boost, on top of the stack's own extreme.
     auto beyondDb = [] (double v) { return 18.0 * (v > 1.0 ? v - 1.0 : (v < 0.0 ? v : 0.0)); };
@@ -241,14 +244,67 @@ void AmpEngine::updateBeyondStock() noexcept
 //  Setters take the advanced ranges (advanced-ranges.md 3.1); the stock range
 //  is 0-1 and the knob's own travel. Clamped to the advanced limits so a
 //  malformed value still cannot reach the DSP.
-void AmpEngine::setGain (double n) noexcept      { gainNorm = juce::jlimit (0.0, 2.0, n); gainSmooth.setTarget (gainNorm); updateFilters(); }
+//
+//  The host bridge sends every control on every block, so a value that has not
+//  moved returns before the filters are designed again. Anything else they
+//  depend on (rate, voicing) calls updateFilters() itself.
+void AmpEngine::setGain (double n) noexcept
+{
+    n = juce::jlimit (0.0, 2.0, n);
+    gainSmooth.setTarget (n);
+
+    if (n == gainNorm)
+        return;
+
+    gainNorm = n;
+    updateFilters();
+}
+
 void AmpEngine::setMaster (double n) noexcept    { masterNorm = juce::jlimit (0.0, 2.0, n); masterSmooth.setTarget (masterNorm); }
-void AmpEngine::setBass (double n) noexcept      { bassNorm = juce::jlimit (-0.5, 1.5, n); toneStack.setControls (bassNorm, midNorm, trebleNorm); updateBeyondStock(); }
-void AmpEngine::setMid (double n) noexcept       { midNorm = juce::jlimit (-0.5, 1.5, n); toneStack.setControls (bassNorm, midNorm, trebleNorm); updateBeyondStock(); }
-void AmpEngine::setTreble (double n) noexcept    { trebleNorm = juce::jlimit (-0.5, 1.5, n); toneStack.setControls (bassNorm, midNorm, trebleNorm); updateBeyondStock(); }
-void AmpEngine::setPresence (double n) noexcept  { presenceNorm = juce::jlimit (0.0, 2.0, n); updateFilters(); }
-void AmpEngine::setBrightSwitch (bool on) noexcept { brightSwitch = on; updateFilters(); }
-void AmpEngine::setMidBoost (bool on) noexcept   { midBoost = on; updateFilters(); }
+void AmpEngine::setBass (double n) noexcept      { setToneControl (bassNorm, n); }
+void AmpEngine::setMid (double n) noexcept       { setToneControl (midNorm, n); }
+void AmpEngine::setTreble (double n) noexcept    { setToneControl (trebleNorm, n); }
+
+void AmpEngine::setToneControl (double& control, double n) noexcept
+{
+    n = juce::jlimit (-0.5, 1.5, n);
+
+    if (n == control)
+        return;
+
+    control = n;
+    toneStack.setControls (bassNorm, midNorm, trebleNorm);
+    updateBeyondStock();
+}
+
+void AmpEngine::setPresence (double n) noexcept
+{
+    n = juce::jlimit (0.0, 2.0, n);
+
+    if (n == presenceNorm)
+        return;
+
+    presenceNorm = n;
+    updateFilters();
+}
+
+void AmpEngine::setBrightSwitch (bool on) noexcept
+{
+    if (on == brightSwitch)
+        return;
+
+    brightSwitch = on;
+    updateFilters();
+}
+
+void AmpEngine::setMidBoost (bool on) noexcept
+{
+    if (on == midBoost)
+        return;
+
+    midBoost = on;
+    updateFilters();
+}
 
 void AmpEngine::setStandby (bool on) noexcept
 {
