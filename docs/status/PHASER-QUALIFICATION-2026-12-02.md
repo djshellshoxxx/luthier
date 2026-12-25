@@ -66,6 +66,19 @@ In three full runs of the original frequency-response, THD and CPU probe, 28 of 
 
 The full five-rate soak again rendered 842,940,000 stereo frames with finite output and zero counted allocations. All 19 phaser and prepared-memory tests passed 55,063 checks. The recorded timing misses keep the CPU criterion open. The DAW, hardware listening and bypass-click checks also remain open.
 
+## Tiled rendering (2026-12-24)
+
+The two channels and four all-pass stages are now computed as vector lanes over short tiles instead of one sample at a time. The preceding revision and this one were timed on the same host, interleaved, with 60 runs of the CPU probe for each build and oscillator phase:
+
+| Compiler | Phase | Median before | Median after | Below 0.4% before | Below 0.4% after | Slowest after |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| GCC | 0° | 0.3580% | 0.2851% | 52/60 | 60/60 | 0.3376% |
+| GCC | 180° | 0.3766% | 0.2974% | 42/60 | 60/60 | 0.3408% |
+| Clang | 0° | 0.2316% | 0.1784% | 60/60 | 60/60 | 0.2624% |
+| Clang | 180° | 0.2469% | 0.1827% | 59/60 | 60/60 | 0.3012% |
+
+The production CPU probe passed 10 of 10 trials, from 0.205% to 0.243%, and the maximum harmonic distortion stayed at 0.02833%. The threshold is unchanged. The five-rate soak was not repeated for this revision, and these timings cover one Linux host. The bypass-click criterion and the DAW and listening checks remain open.
+
 ## Reproduce the production measurements
 
 From the repository root on Linux, use the pinned JUCE checkout in `ThirdParty/JUCE`, Bash, Python 3 and GCC with C++17 support. If JUCE is missing, fetch the version used by the project.

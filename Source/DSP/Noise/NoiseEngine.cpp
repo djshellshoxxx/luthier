@@ -64,7 +64,8 @@ void NoiseGenerator::start (const NoiseEvent& e, const std::vector<float>& textu
     event = e;
     active = true;
     releasing = false;
-    heldOpen = e.burstHz > 0.0;       // buzz holds until its contact ends
+    heldOpen = e.sustained;       // buzz holds until its contact ends
+    samplesSinceUpdate = 0;
     sustainLevel = 1.0;
 
     table = textureTable.empty() ? nullptr : textureTable.data();
@@ -97,6 +98,7 @@ void NoiseGenerator::start (const NoiseEvent& e, const std::vector<float>& textu
 void NoiseGenerator::setSustainLevel (double newLevel) noexcept
 {
     sustainLevel = juce::jlimit (0.0, 4.0, newLevel);
+    samplesSinceUpdate = 0;
 }
 
 void NoiseGenerator::release() noexcept
@@ -108,6 +110,9 @@ double NoiseGenerator::process() noexcept
 {
     if (! active)
         return 0.0;
+
+    if (heldOpen && ++samplesSinceUpdate > (int) (kOrphanSeconds * sr))
+        release();
 
     // ---- envelope -----------------------------------------------------------------
     if (sampleIndex < attackSamples)
@@ -292,7 +297,7 @@ int NoiseEngine::getActiveCount (NoiseClass c) const noexcept
 {
     int n = 0;
 
-    for (int i = 0; i < getPoolLimit (c); ++i)
+    for (int i = 0; i < kPoolSizes[(size_t) c]; ++i)
         if (pools[(size_t) c][(size_t) i].isActive())
             ++n;
 
@@ -301,7 +306,7 @@ int NoiseEngine::getActiveCount (NoiseClass c) const noexcept
 
 NoiseGenerator* NoiseEngine::getGenerator (NoiseClass c, int index) noexcept
 {
-    if (! juce::isPositiveAndBelow (index, getPoolLimit (c)))
+    if (! juce::isPositiveAndBelow (index, kPoolSizes[(size_t) c]))
         return nullptr;
 
     return &pools[(size_t) c][(size_t) index];

@@ -263,6 +263,8 @@ private:
     Verbosity verbosity = Verbosity::standard;
     juce::String fontOverride;
 
+    void applySavedShortcuts (const juce::DynamicObject& saved);
+
     std::vector<ShortcutBinding> shortcuts;
 };
 

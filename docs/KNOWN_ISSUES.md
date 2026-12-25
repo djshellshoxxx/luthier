@@ -18,15 +18,15 @@ describes an earlier candidate, not the published release.
 These are deliberate simplifications, not defects. Each is a place where the model
 stops short of the physics, and each is audible if you go looking for it.
 
-**The body does not load the string.** On a real acoustic the top and the string
-exchange energy in both directions, which shifts the string's decay and can produce
-a wolf note. Here the coupling is one-way: the string drives the body, the body
-does not drive the string. The audible consequence is that a big acoustic body
-sustains slightly *more* evenly than the real instrument would.
+**The body loads the string through a small bank of modes.** The strings drive the
+bridge and the body's strongest modes push back, so decay, wolf notes and
+sympathetic ring through the body are modelled. The bank holds at most 16 modes, so
+weak or closely spaced resonances of a real top are not all there.
 
-**The pickup does not damp the string.** Magnetic pull shortens sustain on a real
-guitar, which is why a pickup set very high sounds choked. Pickup height here
-changes gain and brightness but not decay.
+**The pickup pulls on the string by a formula, not by a field.** Pickups set close
+shorten the sustain and flatten the note, as the square of their proximity. The pull
+is one figure for the whole guitar: it does not depend on the string's gauge, and
+it does not produce the double-pitched beating of a badly over-set pickup.
 
 **Dispersion is bounded.** The all-pass cascade produces the right direction and a
 realistic magnitude for guitar-range stiffness, but it cannot reach the extreme

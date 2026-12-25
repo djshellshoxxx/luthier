@@ -134,7 +134,9 @@ void LuthierAudioProcessor::setJamRhythmKitLinked (bool linked)
 void LuthierAudioProcessor::onJamTimeline (const TuneTimeline& timeline)
 {
     // 3.3: the tune's chord map, with each section's optional jam hint (11).
+    // and which of them bring a bass line of their own.
     std::vector<JamSectionHint> hints;
+    std::vector<bool> hasBass;
     const auto& tune = tuneSession.getTune();
 
     for (int i = 0; i < tune.getNumSections(); ++i)
@@ -153,9 +155,11 @@ void LuthierAudioProcessor::onJamTimeline (const TuneTimeline& timeline)
         }
 
         hints.push_back (hint);
+        hasBass.push_back (tune.getSection (i) != nullptr && tune.getSection (i)->bass.mode != BassMode::off);
     }
 
-    auto map = JamChordMap::fromTimeline (timeline, tunePlayer.isLooping(), hints);
+    jamTuneHasBass.store (std::find (hasBass.begin(), hasBass.end(), true) != hasBass.end(), std::memory_order_relaxed);
+    auto map = JamChordMap::fromTimeline (timeline, tunePlayer.isLooping(), hints, hasBass);
 
     if (map->truncated)
         ErrorLog::write (ErrorLog::Severity::warn, "Jam", "JAM_CHORD_MAP_TRUNCATED",
@@ -167,6 +171,9 @@ void LuthierAudioProcessor::onJamTimeline (const TuneTimeline& timeline)
 void LuthierAudioProcessor::serviceJam()
 {
     jam.collectGarbage();
+
+    // 3.3: the Loop button only tells the player; the band's chords wrap with it.
+    jam.setChordMapLooping (tunePlayer.isLooping());
 
     // 10: jam_fill_now resets itself once it has risen.
     if (parameterOn (apvts, ParamIDs::jamFillNow))
@@ -203,16 +210,6 @@ void LuthierAudioProcessor::serviceJam()
             if (kit >= 0)
                 applyGenreKit (kit);
         }
-    }
-
-    // 11: whether the playing section has a bass line.
-    {
-        bool hasBass = false;
-
-        if (const auto* section = tuneSession.getTune().getSection (juce::jmax (0, tunePlayer.getPlayingSection())))
-            hasBass = section->bass.mode != BassMode::off;
-
-        jamTuneHasBass.store (hasBass, std::memory_order_relaxed);
     }
 }
 

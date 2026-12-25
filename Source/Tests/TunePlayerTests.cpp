@@ -109,7 +109,7 @@ namespace
         explicit Harness (const Tune& tune)
         {
             player.prepare (kSr, 512);
-            player.setTimeline (timelineOf (tune), tune.meta.tempoBpm, tune.getBeatsPerBar());
+            player.setTimeline (timelineOf (tune), tune.meta.tempoBpm, tune.getBeatsPerBar(), tune.getClickBeats());
         }
 
         void run (juce::int64 samples, int blockSize,
@@ -601,6 +601,32 @@ LUTHIER_TEST (TunePlayer, aCountInWaitsABarAndClicksIt)
     }
 }
 
+// A bar of 7/8 is three and a half quarter notes: a click per eighth, and an
+// accent on every bar line, in the count-in and in the tune.
+LUTHIER_TEST (TunePlayer, eighthNoteMetersClickTheirOwnBeats)
+{
+    for (const int beats : { 6, 7 })
+    {
+        auto tune = makeTune();
+        tune.meta.timeSigNumerator = beats;
+        tune.meta.timeSigDenominator = 8;
+
+        Harness h (tune);
+        h.player.setCountInBars (1);
+        h.player.setMetronome (true);
+        h.player.play();
+        h.run (kBeat / 2 * beats * 3, 441);
+
+        CHECK_MSG ((int) h.clicks.size() == beats * 3, juce::String ((int) h.clicks.size()) + " clicks in three bars");
+
+        for (size_t i = 0; i < h.clicks.size(); ++i)
+        {
+            CHECK (h.clicks[i].sample == (juce::int64) i * kBeat / 2);
+            CHECK (h.clicks[i].downbeat == ((int) i % beats == 0));
+        }
+    }
+}
+
 LUTHIER_TEST (TunePlayer, theMetronomeClicksTheTunesBeats)
 {
     const auto tune = makeTune();
@@ -649,6 +675,29 @@ LUTHIER_TEST (TunePlayer, rhythmChangesArriveForTheMessageThread)
     h.run (kBeat * 5, 512);
     CHECK (h.player.takePendingRhythmChange (change));
     CHECK (change.sectionIndex == 0);
+}
+
+LUTHIER_TEST (TunePlayer, pauseKeepsThePassTheLineWasImprovisedFor)
+{
+    auto tune = makeTune();
+    tune.arrangement.sections[0].melody->source = MelodySource::improvise;
+    tune.arrangement.sections[0].melody->notes.clear();
+
+    Harness h (tune);
+    h.player.setLoop (true);
+    h.player.play();
+    h.run (512, 512);
+    CHECK (h.player.getImprovisedPass() == 0);
+    h.player.setNextPassTimeline (timelineOf (tune, 1), 1);
+    h.run (kBeat * 36, 512);
+    CHECK (h.player.getImprovisedPass() == 1);
+
+    h.player.pause();
+    h.run (1024, 512);
+    CHECK (h.player.getImprovisedPass() == 1);
+    h.player.play();
+    h.run (1024, 512);
+    CHECK_MSG (h.player.getImprovisedPass() == 1, "Freeze would store a line nobody heard");
 }
 
 LUTHIER_TEST (TunePlayer, anImprovisedTuneGetsAPrebuiltTimelineEachPass)

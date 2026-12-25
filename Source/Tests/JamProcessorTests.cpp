@@ -801,6 +801,79 @@ LUTHIER_TEST (JamPlugin, JM43_theTunesBassPlaysThroughTheJamBass)
     }
 }
 
+/*  11: a verse without a bass line and a chorus with one take turns. The band's
+    bassist and the tune's line change places on the downbeat itself. */
+LUTHIER_TEST (JamPlugin, theBassChangesHandsOnTheDownbeat)
+{
+    constexpr int kBars = 8;   // even bars verse, odd bars chorus
+    struct Played { std::array<std::vector<int>, kBars> jam, tune; std::array<bool, kBars> downbeat {}; };
+
+    auto play = [] (bool chorusHasBass)
+    {
+        Plugin b (false);
+        b.set (ParamIDs::jamEnabled, 1.0f);
+        auto cfg = b.p->getRouting().getMidiOutConfig();
+        cfg.enabled = true;
+        cfg.passThrough = false;
+        cfg.tunePlayback = true;
+        b.p->getRouting().setMidiOutConfig (cfg);
+
+        auto tune = jamTune (false, false);
+        auto& verse = tune.arrangement.sections[0];
+        verse.lengthBars = 1;
+        verse.chords = { cell ("Am") };
+        auto chorus = verse;
+        chorus.name = "Chorus";
+        chorus.chords = { cell ("F") };
+        chorus.bass.mode = chorusHasBass ? BassMode::rootFifth : BassMode::off;
+        tune.addSection (chorus);
+        tune.setSetlist ({ { "Verse", 1 }, { "Chorus", 1 }, { "Verse", 1 }, { "Chorus", 1 },
+                           { "Verse", 1 }, { "Chorus", 1 }, { "Verse", 1 }, { "Chorus", 1 } });
+
+        b.p->getTuneSession().newTune (tune);
+        b.p->serviceTune();
+        b.p->serviceJam();
+        b.p->getTunePlayer().setCountInBars (0);
+        b.p->getTunePlayer().play();
+        b.run (kBars * 2.0 - 0.1);   // 120 bpm
+
+        Played out;
+
+        for (const auto& [at, m] : b.midiOut)
+            if (m.isNoteOn() && m.getChannel() == TuneMidiOptions {}.bassChannel)
+                if (const int bar = (int) ((double) at / kSr / 2.0 + 0.01); bar < kBars)
+                    out.tune[(size_t) bar].push_back (m.getNoteNumber());
+
+        for (const auto& e : b.p->getJam().getCapture().copyLastBars (0))
+            if (e.part == 1 && e.velocity > 0)
+                if (const int bar = (int) (e.ppq / 4.0 + 0.01); bar >= 0 && bar < kBars)
+                {
+                    out.jam[(size_t) bar].push_back (e.note);
+                    out.downbeat[(size_t) bar] |= std::abs (e.ppq - 4.0 * bar) < 0.1;
+                }
+
+        return out;
+    };
+
+    const auto band = play (false), shared = play (true);
+
+    for (size_t bar = 0; bar < (size_t) kBars; ++bar)
+    {
+        const auto at = "bar " + juce::String ((int) bar + 1) + ": ";
+
+        if (bar % 2 == 1)
+        {
+            CHECK (shared.tune[bar].size() == 2);
+            CHECK_MSG (shared.jam[bar] == shared.tune[bar], at + "the band did not play exactly the tune's line");
+        }
+        else
+        {
+            CHECK_MSG (band.downbeat[bar], at + "the style has no bass on the downbeat, so this shows nothing");
+            CHECK_MSG (shared.downbeat[bar], at + "nobody played the downbeat");
+        }
+    }
+}
+
 LUTHIER_TEST (JamPlugin, JM44_theMetronomeGoesQuietUnderTheDrums)
 {
     auto render = [] (bool metronome, bool preference)

@@ -28,7 +28,7 @@ const std::vector<std::pair<const char*, const char*>>& AnimationPolicy::getPoll
     static const std::vector<std::pair<const char*, const char*>> list =
     {
         { "BoardCanvas", "16 ms edge auto-scroll and reorder dwell only during an active drag; stopped on drop/cancel/hide" },
-        { "BoardRoot", "10 Hz while MIDI learn or a 500 ms view-state debounce is pending; no idle repaint" },
+        { "BoardRoot", "10 Hz while MIDI learn or a 500 ms view-state debounce is pending; 4 Hz: notice text; no idle repaint" },
         { "LuthierAudioProcessorEditor", "4 Hz: notices, drawer requests, tooltip setting; the footer badge draws the live values" },
         { "AnimationPolicy",       "its own 4 Hz static poll, which exists so static components can stop their timers" },
         { "StringRow",             "8 Hz: note-name and tension text only when they change" },
@@ -61,6 +61,7 @@ const std::vector<std::pair<const char*, const char*>>& AnimationPolicy::getPoll
         // SPEC-SWEEP classes, allow-listed at the merge with the integration branch.
         { "LuthierKnob",           "the shared 30 Hz ModArcHub: a knob repaints only when its modulation arc or learn pulse changes" },
         { "LiveActionButton",      "10 Hz: the CC assignment text of a live action" },
+        { "ModRouteTable",         "4 Hz: re-reads the routes; repaints only when one changed" },
         { "MorphSetupPanel",       "6 Hz: morph slot labels and enables" },
         { "MonitorSetupPanel",     "6 Hz: monitor-mix control sync" },
         { "SearchHighlighter",     "the 900 ms pulse runs only when mayAnimate (Transition); otherwise one tick ends the static ring" },   // FEAT-SEARCH (INTEGRATE-2)

@@ -3,6 +3,34 @@
 #include "../PedalRegistry.h"
 namespace luthier::reference::midi
 {
+BindMode defaultMode (const ParamDesc& param) noexcept
+{
+    switch (param.kind)
+    {
+        case ParamKind::Trigger:   return BindMode::Trigger;
+        case ParamKind::Momentary: return BindMode::Momentary;
+        case ParamKind::Toggle:    return BindMode::Toggle;
+        default:                   return param.isDiscreteKind() ? BindMode::Step : BindMode::Absolute;
+    }
+}
+
+juce::var learnedBinding (int id, const InstanceId& instance, const ParamDesc* param, const LearnCapture& capture)
+{
+    const auto mode = param != nullptr ? defaultMode (*param) : BindMode::Absolute;
+    auto* src = new juce::DynamicObject();
+    src->setProperty ("type", (int) capture.type);
+    src->setProperty ("num", (int) capture.num);
+    auto* binding = new juce::DynamicObject();
+    binding->setProperty ("id", id);
+    binding->setProperty ("instanceId", param != nullptr ? instance.toString() : juce::String ("board"));
+    binding->setProperty ("paramId", param != nullptr ? param->id : "ref_board_mix");
+    binding->setProperty ("chan", (int) capture.chan);
+    binding->setProperty ("src", juce::var (src));
+    binding->setProperty ("mode", (int) mode);
+    binding->setProperty ("flags", BF_Enabled | (mode == BindMode::Absolute && capture.type == MidiSrc::CC ? BF_SoftTakeover : 0));
+    return juce::var (binding);
+}
+
 void addDefaultMaps (MapSnap& map, const std::vector<PedalInstance>& instances, const BoardSettings& settings)
 {
     if (instances.empty()) return;
@@ -20,9 +48,7 @@ void addDefaultMaps (MapSnap& map, const std::vector<PedalInstance>& instances, 
         b.target = (uint16_t) (instance.slot * kMaxParams + index);
         b.smoothMs = param.has (PF_OwnSmoothing) ? 0 : (uint16_t) std::clamp (param.smoothMs, 0.f, 500.f);
         if (source == MidiSrc::CC && (param.kind == ParamKind::Continuous || param.kind == ParamKind::Tempo)) b.flags |= BF_SoftTakeover;
-        const auto mode = param.kind == ParamKind::Trigger ? BindMode::Trigger : param.kind == ParamKind::Momentary ? BindMode::Momentary
-            : param.kind == ParamKind::Toggle ? BindMode::Toggle : param.isDiscreteKind() ? BindMode::Step : BindMode::Absolute;
-        b.setModeCurve (mode, CurveId::Linear);
+        b.setModeCurve (defaultMode (param), CurveId::Linear);
         const int binding = map.numBindings;
         if (map.add (b, (uint8_t) layer)) { map.initialValues[(size_t) binding] = instance.params[(size_t) index]; map.steps[(size_t) binding] = (uint16_t) param.steps; }
     };

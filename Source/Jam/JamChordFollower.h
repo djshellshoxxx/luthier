@@ -69,6 +69,16 @@ struct JamChordMap
     bool truncated = false;
     std::array<JamSectionHint, kMaxSections> hints {};
 
+    /*  Where the tune's own bass line starts and stops (11), in order. By song
+        position, so the band hands over on the very note a section starts. */
+    struct BassChange { double ppq = 0.0; bool tuneHasBass = false; };
+    static constexpr int kMaxBassChanges = 256;
+    std::array<BassChange, kMaxBassChanges> bassChanges {};
+    int numBassChanges = 0;
+
+    /** Whether the section at `ppq` (wrapped when looping) has a bass line. */
+    bool hasBassAt (double ppq) const noexcept;
+
     /** The entry in force at `ppq` (wrapped when looping), or -1. */
     int findIndexAt (double ppq) const noexcept;
     ChordSymbol chordAt (double ppq) const noexcept;
@@ -81,7 +91,11 @@ struct JamChordMap
         detected with the rhythm engine's detector at each position. Over 1024
         changes it is truncated (13) and `truncated` is set. Message thread. */
     static std::unique_ptr<JamChordMap> fromTimeline (const TuneTimeline& timeline, bool loop,
-                                                      const std::vector<JamSectionHint>& hints = {});
+                                                      const std::vector<JamSectionHint>& hints = {},
+                                                      const std::vector<bool>& sectionHasBass = {});
+
+private:
+    double wrapped (double ppq) const noexcept;
 };
 
 //==============================================================================

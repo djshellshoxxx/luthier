@@ -1,5 +1,6 @@
 #include "Widgets.h"
 #include "RangesUi.h"
+#include "MidiMappingActions.h"
 #include "UiPreferences.h"
 #include "../PluginProcessor.h"
 #include "../Accessibility/Accessibility.h"
@@ -274,8 +275,7 @@ void applyParameterMenuResult (int result,
                 break;
 
             case 6:
-                processor.pushUndoAction ("Remove MIDI mapping", "midi-mapping-delete", {});   // action-and-undo.md 3.12
-                learn.removeMappingForParameter (parameterId);
+                MidiMappingActions::remove (processor, parameterId);
                 break;
 
             case 12:   // SPEC-SWEEP UW-29

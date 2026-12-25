@@ -1,5 +1,7 @@
 #include "WorkshopBench.h"
+#include "../Model/Workshop/PartValidation.h"
 #include "../PluginProcessor.h"
+#include "../Support/ErrorLog.h"
 
 namespace luthier
 {
@@ -33,6 +35,20 @@ namespace
     double valueAt (const juce::Array<double>& values, int i, double fallback)
     {
         return juce::isPositiveAndBelow (i, values.size()) ? values[i] : fallback;
+    }
+
+    /** Why `part` cannot go on, given the guitar it would make; empty if it can. */
+    juce::String whyUnusable (const Part& part, const WorkshopGuitar& fitted)
+    {
+        const auto reason = validatePart (part);
+        return reason.isEmpty() && ! isFinite (mapSpec (fitted)) ? juce::String ("the guitar it makes has no finite numbers") : reason;
+    }
+
+    /** error-recovery.md 5: the swap is refused, and says so. */
+    void reportRefusal (LuthierAudioProcessor& processor, const Part& part, const juce::String& reason)
+    {
+        processor.postStateNotice (describeUnusablePart (part.name));
+        ErrorLog::write (ErrorLog::Severity::warn, "Workshop", "PART_INVALID", part.name + ": " + reason);
     }
 }
 
@@ -141,6 +157,14 @@ bool WorkshopBench::fit (GuitarSlot slot, const PartPtr& part, const juce::Strin
         return false;
 
     const auto edited = withPart (slot, part);
+
+    if (part != nullptr)
+        if (const auto reason = whyUnusable (*part, edited); reason.isNotEmpty())
+        {
+            reportRefusal (processor, *part, reason);
+            return false;
+        }
+
     const auto where = pickupIndexOf (slot) >= 0 ? " in the " + describeSlot (slot) + " slot" : juce::String();
 
     const auto sentence = customSentence.isNotEmpty() ? customSentence
@@ -160,6 +184,12 @@ bool WorkshopBench::fitAccessory (const PartPtr& part)
 {
     if (part == nullptr)
         return false;
+
+    if (const auto reason = validatePart (*part); reason.isNotEmpty())
+    {
+        reportRefusal (processor, *part, reason);
+        return false;
+    }
 
     auto setPlain = [this] (const char* id, double plain)
     {
@@ -532,6 +562,9 @@ bool WorkshopBench::recallSlot (int index)
     if (! processor.getPartLibrary().buildGuitar (processor.getUiState().benchSlots[(size_t) index], stored, report))
         return false;
 
+    for (const auto& message : report.missing)
+        processor.postStateNotice (message);
+
     commit (stored, "Recalled bench slot " + slotName (index));
     return true;
 }
@@ -551,7 +584,16 @@ void WorkshopBench::beginAudition (GuitarSlot slot, const PartPtr& candidate)
     if (gesture || processor.getQualityController().isShadowAuditionFrozen())
         return;
 
-    audition = withPart (slot, candidate);
+    auto shadow = withPart (slot, candidate);
+
+    // Not a notice: hovering a card asks for nothing. Fitting it says why.
+    if (candidate != nullptr && whyUnusable (*candidate, shadow).isNotEmpty())
+    {
+        endAudition();
+        return;
+    }
+
+    audition = std::move (shadow);
     processor.auditionGuitar (&*audition);
 }
 

@@ -171,6 +171,28 @@ LUTHIER_TEST (TuneEditing, theChordPopoverEditsEveryFieldOfTheCell)
 }
 
 //==============================================================================
+/*  3.3, 3.6: with a setlist only its entries play, so a copy needs one. */
+LUTHIER_TEST (TuneEditing, aDuplicatedSectionPlaysInTheSetlist)
+{
+    Fixture f;
+    auto& strip = f.panel->getSectionStrip();
+    strip.performMenuItem (0, TuneSectionStrip::addItem);
+    CHECK (f.panel->getSetlistStrip().dropSection (0, 0));
+    CHECK (f.panel->getSetlistStrip().dropSection (1, 1));
+
+    strip.performMenuItem (0, TuneSectionStrip::duplicateItem);
+    const auto& tune = f.session().getTune();
+    CHECK (tune.getNumSections() == 3);
+    const auto spans = tune.getPlayOrder();
+    CHECK (spans.size() == 3);
+    CHECK (spans.size() == 3 && spans[0].sectionIndex == 0 && spans[1].sectionIndex == 1 && spans[2].sectionIndex == 2);
+
+    CHECK (f.session().undo());   // the section and its entry go together
+    CHECK (f.session().getTune().getNumSections() == 2);
+    CHECK (f.session().getTune().arrangement.setlist.size() == 2);
+}
+
+//==============================================================================
 /*  3.3: drag a tab to reorder; "Vary" makes a subtle sibling; tabs dragged into
     the setlist timeline arrange the play order. */
 LUTHIER_TEST (TuneEditing, sectionsReorderVaryAndArrangeInTheSetlist)

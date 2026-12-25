@@ -140,6 +140,9 @@ public:
         timeline (built with the next `improvisePass`). */
     bool needsRebuildEachPass() const noexcept { return improvises; }
 
+    /** The options' improvisePass this was built with. */
+    int getImprovisePass() const noexcept { return improvisePass; }
+
     /** The occurrence playing at `ppq`, or -1 past the end without loop. */
     int findSpanAt (double ppq, bool loop) const noexcept;
 
@@ -224,6 +227,7 @@ private:
     std::vector<TuneRhythmChange> rhythmChanges;
     double lengthPpq = 0.0;
     bool improvises = false;
+    int improvisePass = 0;
 };
 
 //==============================================================================
@@ -256,13 +260,23 @@ bool writeTuneMidiFile (const Tune& tune, const juce::File& destination,
 //==============================================================================
 /** 0.5 and 9.3: the tune as a PerformanceScore, so notation export needs no
     Tune-specific writer. Melody notes are fretted on the lowest comfortable
-    string near the previous note; chord symbols and section names are kept. */
+    string near the previous note; chord symbols and section names are kept.
+    The chords are written as they are played (TuneScoreChords.h). */
 struct TuneScoreOptions
 {
     bool includeChordSymbols = true;
     int maxFret = 22;
 };
 
-void buildTuneScore (const Tune& tune, PerformanceScore& score, const TuneScoreOptions& options = {});
+/** What the score could not hold as the tune plays it. */
+struct TuneScoreReport
+{
+    int melodyNotesDropped = 0;   ///< no free string can fret it
+    int chordNotesMoved = 0;      ///< to another string, to leave the melody its own
+    int chordNotesDropped = 0;    ///< no other string within reach
+};
+
+void buildTuneScore (const Tune& tune, PerformanceScore& score, const TuneScoreOptions& options = {},
+                     TuneScoreReport* report = nullptr);
 
 } // namespace luthier

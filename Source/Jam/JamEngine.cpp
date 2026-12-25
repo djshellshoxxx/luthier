@@ -259,9 +259,20 @@ const JamStyle* JamEngine::getStyleSlot (int index) const noexcept
              ? styleSlots[(size_t) index].load (std::memory_order_acquire) : nullptr;
 }
 
+void JamEngine::setChordMapLooping (bool shouldLoop)
+{
+    if (latestMap == nullptr || latestMap->loop == shouldLoop)
+        return;
+
+    auto copy = std::make_unique<JamChordMap> (*latestMap);
+    copy->loop = shouldLoop;
+    setChordMap (std::move (copy));
+}
+
 void JamEngine::setChordMap (std::unique_ptr<JamChordMap> map)
 {
     collectGarbage();
+    latestMap = map != nullptr ? std::make_unique<JamChordMap> (*map) : nullptr;
 
     // A map the audio thread never took is simply replaced.
     delete chordMapIncoming.exchange (map.release(), std::memory_order_acq_rel);
@@ -425,18 +436,27 @@ const JamMeterSet* JamEngine::activeMeter() const noexcept
     return nullptr;
 }
 
+int JamEngine::genericBeatSteps() const noexcept
+{
+    // The beat is the meter's own: seven eighths in 7/8, not three and a half
+    // quarters. A triplet grid has no step on the eighth, so there it stays the quarter.
+    const int spq = cursor.stepsPerQuarter, denominator = juce::jmax (4, cursor.denominator);
+    return juce::jmax (1, (spq * 4) % denominator == 0 ? spq * 4 / denominator : spq);
+}
+
 void JamEngine::buildGenericBar() noexcept
 {
     // 3: kick on 1, hat on every beat, snare on the last beat, bass root on 1.
-    const int steps = cursor.stepsInBar, spq = cursor.stepsPerQuarter;
+    const int steps = cursor.stepsInBar, beat = genericBeatSteps();
+    genericBeat = beat;
     genericBar.clear (steps);
     genericBar.hasBass = true;
     genericBar.drums[jam::kick][0] = 'x';
 
-    for (int s = 0; s < steps; s += spq)
+    for (int s = 0; s < steps; s += beat)
         genericBar.drums[jam::hat][(size_t) s] = 'x';
 
-    const int lastBeat = ((steps - 1) / spq) * spq;
+    const int lastBeat = ((steps - 1) / beat) * beat;
     genericBar.drums[jam::snare][(size_t) lastBeat] = 'x';
     genericBar.bass[0] = 'R';
 }
@@ -448,7 +468,7 @@ const JamPattern& JamEngine::patternFor (int step) noexcept
 
     if (genericGroove || meter == nullptr)
     {
-        if (genericBar.steps != cursor.stepsInBar)
+        if (genericBar.steps != cursor.stepsInBar || genericBeat != genericBeatSteps())   // 3/4 and 6/8 are as long
             buildGenericBar();
 
         return genericBar;
@@ -478,6 +498,12 @@ bool JamEngine::usingTuneSource() const noexcept
     }
 
     return false;
+}
+
+bool JamEngine::tuneBassAt (double bandPpq) const noexcept
+{
+    return tuneBassPlaying.load (std::memory_order_relaxed)
+             && (chordMap == nullptr || chordMap->hasBassAt (bandPpq + tuneOffset));
 }
 
 uint64_t JamEngine::laneSeed (int64_t bar, int lane) const noexcept
@@ -926,10 +952,10 @@ void JamEngine::updateClock (const BlockContext& ctx, int64_t blockStart, int nu
         status.meterNumerator = ctx.hostNumerator;
         status.meterDenominator = ctx.hostDenominator;
     }
-    else if (ctx.tuneRunning && ctx.tuneBeatsPerBar > 0.0)
+    else if (ctx.tuneRunning && ctx.tuneNumerator > 0 && ctx.tuneDenominator > 0)
     {
-        status.meterNumerator = juce::jlimit (1, 16, (int) std::round (ctx.tuneBeatsPerBar));
-        status.meterDenominator = 4;
+        status.meterNumerator = ctx.tuneNumerator;
+        status.meterDenominator = ctx.tuneDenominator;
     }
     else
     {
@@ -1497,7 +1523,7 @@ void JamEngine::beginBar() noexcept
         marker.sample = barSample + latency;
         marker.ppq = cursor.barStart;
         marker.bpm = currentBpm;
-        marker.barLengthQuarters = (int) std::round (cursor.barLength);
+        marker.setMeter (cursor.numerator, cursor.denominator);
         marker.part = 2;
         marker.style = (int16_t) markerStyle;
         marker.variation = (int16_t) markerVariation;
@@ -1691,7 +1717,7 @@ void JamEngine::noteCapture (int64_t sample, double ppq, int part, int note, int
     e.sample = sample;
     e.ppq = ppq;
     e.bpm = currentBpm;
-    e.barLengthQuarters = (int) std::round (cursor.barLength);
+    e.setMeter (cursor.numerator, cursor.denominator);
     e.part = (int8_t) part;
     e.note = (uint8_t) juce::jlimit (0, 127, note);
     e.velocity = (uint8_t) juce::jlimit (0, 127, velocity);
@@ -1793,7 +1819,7 @@ void JamEngine::fire (const Event& e, int64_t now) noexcept
             applyChordsUpTo (e.musical);
             lastBassStepMusical = e.musical;
 
-            if (tuneBassPlaying.load (std::memory_order_relaxed) || playerIsBass)
+            if (tuneBassAt (e.ppq) || playerIsBass)
                 break;   // the tune's line, or the player, is the bassist
 
             if (! bassChord.isKnown())
@@ -1914,7 +1940,7 @@ void JamEngine::render (const BlockContext& ctx, const juce::MidiBuffer* tuneBas
 
             if (changed && bassSounding && lastBassStepMusical < p.musical && ! stepHere
                   && (state == JamState::playing || state == JamState::ending)
-                  && ! tuneBassPlaying.load (std::memory_order_relaxed) && ! playerIsBass)
+                  && ! tuneBassAt (p.ppq) && ! playerIsBass)
             {
                 const int note = bassLine.resolve ('R', bassChord, {}, 0);
 
@@ -2065,10 +2091,10 @@ void JamEngine::publishStatus (const BlockContext& ctx) noexcept
     status.fillActive = fillActive;
     status.genericGroove = genericGroove;
     status.bassResting = ctx.playerIsBass;
-    status.tuneBassPlaying = ctx.tuneBassActive;
 
     bool found = false;
     const double now = mapping.ppqOf (sampleClock);
+    status.tuneBassPlaying = tuneBassAt (now);
     status.nextChord = nextKnownChord (now, now + cursor.barLength * 2.0, found);
     status.nextSource = ! found ? JamStatus::NextSource::none
                       : usingTuneSource() ? JamStatus::NextSource::tune : JamStatus::NextSource::predicted;

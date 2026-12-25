@@ -4,6 +4,8 @@
 #include "RangesUi.h"
 #include "UiPreferences.h"   // REALISM-C
 #include "../PluginProcessor.h"
+#include "MidiMappingActions.h"
+#include "../Presets/SavedPresetFolders.h"
 #include "../Accessibility/Accessibility.h"
 #include "../Accessibility/Localisation.h"
 #include "NoiseGroups.h"
@@ -851,9 +853,168 @@ void AudioPage::resized()
 }
 
 //==============================================================================
+namespace
+{
+    /*  One mapping: what drives what, a globe when it is global, and Remove. */
+    class MappingRow : public juce::Component
+    {
+    public:
+        MappingRow()
+        {
+            removeButton.setButtonText (tr ("midiLearn.remove"));
+            removeButton.onClick = [this] { if (onRemove) onRemove (parameterId); };
+            addAndMakeVisible (removeButton);
+        }
+
+        void setRow (const juce::String& id, const juce::String& description,
+                     bool isGlobal, bool isSelected)
+        {
+            parameterId = id;
+            global = isGlobal;
+            selected = isSelected;
+            setTitle (description);
+            removeButton.setTitle (tr ("midiLearn.removeName", { { "mapping", description } }));
+            repaint();
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            if (selected)
+            {
+                g.setColour (Palette::accent.withAlpha (0.14f));
+                g.fillAll();
+            }
+
+            auto bounds = getLocalBounds().withTrimmedRight (removeButton.getWidth() + 8).withTrimmedLeft (6);
+            auto globe = bounds.removeFromLeft (16).toFloat().withSizeKeepingCentre (11.0f, 11.0f);
+
+            if (global)
+            {
+                g.setColour (Palette::accent);
+                g.drawEllipse (globe, 1.0f);
+                g.drawEllipse (globe.reduced (3.0f, 0.0f), 1.0f);
+                g.drawLine (globe.getX(), globe.getCentreY(), globe.getRight(), globe.getCentreY(), 1.0f);
+            }
+
+            bounds.removeFromLeft (6);
+            g.setColour (Palette::textPrimary);
+            g.setFont (Fonts::ui (12.0f));
+            g.drawText (getTitle(), bounds, juce::Justification::centredLeft, true);
+        }
+
+        void resized() override
+        {
+            removeButton.setBounds (getLocalBounds().removeFromRight (80).reduced (0, 2));
+        }
+
+        std::function<void (const juce::String&)> onRemove;
+
+    private:
+        juce::String parameterId;
+        bool global = false, selected = false;
+        juce::TextButton removeButton;
+    };
+}
+
+//==============================================================================
+int MidiPage::MappingModel::getNumRows()
+{
+    return owner.processor.getMidiLearn().getNumMappings();
+}
+
+juce::String MidiPage::MappingModel::getNameForRow (int row)
+{
+    return owner.describeMapping (row);
+}
+
+juce::Component* MidiPage::MappingModel::refreshComponentForRow (int row, bool selected,
+                                                                 juce::Component* existing)
+{
+    auto* rowComponent = static_cast<MappingRow*> (existing);
+
+    if (! juce::isPositiveAndBelow (row, getNumRows()))
+    {
+        // Kept, hidden: a row's Remove button can be what shortened the list.
+        if (rowComponent != nullptr)
+            rowComponent->setVisible (false);
+
+        return rowComponent;
+    }
+
+    if (rowComponent == nullptr)
+    {
+        rowComponent = new MappingRow();
+        rowComponent->onRemove = [this] (const juce::String& id) { owner.removeMapping (id); };
+    }
+
+    const auto mapping = owner.processor.getMidiLearn().getMapping (row);
+    rowComponent->setRow (mapping.parameterId, owner.describeMapping (row), mapping.global, selected);
+    rowComponent->setVisible (true);
+    return rowComponent;
+}
+
+void MidiPage::MappingModel::deleteKeyPressed (int lastRowSelected)
+{
+    if (juce::isPositiveAndBelow (lastRowSelected, getNumRows()))
+        owner.removeMapping (owner.processor.getMidiLearn().getMapping (lastRowSelected).parameterId);
+}
+
+juce::String MidiPage::targetName (const juce::String& parameterId) const
+{
+    auto* parameter = processor.getState().getParameter (parameterId);
+    return parameter != nullptr ? parameter->getName (64) : parameterId;
+}
+
+juce::String MidiPage::describeMapping (int index) const
+{
+    auto& learn = processor.getMidiLearn();
+    const auto m = learn.getMapping (index);
+
+    if (m.parameterId.isEmpty())
+        return {};
+
+    auto text = tr ("midiLearn.row",
+                    { { "source", MidiLearnManager::describeSource (m.ccNumber) },
+                      { "channel", m.channel == 0 ? tr ("midiLearn.anyChannel")
+                                                  : tr ("midiLearn.channel", { { "n", juce::String (m.channel) } }) },
+                      { "target", targetName (m.parameterId) } });
+
+    if (m.global)
+        text = tr ("midiLearn.rowGlobal", { { "mapping", text } });
+
+    int earlier = 0;
+
+    for (int i = 0; i < index; ++i)
+        if (learn.getMapping (i).ccNumber == m.ccNumber)
+            ++earlier;
+
+    if (earlier >= MidiLearnManager::kMaxTargetsPerSource)
+        text = tr ("midiLearn.rowNotDriven", { { "mapping", text } });
+
+    return text;
+}
+
+void MidiPage::removeMapping (const juce::String& parameterId)
+{
+    MidiMappingActions::remove (processor, parameterId);
+    refresh();
+}
+
+MidiPage::~MidiPage()
+{
+    processor.getMidiLearn().removeChangeListener (this);
+}
+
 MidiPage::MidiPage (LuthierAudioProcessor& p)
     : OptionsPage (p)
 {
+    mappingList.setModel (&mappingModel);
+    mappingList.setRowHeight (28);
+    mappingList.setTitle (tr ("midiLearn.listName"));
+    mappingList.setColour (juce::ListBox::backgroundColourId, Palette::panelSunken);
+    addChildComponent (mappingList);
+    processor.getMidiLearn().addChangeListener (this);
+
     addAndMakeVisible (chordWindow);
     chordWindow.attachTo (processor, ParamIDs::chordWindow,
                           "How long Poly mode waits to collect a chord. Longer catches chords "
@@ -876,9 +1037,23 @@ MidiPage::MidiPage (LuthierAudioProcessor& p)
     clearLearnButton.setTooltip ("Forgets every CC you have taught Luthier. This cannot be undone.");
     clearLearnButton.onClick = [this]
     {
-        processor.getMidiLearn().clearAllMappings();
-        refresh();
+        auto& learn = processor.getMidiLearn();
+
+        // midi-learn.md 3: confirmed above 3 mappings, and always when the
+        // file every instance shares is about to change.
+        if (! confirmingClear && (learn.getNumMappings() > 3 || learn.getNumGlobalMappings() > 0))
+        {
+            setConfirmingClear (true);
+            return;
+        }
+
+        learn.forgetAllMappings();
+        setConfirmingClear (false);
     };
+
+    addChildComponent (cancelClearButton);
+    cancelClearButton.setButtonText (tr ("common.cancel"));
+    cancelClearButton.onClick = [this] { setConfirmingClear (false); };
 
     // SPEC-SWEEP (IR-14, input-routing 1.4). Program Change always recalls a
     // snapshot; this decides whether Bank Select also chooses the preset.
@@ -914,14 +1089,36 @@ void MidiPage::refresh()
 
     const int mappings = processor.getMidiLearn().getNumMappings();
 
-    learnLabel.setText (mappings == 0
-                          ? juce::String ("Nothing is mapped. Arm MIDI Learn from the header, or "
-                                          "with Ctrl+L, then move a control.")
-                          : (juce::String (mappings) + (mappings == 1 ? " control is" : " controls are")
-                               + " mapped to a CC."),
+    const int refused = processor.getMidiLearn().getRefusedSource();
+
+    learnLabel.setText (refused >= 0
+                          ? tr ("midiLearn.sourceFull",
+                                { { "source", MidiLearnManager::describeSource (refused) },
+                                  { "n", juce::String (MidiLearnManager::kMaxTargetsPerSource) } })
+                          : mappings == 0
+                              ? tr ("midiLearn.empty")
+                              : (juce::String (mappings) + (mappings == 1 ? " control is" : " controls are")
+                                   + " mapped."),
                         juce::dontSendNotification);
 
-    clearLearnButton.setEnabled (mappings > 0);
+    mappingList.setVisible (mappings > 0);
+    mappingList.updateContent();
+    mappingList.repaint();
+
+    clearLearnButton.setEnabled (mappings > 0 || processor.getMidiLearn().getNumGlobalMappings() > 0);
+}
+
+void MidiPage::setConfirmingClear (bool shouldConfirm)
+{
+    confirmingClear = shouldConfirm;
+    clearLearnButton.setButtonText (shouldConfirm ? tr ("midiLearn.confirmClear")
+                                                  : juce::String ("Clear all MIDI mappings"));
+    cancelClearButton.setVisible (shouldConfirm);
+
+    if (shouldConfirm)
+        AccessibleSetup::announce (clearLearnButton.getButtonText(), AccessibleSetup::Announcement::standard);
+
+    refresh();
 }
 
 void MidiPage::paint (juce::Graphics& g)
@@ -952,11 +1149,19 @@ void MidiPage::resized()
 
     bounds = getLocalBounds().withTrimmedTop (274);
 
-    learnLabel.setBounds (bounds.removeFromTop (32));
+    learnLabel.setBounds (bounds.removeFromTop (30));
+    bounds.removeFromTop (2);
+    {
+        auto row = bounds.removeFromTop (Metrics::buttonHeight);
+        clearLearnButton.setBounds (row.removeFromLeft (220));
+        row.removeFromLeft (8);
+        cancelClearButton.setBounds (row.removeFromLeft (100));
+        row.removeFromLeft (8);
+        learnNotesToggle.setBounds (row);   // SPEC-SWEEP IR-4
+    }
+
     bounds.removeFromTop (4);
-    clearLearnButton.setBounds (bounds.removeFromTop (Metrics::buttonHeight).removeFromLeft (220));
-    bounds.removeFromTop (4);
-    learnNotesToggle.setBounds (bounds.removeFromTop (24));   // SPEC-SWEEP IR-4
+    mappingList.setBounds (bounds);
 }
 
 //==============================================================================
@@ -2676,6 +2881,7 @@ FileLocationsPage::FileLocationsPage (LuthierAudioProcessor& p)
             if (folder.isDirectory())
             {
                 processor.getPresetManager().addSearchFolder (folder);
+                SavedPresetFolders::add (folder);
                 folderList.updateContent();
             }
         });
@@ -2701,6 +2907,7 @@ FileLocationsPage::FileLocationsPage (LuthierAudioProcessor& p)
         if (juce::isPositiveAndBelow (row, folders.size()))
         {
             processor.getPresetManager().removeSearchFolder (folders[row]);
+            SavedPresetFolders::remove (folders[row]);
             folderList.deselectAllRows();
             folderList.updateContent();
             folderList.repaint();

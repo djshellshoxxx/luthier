@@ -5,6 +5,7 @@
 #include "../AnimationPolicy.h"
 #include "../../PluginProcessor.h"
 #include "../../ReferencePedals/Midi/MidiRouter.h"
+#include "../../ReferencePedals/Midi/MidiDefaults.h"
 #include "BoardMidiPanel.h"
 #include "ReferenceSearch.h"
 namespace luthier::reference
@@ -78,6 +79,7 @@ BoardRoot::BoardRoot(BoardModel& m,LuthierAudioProcessor* p):model(m),processor(
     const auto ui=BoardUiState::read(model.getBoardSettings().ui);cables.setToggleState(ui.cables,juce::dontSendNotification);canvas.setCables(ui.cables);zoomTo(ui.zoom);viewport.setViewPosition(ui.scrollX,ui.scrollY);
     viewport.onScroll=[this]{saveView();};
     model.addListener(this);refresh();
+    if(processor)noticeTimer.startTimerHz(4);
 }
 BoardRoot::~BoardRoot(){settingsPopup.close();canvas.setMeterSource({});canvas.cancelDrag();canvas.onError=nullptr;canvas.closeInspectors();canvas.onFocus=nullptr;canvas.onLearn=nullptr;viewport.onScroll=nullptr;stopTimer();flushView();model.removeListener(this);toolbarViewport.setViewedComponent(nullptr,false);viewport.setViewedComponent(nullptr,false);}
 void BoardRoot::refresh()
@@ -85,10 +87,23 @@ void BoardRoot::refresh()
     const juce::ScopedValueSetter<bool> guard(refreshing,true);const auto s=model.getBoardSettings();
     style.setSelectedId((int)s.style+1,juce::dontSendNotification);if(!modeAttachment)mode.setSelectedId((int)s.mode+1,juce::dontSendNotification);if(!mixLawAttachment)mixLaw.setSelectedId((int)s.mixLaw+1,juce::dontSendNotification);
     if(!mixAttachment)mix.setValue(s.mix,juce::dontSendNotification);if(!enabledAttachment)enabled.setToggleState(s.enabled,juce::dontSendNotification);if(!tempoAttachment)tempo.setValue(s.tempoBpm,juce::dontSendNotification);
-    undo.setEnabled(model.canUndo());redo.setEnabled(model.canRedo());browser.refresh();const auto info=model.getTopologyInfo();
+    undo.setEnabled(model.canUndo());redo.setEnabled(model.canRedo());browser.refresh();
     if(!savingView&&!settingFocus)statusError.clear();
-    status.setText(statusError.isNotEmpty()?statusError:juce::String(model.getInstanceCount())+" pedals | latency "+juce::String(info.latencyTotal)+" samples | "+info.note,juce::dontSendNotification);
-    status.setColour(juce::Label::textColourId,statusError.isNotEmpty()?Palette::warning:Palette::textPrimary);layoutContent();
+    showStatus();
+}
+void BoardRoot::showStatus()
+{
+    const auto info=model.getTopologyInfo();const auto warning=statusError.isNotEmpty()?statusError:noticeText;
+    status.setText(warning.isNotEmpty()?warning:juce::String(model.getInstanceCount())+" pedals | latency "+juce::String(info.latencyTotal)+" samples | "+info.note,juce::dontSendNotification);
+    status.setColour(juce::Label::textColourId,warning.isNotEmpty()?Palette::warning:Palette::textPrimary);layoutContent();
+}
+void BoardRoot::updateNotice(double nowSeconds)
+{
+    if(!processor)return;
+    const auto next=notice.update(processor->getEngine().getReferencePedals().readMeters(),nowSeconds);
+    // While a control is being learned the line says what to do next; the notice waits.
+    if(next==noticeText||learnBoard||!learnId.isNull())return;
+    noticeText=next;showStatus();
 }
 void BoardRoot::saveView()
 {
@@ -113,7 +128,7 @@ void BoardRoot::showError(const juce::String& text)
 }
 void BoardRoot::layoutContent()
 {
-    auto r=getLocalBounds();toolbarViewport.setBounds(r.removeFromTop(64));status.setVisible(statusError.isNotEmpty()||(getHeight()>=360&&!compact));status.setBounds(status.isVisible()?r.removeFromBottom(20):juce::Rectangle<int>());
+    auto r=getLocalBounds();toolbarViewport.setBounds(r.removeFromTop(64));status.setVisible(statusError.isNotEmpty()||noticeText.isNotEmpty()||(getHeight()>=360&&!compact));status.setBounds(status.isVisible()?r.removeFromBottom(20):juce::Rectangle<int>());
     const bool showBrowser=!compact&&getWidth()>=760;browser.setVisible(showBrowser);if(showBrowser)browser.setBounds(r.removeFromLeft(200));viewport.setBounds(r);
 }
 void BoardRoot::paint(juce::Graphics& g){AnimationPolicy::notePaint(*this);g.fillAll(Palette::backgroundDeep);}
@@ -133,14 +148,12 @@ void BoardRoot::timerCallback()
     if(juce::Time::getMillisecondCounterHiRes()-learnStart>20000){processor->getEngine().getReferencePedals().midi().cancelLearn();learnId=InstanceId::null();learnBoard=false;status.setText("MIDI learn timed out",juce::dontSendNotification);if(!pendingView)stopTimer();return;}
     midi::LearnCapture capture;if(processor->getEngine().getReferencePedals().midi().pollLearn(capture)&&capture.valid)
     {
-        auto binding=new juce::DynamicObject();binding->setProperty("instanceId",learnId.toString());const auto instance=model.getInstance(learnId);const auto* desc=instance?PedalRegistry::find(instance->modelId.c_str()):nullptr;
+        const auto instance=model.getInstance(learnId);const auto* desc=instance?PedalRegistry::find(instance->modelId.c_str()):nullptr;
         if(!learnBoard&&(!desc||learnParam<0||learnParam>=desc->numParams)){if(!pendingView)stopTimer();learnId=InstanceId::null();learnBoard=false;return;}
         int nextId=1;const auto currentMidi=model.getBoardSettings().midi;
         if(const auto* bindings=currentMidi.getProperty("bindings",juce::var()).getArray())for(const auto& b:*bindings)nextId=juce::jmax(nextId,1+(int)b.getProperty("id",0));
         if(nextId>65535){status.setText("MIDI mapping capacity reached",juce::dontSendNotification);if(!pendingView)stopTimer();learnId=InstanceId::null();learnBoard=false;return;}
-        binding->setProperty("id",nextId);binding->setProperty("instanceId",learnBoard?juce::String("board"):learnId.toString());binding->setProperty("paramId",learnBoard?"ref_board_mix":desc->params[learnParam].id);binding->setProperty("chan",capture.chan);
-        auto* src=new juce::DynamicObject();src->setProperty("type",(int)capture.type);src->setProperty("num",capture.num);binding->setProperty("src",juce::var(src));
-        const auto result=model.apply(cmd::SetMidiBinding{cmd::SetMidiBinding::Op::Add,juce::var(binding)});learnId=InstanceId::null();learnBoard=false;if(!pendingView)stopTimer();if(result)status.setText("MIDI mapping captured",juce::dontSendNotification);
+        const auto result=model.apply(cmd::SetMidiBinding{cmd::SetMidiBinding::Op::Add,midi::learnedBinding(nextId,learnId,learnBoard?nullptr:&desc->params[learnParam],capture)});learnId=InstanceId::null();learnBoard=false;if(!pendingView)stopTimer();if(result)status.setText("MIDI mapping captured",juce::dontSendNotification);
     }
 }
 bool BoardRoot::keyPressed(const juce::KeyPress& key)

@@ -16,7 +16,7 @@ juce::MidiFile JamMidiExport::build (const std::vector<JamCaptureEvent>& capture
         size_t first = 0;
 
         for (size_t i = 1; i < captured.size(); ++i)
-            if (captured[i].ppq < captured[i - 1].ppq - 4.0 * juce::jmax (1, captured[i].barLengthQuarters))
+            if (captured[i].ppq < captured[i - 1].ppq - 4.0 * captured[i].barLength())
                 first = i;
 
         all.assign (captured.begin() + (std::ptrdiff_t) first, captured.end());
@@ -35,7 +35,7 @@ juce::MidiFile JamMidiExport::build (const std::vector<JamCaptureEvent>& capture
         for (const auto& e : all)
             lastPpq = juce::jmax (lastPpq, e.ppq);
 
-        const double barLength = (double) juce::jmax (1, all.back().barLengthQuarters);
+        const double barLength = all.back().barLength();
         const double lastBar = std::floor (lastPpq / barLength + 1.0e-9) * barLength;
         const double from = options.bars > 0 ? lastBar - (options.bars - 1) * barLength : -1.0e300;
 
@@ -61,14 +61,14 @@ juce::MidiFile JamMidiExport::build (const std::vector<JamCaptureEvent>& capture
     for (const auto& e : events)
         start = juce::jmin (start, e.ppq);
 
-    const double barLength = (double) juce::jmax (1, events.front().barLengthQuarters);
+    const double barLength = events.front().barLength();
     start = std::floor (start / barLength + 1.0e-9) * barLength;
 
     auto tickOf = [&] (double ppq) { return juce::jmax (0.0, std::round ((ppq - start) * options.ticksPerQuarter)); };
 
     // The tempo map and meter, in the first track.
     double lastBpm = -1.0;
-    int lastBar = -1;
+    int lastNumerator = -1, lastDenominator = -1;
 
     for (const auto& e : events)
     {
@@ -78,10 +78,11 @@ juce::MidiFile JamMidiExport::build (const std::vector<JamCaptureEvent>& capture
             drums.addEvent (juce::MidiMessage::tempoMetaEvent ((int) std::llround (60000000.0 / juce::jmax (1.0, e.bpm))), tickOf (e.ppq));
         }
 
-        if (e.barLengthQuarters != lastBar)
+        if (e.numerator != lastNumerator || e.denominator != lastDenominator)
         {
-            lastBar = e.barLengthQuarters;
-            drums.addEvent (juce::MidiMessage::timeSignatureMetaEvent (juce::jmax (1, e.barLengthQuarters), 4), tickOf (e.ppq));
+            lastNumerator = e.numerator;
+            lastDenominator = e.denominator;
+            drums.addEvent (juce::MidiMessage::timeSignatureMetaEvent (e.numerator, e.denominator), tickOf (e.ppq));
         }
     }
 

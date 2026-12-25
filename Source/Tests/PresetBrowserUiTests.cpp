@@ -486,6 +486,251 @@ LUTHIER_TEST (PresetBrowserUi, PB34_emptyStates)
     panel->clearSearchAndFilters();
 }
 
+/*  7.1: "More like this" can be left again, by its button and by searching. */
+// A user preset takes another name from the browser. Loaded, it stays the loaded
+// one: the next save must not bring the old file back.
+LUTHIER_TEST (PresetBrowserUi, aUserPresetCanBeRenamed)
+{
+    Ui ui;
+    auto& manager = ui.processor.getPresetManager();
+    const auto tag = juce::Uuid().toString().substring (0, 8);
+    const juce::String before = "PBR " + tag, after = "PBR renamed " + tag, other = "PBR other " + tag;
+    CHECK (manager.saveAs (other, "Test"));
+    CHECK (manager.saveAs (before, "Test"));
+    const auto oldFile = manager.getCurrentPresetFile();
+
+    auto* panel = ui.open();
+    CHECK (panel != nullptr);
+    if (panel == nullptr) return;
+
+    // A factory preset keeps its name.
+    const auto& index = panel->getLibrary().getIndex();
+    int factory = 0;
+    while (factory < index.size() && ! index[factory].info.isFactory) ++factory;
+    CHECK (panel->selectPresetNamed (index[factory].info.name));
+    CHECK (! panel->getRenameButton().isEnabled());
+    CHECK (panel->renameSelected (after).isNotEmpty());
+
+    CHECK (panel->selectPresetNamed (before));
+    CHECK (panel->getRenameButton().isEnabled() && panel->getRenameButton().getWidth() > 0);
+    CHECK (panel->renameSelected ("   ").isNotEmpty());
+    CHECK_MSG (panel->renameSelected (other).isNotEmpty(), "one preset was written over another");
+    CHECK (oldFile.existsAsFile());
+
+    CHECK (panel->renameSelected (after).isEmpty());
+    CHECK (! oldFile.existsAsFile());
+    CHECK (panel->getSelectedEntry() == index.indexOfName (after));
+    CHECK (manager.getCurrentPresetName() == after);
+    CHECK (manager.getCurrentPresetIndex() == manager.indexOfPreset (after));
+
+    CHECK (manager.saveCurrent());
+    CHECK_MSG (! oldFile.existsAsFile(), "saving brought the old name back");
+    CHECK (manager.getCurrentPresetFile() == oldFile.getSiblingFile (after + oldFile.getFileExtension()));
+
+    manager.getCurrentPresetFile().deleteFile();
+    oldFile.getSiblingFile (other + oldFile.getFileExtension()).deleteFile();
+}
+
+namespace
+{
+    /** Presets of one test, removed at its end. */
+    struct OwnPresets
+    {
+        juce::String tag = juce::Uuid().toString().substring (0, 8);
+        juce::Array<juce::File> files;
+
+        juce::File save (PresetManager& manager, const juce::String& name, const juce::String& category)
+        {
+            if (! manager.saveAs (name + " " + tag, category))
+                return {};
+
+            files.addIfNotAlreadyThere (manager.getCurrentPresetFile());
+            return manager.getCurrentPresetFile();
+        }
+
+        juce::File sibling (const juce::File& file, const juce::String& name)
+        {
+            files.addIfNotAlreadyThere (file.getSiblingFile (name + " " + tag + file.getFileExtension()));
+            return files.getLast();
+        }
+
+        ~OwnPresets()
+        {
+            for (const auto& f : files)
+                f.deleteFile();
+        }
+    };
+
+    bool rename (LuthierAudioProcessor& processor, const juce::File& file, const juce::String& name)
+    {
+        PresetLibrary library (processor);
+        library.refreshSynchronously();
+        return library.renamePreset (library.getIndex().indexOfFile (file), name);
+    }
+}
+
+LUTHIER_TEST (PresetRename, savingAfterwardsNeverWritesOverAnotherPreset)
+{
+    LuthierAudioProcessor processor;
+    auto& manager = processor.getPresetManager();
+    OwnPresets own;
+    const auto warm = "Warm " + own.tag;
+
+    // Two categories, one name.
+    const auto clean = own.save (manager, "Warm", "PRT Clean");
+    const auto lead = own.save (manager, "Tone A", "PRT Lead");
+    const auto cleanText = clean.loadFileAsString();
+    const auto renamed = own.sibling (lead, "Warm");
+    CHECK (rename (processor, lead, warm));
+    CHECK (renamed.existsAsFile() && ! lead.existsAsFile());
+    const auto renamedText = renamed.loadFileAsString();
+
+    processor.getState().getParameter (ParamIDs::ampGain)->setValueNotifyingHost (0.123f);
+    CHECK (manager.saveCurrent());
+    CHECK_MSG (clean.loadFileAsString() == cleanText, "another preset was written over");
+    CHECK_MSG (renamed.loadFileAsString() != renamedText, "the edit went nowhere");
+}
+
+LUTHIER_TEST (PresetRename, aPresetFromAReopenedSessionStaysLoaded)
+{
+    OwnPresets own;
+    juce::MemoryBlock session;
+    juce::File before;
+
+    {
+        LuthierAudioProcessor processor;
+        before = own.save (processor.getPresetManager(), "Foo", "PRT");
+        processor.getStateInformation (session);
+    }
+
+    LuthierAudioProcessor processor;
+    processor.setStateInformation (session.getData(), (int) session.getSize());
+    auto& manager = processor.getPresetManager();
+    CHECK (manager.getCurrentPresetName() == "Foo " + own.tag);
+
+    const auto after = own.sibling (before, "Bar");
+    const auto brought = own.sibling (juce::File (manager.getUserPresetFolder()).getChildFile ("User").getChildFile (before.getFileName()), "Foo");
+    CHECK (rename (processor, before, "Bar " + own.tag));
+    CHECK (manager.getCurrentPresetName() == "Bar " + own.tag);
+    CHECK (manager.saveCurrent());
+    CHECK (manager.getCurrentPresetFile() == after);
+    CHECK_MSG (! before.existsAsFile() && ! brought.existsAsFile(), "saving brought the old name back");
+}
+
+LUTHIER_TEST (PresetRename, undoingALoadIsNotMistakenForThePresetItLeft)
+{
+    LuthierAudioProcessor processor;
+    auto& manager = processor.getPresetManager();
+    OwnPresets own;
+    const auto a = own.save (manager, "A", "PRT");
+    const auto b = own.save (manager, "B", "PRT");
+    const auto aName = "A " + own.tag;
+    CHECK (manager.loadPreset (manager.indexOfPreset (aName)));
+    const auto stateOfA = processor.getPresetManager().toVar (aName, "PRT");
+    CHECK (manager.loadPreset (manager.indexOfPreset ("B " + own.tag)));
+
+    // What undo does: A's state comes back, the index and the file do not.
+    CHECK (manager.fromVar (stateOfA));
+    CHECK (manager.getCurrentPresetName() == aName);
+
+    const auto bText = b.loadFileAsString();
+    CHECK (manager.saveCurrent());
+    CHECK_MSG (b.loadFileAsString() == bText, "saving A wrote over B");
+
+    CHECK (manager.loadPreset (manager.indexOfPreset ("B " + own.tag)));
+    CHECK (manager.fromVar (stateOfA));
+    const auto b2 = own.sibling (b, "B2");
+    CHECK (rename (processor, b, "B2 " + own.tag));
+    CHECK_MSG (manager.getCurrentPresetName() == aName, "A's sound was given B's name");
+    const auto b2Text = b2.loadFileAsString();
+    CHECK (manager.saveCurrent());
+    CHECK (b2.loadFileAsString() == b2Text);
+    CHECK (a.existsAsFile());
+}
+
+LUTHIER_TEST (PresetRename, setlistEntriesFollow)
+{
+    LuthierAudioProcessor processor;
+    auto& manager = processor.getPresetManager();
+    OwnPresets own;
+    const auto a = own.save (manager, "A", "PRT");
+    const auto b = own.save (manager, "B", "PRT");
+
+    Setlist set;
+    for (const auto& f : { a, b, a })
+    {
+        SetlistEntry entry;
+        entry.presetPath = f.getFullPathName();
+        set.addEntry (entry);
+    }
+
+    auto& player = processor.getSetlist();
+    player.setSetlist (set);
+    CHECK (player.goTo (1));
+    const auto renamed = own.sibling (a, "A2");
+    CHECK (rename (processor, a, "A2 " + own.tag));
+    CHECK (player.getPosition() == 1);
+    CHECK (player.getSetlist().getEntry (0).presetPath == renamed.getFullPathName());
+    CHECK (player.getSetlist().getEntry (1).presetPath == b.getFullPathName());
+    CHECK (player.goTo (0));
+    CHECK_MSG (player.getCurrentEntryData().getDynamicObject() != nullptr, player.getLastError());
+}
+
+LUTHIER_TEST (PresetBrowserUi, moreLikeThisCanBeLeft)
+{
+    for (bool advanced : { false, true })
+    {
+        Ui ui (advanced);
+        auto* panel = ui.open();
+        CHECK (panel != nullptr);
+        if (panel == nullptr) return;
+
+        const auto all = panel->getResults().size();
+        CHECK (all > 8);
+        const int listTop = panel->getBreadcrumbBackButton().getBottom();
+        const int entry = panel->getResults().front();
+
+        // Every preset measured, as if its preview had been rendered.
+        auto& index = panel->getLibrary().getIndex();
+
+        for (int i = 0; i < index.size(); ++i)
+        {
+            ToneFeatures tone;
+            tone.centroidLog2Hz = 10.0 + 0.01 * i;
+            tone.crestDb = 10.0 + (i % 7);
+            tone.valid = true;
+            index.applyAnalysis (index[i].soundHash, tone, {}, false, false);
+        }
+
+        panel->showSoundsLike (entry);
+        CHECK (! panel->getResults().empty() && panel->getResults().size() <= 8);
+        if (panel->getResults().empty()) return;
+        auto& back = panel->getBreadcrumbBackButton();
+        CHECK_MSG (back.isVisible() && back.getWidth() > 0 && back.getHeight() > 0 && back.getBottom() > listTop,
+                   "the way back has no size");
+
+        back.onClick();
+        CHECK (! panel->isShowingSoundsLike());
+        CHECK (panel->getResults().size() == all);
+
+        // Typing searches the library, and the view does not come back later.
+        panel->showSoundsLike (entry);
+        const auto name = panel->getLibrary().getIndex()[panel->getSoundsLike (entry).back()].info.name;
+        panel->getSearchBox().setText (name, juce::dontSendNotification);
+        panel->getSearchBox().onTextChange();
+        CHECK (! panel->isShowingSoundsLike());
+        CHECK (! panel->getResults().empty());
+        CHECK (UiPreferences::get().getString ("presetBrowser.viewSimilar", {}).isEmpty());
+
+        // A similar preset the search hides can still be picked.
+        panel->getSearchBox().setText ("zzz no such preset", juce::dontSendNotification);
+        panel->getSearchBox().onTextChange();
+        CHECK (panel->getResults().empty());
+        panel->revealEntry (entry);
+        CHECK (panel->getSelectedEntry() == entry);
+    }
+}
+
 /*  PB-37: the browser, its Options group and the cache buttons are each within
     3 interactions of the header, in both modes (gui-integration.md 0.2). */
 LUTHIER_TEST (PresetBrowserUi, PB37_reachability)

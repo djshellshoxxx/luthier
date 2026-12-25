@@ -28,10 +28,11 @@ public:
     }
     void event (uint8_t status, uint8_t d1, uint8_t d2, int64_t t, RouteOut& out) noexcept
     {
-        if (status == 0xfa) { armed = true; running = false; ticks = 0; lost = false; }
-        else if (status == 0xfb) { armed = false; running = true; if (! useHost) emit (TransportEvent::Continue, t, out); }
+        if (status == 0xfa) { armed = true; running = false; ticks = 0; located = lost = false; }
+        else if (status == 0xfb) { armed = false; running = true; aligned = false; if (! useHost) emit (TransportEvent::Continue, t, out); }
         else if (status == 0xfc) { armed = false; running = false; if (! useHost) emit (TransportEvent::Stop, t, out); }
-        else if (status == 0xf2 && ! running) ticks = ((int64_t) d1 + ((int64_t) d2 << 7)) * 6;
+        else if (status == 0xf2 && ! running)
+        { ticks = ((int64_t) d1 + ((int64_t) d2 << 7)) * 6; located = true; }
         else if (status == 0xf8)
         {
             if (lastTick >= 0 && t > lastTick)
@@ -50,8 +51,9 @@ public:
                 }
             }
             lastTick = t; lost = false;
-            if (armed) { running = true; armed = false; ticks = 0; if (! useHost) emit (TransportEvent::Start, t, out); }
-            else if (running) ++ticks;
+            if (armed) { running = true; armed = false; ticks = 0; aligned = false; if (! useHost) emit (TransportEvent::Start, t, out); }
+            else if (running) { if (located) aligned = false; else ++ticks; } // the first clock after a new position is that position
+            if (running) { located = false; if (activeSource == 1) followSong (t); }
         }
     }
     void finish (int64_t end, RouteOut& out) noexcept
@@ -66,7 +68,9 @@ public:
             useMidi = activeSource == 1 || end - autoCandidateAt >= hysteresis;
         }
         else autoCandidateAt = -1;
-        activeSource = useHost ? 2 : useMidi ? 1 : 0;
+        const int newSource = useHost ? 2 : useMidi ? 1 : 0;
+        if (newSource != activeSource) aligned = false; // the next clock says where the song is
+        activeSource = newSource;
         const double target = useHost ? host.bpm : useMidi ? midiBpm : internalBpm;
         // The canonical block time always refers to its first sample. Advancing
         // the timeline is analytic, so a tempo glide is independent of partitions.
@@ -114,6 +118,16 @@ public:
         internalBpm = std::clamp (60 * sr * weights / sum, 20., 300.); return internalBpm;
     }
 private:
+    // 3.3, 3.5: the beat comes from the clocks counted since Start or the song
+    // position. It jumps there once, then leans on the count, so that errors of
+    // the tempo estimate do not add up and a late clock is hardly heard.
+    void followSong (int64_t t) noexcept
+    {
+        advance (t);
+        const double beat = (double) ticks / 24.;
+        if (! aligned || std::abs (beat - phase) > .25) { phase = beat; aligned = true; }
+        else phase += .1 * (beat - phase);
+    }
     void advance (int64_t sample) noexcept
     {
         if (! phaseInitialised) { phaseSample = sample; phaseInitialised = true; return; }
@@ -145,6 +159,7 @@ private:
     bool phaseInitialised = false, tempoInitialised = false;
     std::array<double, 5> intervals {};
     std::array<double, 3> taps {};
+    bool located = false, aligned = false; // a song position waits for its clock; phase is on the song
     bool armed = false, running = false, lost = false, useHost = false, previousHostPlaying = false, previousHostValid = false;
     HostTransport host;
     TempoSource source = TempoSource::Auto;

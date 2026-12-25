@@ -73,6 +73,7 @@ void PresetBrowserPanel::ListModel::selectedRowsChanged (int lastRow)
 
     const auto& index = owner.getLibrary().getIndex();
     owner.deleteButton.setEnabled (entry >= 0 && ! index[entry].info.isFactory);
+    owner.renameButton.setEnabled (owner.deleteButton.isEnabled());
 
     // 4.4: an arrow key starts a preview after 150 ms (when "Preview on
     // selection" is on); a mouse click never does.
@@ -109,7 +110,17 @@ PresetBrowserPanel::PresetBrowserPanel (LuthierAudioProcessor& p)
     searchBox.setTextToShowWhenEmpty ("Search: a name, a tag or a sound (\"warm clean\")", Palette::textDisabled);
     searchBox.setColour (juce::TextEditor::backgroundColourId, Palette::panelSunken);
     searchBox.setTitle ("Search presets");
-    searchBox.onTextChange = [this] { refilter(); };   // 6.4: every keystroke, no debounce
+    searchBox.onTextChange = [this]   // 6.4: every keystroke, no debounce
+    {
+        // A search is over the whole library, not the eight presets in view.
+        if (similarTo.isNotEmpty() && searchBox.getText().trim().isNotEmpty())
+        {
+            similarTo.clear();
+            rememberView();
+        }
+
+        refilter();
+    };
     searchBox.onEscapeKey = [this] { handleBrowserKey (juce::KeyPress (juce::KeyPress::escapeKey)); };
     searchBox.addKeyListener (this);
 
@@ -245,6 +256,11 @@ PresetBrowserPanel::PresetBrowserPanel (LuthierAudioProcessor& p)
             });
     };
 
+    addAndMakeVisible (renameButton);
+    renameButton.setTooltip ("Give your own preset another name");
+    renameButton.setEnabled (false);
+    renameButton.onClick = [this] { promptRename(); };
+
     addAndMakeVisible (saveAsButton);
     saveAsButton.onClick = [this]
     {
@@ -293,7 +309,7 @@ PresetBrowserPanel::PresetBrowserPanel (LuthierAudioProcessor& p)
 
     for (auto* c : std::initializer_list<juce::Component*> { &speakerButton, &volumeSlider, &clearFiltersButton,
                                                              &saveAsButton, &morphToggle, &slotAButton, &morphSlider,
-                                                             &slotBButton, &deleteButton, &loadButton })
+                                                             &slotBButton, &renameButton, &deleteButton, &loadButton })
         c->setExplicitFocusOrder (order++);
 
     setFocusContainerType (juce::Component::FocusContainerType::keyboardFocusContainer);
@@ -598,8 +614,13 @@ void PresetBrowserPanel::refilter()
             sortBox.setSelectedId ((int) i + 1, juce::dontSendNotification);
 
     breadcrumb.setText (getBreadcrumbText(), juce::dontSendNotification);
-    breadcrumb.setVisible (similarTo.isNotEmpty());
-    breadcrumbClear.setVisible (similarTo.isNotEmpty());
+
+    if (const bool show = similarTo.isNotEmpty(); show != breadcrumb.isVisible())
+    {
+        breadcrumb.setVisible (show);
+        breadcrumbClear.setVisible (show);
+        resized();   // its strip opens above the list, or closes
+    }
 
     updateEmptyState();
     updateFooter();
@@ -662,6 +683,77 @@ void PresetBrowserPanel::selectEntry (int entry, bool scrollTo)
             list.selectRow (row, ! scrollTo, true);
             return;
         }
+}
+
+void PresetBrowserPanel::revealEntry (int entry)
+{
+    // The similar rows follow the filters, so only a search or the "Like:"
+    // view can be hiding one.
+    if (std::find (results.begin(), results.end(), entry) == results.end())
+    {
+        searchBox.setText ({}, juce::dontSendNotification);
+        clearSoundsLike();
+    }
+
+    selectEntry (entry);
+}
+
+juce::String PresetBrowserPanel::renameSelected (const juce::String& newName)
+{
+    const int entry = getSelectedEntry();
+    const auto name = newName.trim();
+
+    if (entry < 0 || getLibrary().getIndex()[entry].info.isFactory)
+        return "Choose one of your own presets to rename.";
+
+    if (juce::File::createLegalFileName (name).trim().isEmpty())
+        return "The name needs at least one letter or digit.";
+
+    const auto key = getLibrary().getIndex()[entry].key;
+
+    if (! getLibrary().renamePreset (entry, name))
+        return "\"" + name + "\" was not saved. Another preset may have that name, or the folder cannot be written to.";
+
+    refilter();
+
+    // By its place on disk, a preset without an id has a new key.
+    const auto& index = getLibrary().getIndex();
+    const int same = index.indexOfKey (key);
+    revealEntry (same >= 0 ? same : index.indexOfName (name));
+    return {};
+}
+
+void PresetBrowserPanel::promptRename()
+{
+    const int entry = getSelectedEntry();
+
+    if (entry < 0)
+        return;
+
+    auto* window = new juce::AlertWindow ("Rename preset", "Name the preset:", juce::MessageBoxIconType::NoIcon);
+    window->addTextEditor ("name", getLibrary().getIndex()[entry].info.name);
+    window->addButton ("Rename", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    window->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+    juce::Component::SafePointer<PresetBrowserPanel> self (this);
+    const auto key = getLibrary().getIndex()[entry].key;
+
+    window->enterModalState (true, juce::ModalCallbackFunction::create ([self, window, key] (int result)
+    {
+        // The list may have moved on while the question was open.
+        if (result != 1 || self == nullptr || self->getSelectedEntry() < 0
+              || self->getLibrary().getIndex()[self->getSelectedEntry()].key != key)
+            return;
+
+        const auto problem = self->renameSelected (window->getTextEditorContents ("name"));
+
+        if (problem.isNotEmpty())
+            juce::NativeMessageBox::showAsync (juce::MessageBoxOptions()
+                                                   .withIconType (juce::MessageBoxIconType::WarningIcon)
+                                                   .withTitle ("The preset was not renamed")
+                                                   .withMessage (problem)
+                                                   .withButton ("OK"), nullptr);
+    }), true);
 }
 
 bool PresetBrowserPanel::selectPresetNamed (const juce::String& name)
@@ -1247,10 +1339,12 @@ void PresetBrowserPanel::layoutContent (juce::Rectangle<int> content)
     auto bottom = content.removeFromBottom (Metrics::buttonHeight);
     content.removeFromBottom (Metrics::gridHalf);
 
-    // Bottom row: [Save As] [Morph] A ===o=== B          [Delete] [Load]
+    // Bottom row: [Save As] [Morph] A ===o=== B [Rename] [Delete] [Load]
     loadButton.setBounds (bottom.removeFromRight (90));
     bottom.removeFromRight (Metrics::gridHalf);
-    deleteButton.setBounds (bottom.removeFromRight (90));
+    deleteButton.setBounds (bottom.removeFromRight (70));
+    bottom.removeFromRight (Metrics::gridHalf);
+    renameButton.setBounds (bottom.removeFromRight (85));
     bottom.removeFromRight (Metrics::grid);
     saveAsButton.setBounds (bottom.removeFromLeft (100));
     bottom.removeFromLeft (Metrics::gridHalf);

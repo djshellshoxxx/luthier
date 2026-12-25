@@ -129,6 +129,10 @@ public:
     bool isOversamplingCrossfading() const noexcept { return fadeLeft > 0; }
     double getOversampledRate() const noexcept { return oversampler.getOversampledRate(); }   // performance-budget.md 7
 
+    /** How often the filters were designed. The host bridge re-sends every
+        control each block, and a value that has not moved must not count. */
+    std::uint32_t getFilterDesignCount() const noexcept { return filterDesigns; }
+
     //==========================================================================
     /** Mono in, mono out. The amp is a mono device; stereo appears later, at the
         cabinet. */
@@ -164,6 +168,10 @@ private:
     void updateVoicing() noexcept;
     void updateFilters() noexcept;
     void updateBeyondStock() noexcept;
+    void setToneControl (double& control, double n) noexcept;
+
+    /** Into standby is a switch, softened; out of it the valves warm up. */
+    void setWarmupTime() noexcept { warmupGain.setTime (standby ? 0.02 : 8.0); }
 
     inline double preampStage (double x, int stageIndex) noexcept;
     inline double powerAmpStage (double x) noexcept;
@@ -181,6 +189,7 @@ private:
     double gainNorm = 0.35, masterNorm = 0.7;
     double bassNorm = 0.5, midNorm = 0.5, trebleNorm = 0.5, presenceNorm = 0.4;
     bool brightSwitch = false, midBoost = false, standby = false;
+    std::uint32_t filterDesigns = 0;
 
     Oversampler oversampler;
     ToneStack toneStack;

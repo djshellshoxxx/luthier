@@ -661,6 +661,21 @@ bool Tune::setSetlist (std::vector<TuneSetlistEntry> newSetlist)
     return true;
 }
 
+bool Tune::addSetlistEntryAfter (const juce::String& original, const juce::String& newSection)
+{
+    auto& list = arrangement.setlist;
+
+    if (list.empty())
+        return false;
+
+    const auto last = std::find_if (list.rbegin(), list.rend(),
+                                    [&original] (const TuneSetlistEntry& e) { return e.section == original; });
+    TuneSetlistEntry entry;
+    entry.section = newSection;
+    list.insert (last != list.rend() ? last.base() : list.end(), entry);
+    return true;
+}
+
 //==============================================================================
 bool Tune::insertChord (int sectionIndex, int chordIndex, const ChordCell& cell)
 {

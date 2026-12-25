@@ -670,8 +670,12 @@ NoiseEvent SlapEngine::makeContactBuzz (const SlapStrike& strike, bool wound, do
     e.brightness = juce::jlimit (0.2, 0.9, 0.55 + 0.3 * (thumb ? settings.thumbHardness : contact));
     e.texture = NoiseTexture::metallic;
     e.attackMs = 0.3;
-    e.holdMs = 0.0;
-    e.decayMs = thumb ? 24.0 - 12.0 * settings.thumbHardness : 10.0;
+
+    // The thumb drives the string down until it has come back round and hit the
+    // frets again (2.1): with one contact alone a slap is duller than a pluck.
+    // A pop snaps back once.
+    e.holdMs = thumb ? 14.0 : 0.0;
+    e.decayMs = thumb ? 7.0 - 3.5 * settings.thumbHardness : 10.0;
 
     // One contact a cycle, as fret-buzz.md's generator does.
     e.burstHz = juce::jmax (20.0, fundamentalHz);

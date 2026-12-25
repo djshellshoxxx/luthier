@@ -8,10 +8,18 @@ namespace luthier::reference
 {
 namespace
 {
+// Several writers may meet at a folder that is not there yet. The one whose
+// mkdir comes second is told it failed; that is no failure, so look again.
+bool ensureDirectory(const juce::File& directory)
+{
+    for (int attempt = 0; attempt < 4; ++attempt)
+        if (directory.createDirectory()) return true;
+    return directory.isDirectory();
+}
 bool putBlobInDirectory(const juce::File& directory,const AssetHash& hash,const uint8_t* data,size_t size)
 {
     if ((size != 0 && data == nullptr) || hash != AssetStore::hashBlob(data,size)) return false;
-    if (! directory.createDirectory()) return false;
+    if (! ensureDirectory(directory)) return false;
     const auto target = directory.getChildFile(hash.toHex() + ".blob");
     // Same-directory temporary + OS atomic replacement. Never delete the old
     // target first (File::moveFileTo may fall back to delete+copy on failure).

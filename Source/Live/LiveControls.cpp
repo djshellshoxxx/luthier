@@ -150,6 +150,41 @@ void MonitorMix::setEqLowDb (double db) noexcept  { eqLowDb.store (juce::jlimit 
 void MonitorMix::setEqMidDb (double db) noexcept  { eqMidDb.store (juce::jlimit (-18.0, 18.0, db), std::memory_order_relaxed); }
 void MonitorMix::setEqHighDb (double db) noexcept { eqHighDb.store (juce::jlimit (-18.0, 18.0, db), std::memory_order_relaxed); }
 
+juce::var MonitorMix::toVar() const
+{
+    auto* o = new juce::DynamicObject();
+    o->setProperty ("level", getLevelDb());
+    o->setProperty ("pan", getPan());
+    o->setProperty ("main", getMainLevelDb());
+    o->setProperty ("sidechain", getSidechainLevelDb());
+    o->setProperty ("click", getClickLevelDb());
+    o->setProperty ("eqLow", getEqLowDb());
+    o->setProperty ("eqMid", getEqMidDb());
+    o->setProperty ("eqHigh", getEqHighDb());
+    return juce::var (o);
+}
+
+void MonitorMix::fromVar (const juce::var& state)
+{
+    const auto read = [&state] (const char* key, double fallback)
+    {
+        // Text would read as 0, which for the level is full volume rather than off.
+        const auto value = state.getProperty (key, {});
+        const double v = value.isDouble() || value.isInt() || value.isInt64() ? (double) value : fallback;
+        return std::isfinite (v) ? v : fallback;
+    };
+
+    setLevelDb (read ("level", -100.0));
+    setPan (read ("pan", 0.0));
+    setMainLevelDb (read ("main", 0.0));
+    setSidechainLevelDb (read ("sidechain", 0.0));
+    setClickLevelDb (read ("click", -6.0));
+    setEqLowDb (read ("eqLow", 0.0));
+    setEqMidDb (read ("eqMid", 0.0));
+    setEqHighDb (read ("eqHigh", 0.0));
+}
+
+//==============================================================================
 void MonitorMix::updateFilters() noexcept
 {
     const double low = eqLowDb.load (std::memory_order_relaxed);

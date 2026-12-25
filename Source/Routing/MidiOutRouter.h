@@ -15,6 +15,13 @@
     Real-time safety: owned buffers are reserved in prepare(). Production callers
     use emitBounded with a guaranteed destination reservation. The compatibility
     emit overload requires its caller to provide sufficient destination capacity.
+
+    Held notes: every note-on that reaches the output is remembered per source,
+    so that switching a source (or MIDI out) off, changing its channel or a
+    drain request releases it at sample 0, retrying while the bounded buffer is
+    full. The tracker is used only for those releases; the normal stream is not
+    altered. Sources are tracked separately, so when two hold the same channel
+    and note, draining one sends a note-off although the other still sounds.
 */
 
 #include <juce_audio_basics/juce_audio_basics.h>
@@ -23,7 +30,6 @@
 
 #include <array>
 #include <atomic>
-#include <bitset>
 
 namespace luthier
 {
@@ -82,6 +88,9 @@ private:
 class MidiOutRouter
 {
 public:
+    /** Whose held notes are whose. */
+    enum class Source { passThrough = 0, rhythm, stringActivity, tune, jam };
+
     MidiOutRouter();
 
     void prepare (double sampleRate, int maxBlockSize);
@@ -111,17 +120,50 @@ public:
     void emitBounded (juce::MidiBuffer& midiMessages, const MidiOutConfig&,
                       const StringActivityQueue&, int numSamples, int reservedBytes) noexcept;
 
+    /** A stream generated outside the router (the tune, the Jam band), added
+        after emit. Call every block, with `enabled` false while the source is
+        off, so that its held notes are released. Returns how many events did
+        not fit. */
+    int emitExtra (Source, juce::MidiBuffer& midiMessages, const juce::MidiBuffer& events,
+                   bool enabled, int numSamples, int reservedBytes) noexcept;
+
+    /** Releases every source's held notes in the next emit, for whatever ends
+        notes without reporting note-offs (Panic). Any thread. */
+    void requestDrain() noexcept { drainRequested.store (true, std::memory_order_release); }
+
     /** Events that did not fit this block's reservation. Diagnostics only. */
     int getOverflowCount() const noexcept { return overflow.load (std::memory_order_relaxed); }
 
 private:
     void emitImpl (juce::MidiBuffer&, const MidiOutConfig&, const StringActivityQueue&,
                    int numSamples, int reservedBytes) noexcept;
+
+    /** One source's unreleased note-ons, per channel and note. Only string
+        activity counts past one: two strings can sound the same pitch. Each
+        string counts once per pitch, since the engine reports no end for a note
+        that a hammer-on replaces and the same line may come round for hours. */
+    struct HeldNotes
+    {
+        std::array<std::array<juce::uint8, 128>, 16> count {};
+        int total = 0;
+        bool drainPending = false;
+    };
+
+    static constexpr int kNumSources = 5;
+
+    HeldNotes& heldBy (Source s) noexcept { return held[(size_t) s]; }
+    void track (Source, const juce::uint8* data, int numBytes) noexcept;
+    void markForDrain (Source) noexcept;
+    void drain (Source, juce::MidiBuffer&, int reservedBytes) noexcept;
+    bool append (juce::MidiBuffer&, int reservedBytes, const juce::uint8* data, int numBytes, int offset) noexcept;
+
     juce::MidiBuffer captured;
     juce::MidiBuffer rhythm;
-    std::array<std::bitset<128>, 16> rhythmHeld {};
-    int rhythmHeldCount = 0;
-    bool rhythmDrainPending = false;
+    std::array<HeldNotes, kNumSources> held {};
+    std::array<juce::uint16, 128> stringsOn {};   ///< string activity: the strings counted for each pitch
+    juce::uint16 sustainHeld = 0;   ///< pass-through channels left with CC 64 above 0
+    std::atomic<bool> drainRequested { false };
+    int lastChannel = 1, lastJamDrumChannel = 10, lastJamBassChannel = 11;
 
     std::array<std::atomic<float>, MidiOutConfig::kNumMacroCcs> macroValues;
     std::array<float, MidiOutConfig::kNumMacroCcs> lastSentMacro {};

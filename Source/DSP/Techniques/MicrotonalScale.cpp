@@ -89,6 +89,13 @@ bool MicrotonalScale::loadScala (const juce::String& text, juce::String& error)
             cents = 1200.0 * std::log2 (num / den);
         }
 
+        // "nan." and "inf." parse as numbers, and would never end the loop below.
+        if (! std::isfinite (cents))
+        {
+            error = "Line \"" + lines[2 + i] + "\" is not a pitch.";
+            return false;
+        }
+
         degrees[(size_t) i + 1] = cents;
     }
 
@@ -153,14 +160,14 @@ bool MicrotonalScale::loadTun (const juce::String& text, juce::String& error)
 
         if (key == "basefreq")
         {
-            if (value > 0.0)
+            if (value > 0.0 && std::isfinite (value))
                 baseFreq = value;
         }
         else if (key.startsWith ("note"))
         {
             const int n = key.fromFirstOccurrenceOf ("note", false, false).trim().getIntValue();
 
-            if (juce::isPositiveAndBelow (n, 128))
+            if (juce::isPositiveAndBelow (n, 128) && std::isfinite (value))
             {
                 notes[(size_t) n] = value;
                 seen[(size_t) n] = true;

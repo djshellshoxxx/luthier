@@ -323,7 +323,19 @@ void TuneSectionStrip::performMenuItem (int sectionIndex, int itemId)
     if (itemId == duplicateItem)
     {
         if (session.edit (TuneEditClass::sectionEdit, "Duplicate section",
-                          [sectionIndex] (Tune& t) { return t.duplicateSection (sectionIndex) >= 0; }))
+                          [sectionIndex] (Tune& t)
+                          {
+                              const auto* original = t.getSection (sectionIndex);
+                              const auto originalName = original != nullptr ? original->name : juce::String();
+                              const int copy = t.duplicateSection (sectionIndex);
+
+                              if (copy < 0)
+                                  return false;
+
+                              // With a setlist the copy would not play until it had an entry.
+                              t.addSetlistEntryAfter (originalName, t.getSection (copy)->name);
+                              return true;
+                          }))
             session.setSelectedSection (sectionIndex + 1);
     }
     else if (itemId == deleteItem)
@@ -986,11 +998,23 @@ void TunePanel::buildMelody()
     {
         if (recordToggle.getButton().getToggleState())
         {
-            session.beginRecording (session.getSelectedSection());
+            const int index = session.getSelectedSection();
+            const int span = firstSpanOf (session.getTune(), index);
 
-            // A take is played against the section: start it if nothing plays.
-            if (session.isRecording() && ! player.isPlaying())
-                player.playFromSection (juce::jmax (0, firstSpanOf (session.getTune(), session.getSelectedSection())));
+            // Only notes played while the section plays are part of a take, so
+            // one into a section that never plays would come back empty.
+            if (const auto* s = session.getTune().getSection (index); s != nullptr && span < 0)
+            {
+                processor.postStateNotice (s->name + " is not in the setlist, so it never plays. Add it there to record into it.");
+            }
+            else
+            {
+                session.beginRecording (index);
+
+                // A take is played against the section: start it if nothing plays.
+                if (session.isRecording() && ! player.isPlaying())
+                    player.playFromSection (juce::jmax (0, span));
+            }
         }
         else
         {
@@ -1084,7 +1108,8 @@ void TunePanel::buildMelody()
     freezeButton.onClick = [this]
     {
         const int index = session.getSelectedSection();
-        const int pass = player.getPass();
+        const int span = findSpanToFreeze (session.getTune(), index, player.getPlayingSpan());
+        const int pass = improvisedPassFor (player.getImprovisedPass(), juce::jmax (0, span));
 
         session.edit (TuneEditClass::melodyRecord, "Record melody (Improvise freeze)",
                       [index, pass] (Tune& t) { return freezeImprovisedPass (t, index, pass); });

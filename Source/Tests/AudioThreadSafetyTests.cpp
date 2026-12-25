@@ -184,7 +184,8 @@ LUTHIER_TEST (MidiLearn, learningDoesNotAllocateOrLockOnTheAudioThread)
     CHECK (learn.getCcForParameter (ParamIDs::macroDrive) == 21);
     CHECK (! learn.isLearning());
 
-    // Applying a mapping afterwards allocates nothing either.
+    // Applying a mapping afterwards allocates nothing either, several targets included.
+    learn.addMapping (ParamIDs::macroTone, 21);
     juce::MidiBuffer apply;
     apply.ensureSize (1024);
     apply.addEvent (juce::MidiMessage::controllerEvent (1, 21, 100), 0);

@@ -621,6 +621,8 @@ void PatternLibrary::addFactoryPatterns()
     patterns.clear();
 
     // ---- strum patterns ---------------------------------------------------------
+    // Swing moves the odd steps, so a pattern of swung eighths is written on an
+    // eighth-note grid: on sixteenths its offbeats are even steps and stay straight.
     patterns.push_back (makeStrum ("Country Boom Chick", "d...U.d.D...u...",
                                    Subdivision::sixteenth, 0.55, "country acoustic medium",
                                    "aaaahhhhllllhhhh"));
@@ -660,8 +662,8 @@ void PatternLibrary::addFactoryPatterns()
     patterns.push_back (makeStrum ("Bossa Comp", "d...u..d..u.d...",
                                    Subdivision::sixteenth, 0.5, "latin bossa soft"));
 
-    patterns.push_back (makeStrum ("Blues Shuffle", "d.u.d.u.d.u.d.u.",
-                                   Subdivision::sixteenth, 0.66, "blues shuffle swung"));
+    patterns.push_back (makeStrum ("Blues Shuffle", "dudududu",
+                                   Subdivision::eighth, 0.66, "blues shuffle swung"));
 
     patterns.push_back (makeStrum ("Country Rake", "r...d...r...d...",
                                    Subdivision::sixteenth, 0.55, "country blues rake"));
@@ -677,17 +679,17 @@ void PatternLibrary::addFactoryPatterns()
 
     // The remaining strum patterns exist so that every genre kit in GenreKit.cpp
     // resolves to something the library actually holds.
-    patterns.push_back (makeStrum ("Nashville Strum", "d...d.u.d.u.d.u.",
-                                   Subdivision::sixteenth, 0.54, "country nashville acoustic"));
+    patterns.push_back (makeStrum ("Nashville Strum", "d.dududu",
+                                   Subdivision::eighth, 0.54, "country nashville acoustic"));
 
     patterns.push_back (makeStrum ("Modern Country", "d.u.D.u.d.u.D.u.",
                                    Subdivision::sixteenth, 0.5, "country modern electric"));
 
-    patterns.push_back (makeStrum ("Chicago Shuffle", "d.u.D.u.d.u.D.u.",
-                                   Subdivision::sixteenth, 0.66, "blues chicago shuffle swung"));
+    patterns.push_back (makeStrum ("Chicago Shuffle", "duDuduDu",
+                                   Subdivision::eighth, 0.66, "blues chicago shuffle swung"));
 
-    patterns.push_back (makeStrum ("Modern Blues Rhythm", "d...D.u.d...D.u.",
-                                   Subdivision::sixteenth, 0.58, "blues modern electric"));
+    patterns.push_back (makeStrum ("Modern Blues Rhythm", "d.Dud.Du",
+                                   Subdivision::eighth, 0.58, "blues modern electric"));
 
     patterns.push_back (makeStrum ("Samba Comp", "d.u.du.ud.u.du.u",
                                    Subdivision::sixteenth, 0.5, "latin samba brazilian"));
@@ -695,9 +697,9 @@ void PatternLibrary::addFactoryPatterns()
     patterns.push_back (makeStrum ("Latin Ballad", "d.......u...d...",
                                    Subdivision::sixteenth, 0.5, "latin ballad soft"));
 
-    patterns.push_back (makeStrum ("Rocksteady Skank", "..u...u...u...u.",
-                                   Subdivision::sixteenth, 0.56, "reggae rocksteady offbeat",
-                                   "..h...h...h...h."));
+    patterns.push_back (makeStrum ("Rocksteady Skank", ".u.u.u.u",
+                                   Subdivision::eighth, 0.56, "reggae rocksteady offbeat",
+                                   ".h.h.h.h"));
 
     patterns.push_back (makeStrum ("Dub Skank", "..u.......u.....",
                                    Subdivision::sixteenth, 0.5, "reggae dub sparse",

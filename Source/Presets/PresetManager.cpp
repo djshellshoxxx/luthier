@@ -204,7 +204,11 @@ void PresetManager::addSearchFolder (const juce::File& folder)
     if (folder.isDirectory() && ! searchFolders.contains (folder))
     {
         searchFolders.add (folder);
-        refresh();
+
+        // Before the first read of the list there is nothing to bring up to
+        // date: that read scans every folder (ensureScanned).
+        if (scanned.load())
+            refresh();
     }
 }
 
@@ -260,21 +264,41 @@ void PresetManager::refresh()
     presets.sort (sorter);
 
     // Keep the current selection pointing at the same preset after a rescan.
-    currentIndex = -1;
-
-    for (int i = 0; i < presets.size(); ++i)
-    {
-        if (presets[i].name == currentName)
-        {
-            currentIndex = i;
-            break;
-        }
-    }
+    currentIndex = findCurrentIndex();
 
     // Released last, so a concurrent audio-thread isScanned() only sees `true`
     // once `presets` is fully built.
     scanned.store (true);
     sendChangeMessage();
+}
+
+int PresetManager::findCurrentIndex() const noexcept
+{
+    // Two categories can each hold a preset of one name, so the name alone is
+    // not enough: the uid says which, then the file it was loaded from.
+    int best = -1, bestScore = -1;
+
+    for (int i = 0; i < presets.size(); ++i)
+    {
+        const auto& info = presets.getReference (i);
+
+        const bool sameName = info.name == currentName;
+
+        // A load names the preset after its file, which cannot hold every character.
+        if (! sameName && info.file.getFileNameWithoutExtension() != currentName)
+            continue;
+
+        const int score = (currentUid.isNotEmpty() && info.uid == currentUid ? 4 : 0)
+                            + (info.file == currentFile ? 2 : 0) + (sameName ? 1 : 0);
+
+        if (score > bestScore)
+        {
+            best = i;
+            bestScore = score;
+        }
+    }
+
+    return best;
 }
 
 void PresetManager::ensureScanned() const
@@ -397,6 +421,25 @@ const PresetInfo* PresetManager::getPreset (int index) const noexcept
         return nullptr;
 
     return &presets.getReference (index);
+}
+
+void PresetManager::noteRenamed (const PresetInfo& before, const juce::File& now, const juce::String& name)
+{
+    // A restored state (a reopened session, undo) brings the name and uid back
+    // but not the file, so the file alone cannot say which preset is loaded.
+    if (currentName != before.name && currentName != before.file.getFileNameWithoutExtension())
+        return;
+
+    const bool loaded = currentUid.isNotEmpty() && before.uid.isNotEmpty()
+                          ? currentUid == before.uid
+                          : currentFile == juce::File() || currentFile == before.file;
+
+    if (! loaded)
+        return;
+
+    currentFile = now;
+    currentFileStamp = now.getLastModificationTime();
+    currentName = name;
 }
 
 int PresetManager::indexOfPreset (const juce::String& name) const noexcept
@@ -1592,6 +1635,14 @@ void PresetManager::stampSaveTime()
 bool PresetManager::saveCurrent()
 {
     const auto* info = getPreset (currentIndex);
+
+    // Undo and a setlist step restore another preset's sound without moving the
+    // index. Saving that sound over the indexed preset would lose it.
+    if (info != nullptr && ! info->isFactory && info->uid != currentUid)
+    {
+        currentIndex = findCurrentIndex();
+        info = getPreset (currentIndex);
+    }
 
     // A factory preset is never overwritten: saving one becomes a user copy.
     if (info == nullptr || info->isFactory)

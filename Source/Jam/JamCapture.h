@@ -22,11 +22,20 @@ struct JamCaptureEvent
     int64_t sample = 0;        ///< absolute, including the latency offset
     double ppq = 0.0;          ///< the band's musical position (no offset)
     double bpm = 120.0;
-    int barLengthQuarters = 4; ///< numerator * 4 / denominator, rounded
+    int16_t numerator = 4, denominator = 4;   ///< the band's meter
     int8_t part = 0;           ///< 0 drums, 1 bass, 2 a style marker
     uint8_t note = 0;
     uint8_t velocity = 0;      ///< 0 = note-off
     int16_t style = 0, variation = 0, intensity = 0, kit = 0;   ///< markers only
+
+    void setMeter (int top, int bottom) noexcept
+    {
+        numerator = (int16_t) juce::jlimit (1, 255, top);
+        denominator = (int16_t) juce::jlimit (1, 128, bottom);
+    }
+
+    /** In quarters: 3.5 for 7/8. */
+    double barLength() const noexcept { return numerator * 4.0 / denominator; }
 };
 
 class JamCapture
@@ -76,8 +85,8 @@ public:
             for (const auto& e : out)
                 lastPpq = juce::jmax (lastPpq, e.ppq);
 
-            const double barLength = (double) juce::jmax (1, out.back().barLengthQuarters);
-            const double lastBarStart = std::floor (lastPpq / barLength) * barLength;
+            const double barLength = out.back().barLength();
+            const double lastBarStart = std::floor (lastPpq / barLength + 1.0e-9) * barLength;
             const double from = lastBarStart - (bars - 1) * barLength;
 
             out.erase (std::remove_if (out.begin(), out.end(),

@@ -314,6 +314,27 @@ LUTHIER_TEST (TunePanel, recordingQuantisesATakeIntoTheSection)
     CHECK (f.session.getUndoDescription() == "Record melody (Record)");
 }
 
+LUTHIER_TEST (TunePanel, aSectionThatNeverPlaysRefusesATakeAndSaysWhy)
+{
+    Fixture f;
+    type (*f.panel, "[Verse] Am F [Chorus] C G");
+    Tune tune = f.session.getTune();
+    tune.setSetlist ({ { "Verse", 1 } });
+    f.session.newTune (tune);
+    f.session.setSelectedSection (1);
+    f.processor.takeStateNotices();
+
+    press (f.panel->getRecordButton());
+    CHECK_MSG (! f.session.isRecording(), "the take would have come back empty");
+    CHECK (! f.panel->getRecordButton().getToggleState());
+    CHECK (! f.player.isPlaying());
+    CHECK (f.processor.takeStateNotices().joinIntoString (";").contains ("Chorus"));
+
+    f.session.setSelectedSection (0);
+    CHECK (press (f.panel->getRecordButton()));
+    CHECK (f.session.isRecording());
+}
+
 LUTHIER_TEST (TunePanel, aTakeFromMidiInLandsInTheSectionItWasPlayedIn)
 {
     Fixture f;

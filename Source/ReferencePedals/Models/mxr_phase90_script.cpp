@@ -2,6 +2,7 @@
 #include "mxr_phase90_script.h"
 #include "../Common/TempoSync.h"
 #include <functional>
+#include <limits>
 namespace luthier::reference::models
 {
 namespace
@@ -98,7 +99,9 @@ void MxrPhase90Script::prepare(double sampleRate,int,int)
 {
     sr=sampleRate;triangleCoefficient=1-std::exp(-1/(sr*.02));fadeStep=1/(sr*.005);prepareParams(sr);oscillator.prepare(sr);noise.reset(seed);
     for (auto& spread : mismatch) spread = noise.next();
-    for (auto& filter : highpass) filter.setLowpass(sr, 1.6);
+    const double g = std::tan(common::pi * common::frequency(sr, 1.6) / common::sampleRate(sr));
+    highpassB = g / (1 + g);
+    highpassA = (g - 1) / (g + 1);
     (void)sweepTable(); // Initialise the shared table before the first audio callback.
     updateSweepOffsets();
     reset();
@@ -106,7 +109,7 @@ void MxrPhase90Script::prepare(double sampleRate,int,int)
 void MxrPhase90Script::reset() noexcept
 {
     states={};feedback[0]=feedback[1]=0;triangle[0]=triangle[1]=.5;
-    oscillator.setPhase(0);noise.reset(seed);for(auto& f:highpass)f.reset();engage=enabled ? 1:0;
+    oscillator.setPhase(0);noise.reset(seed);for(int c=0;c<2;++c)highpassInput[c]=highpassLow[c]=0;engage=enabled ? 1:0;
     coefficientClock=0;lastSpeed=lastVariant=-1;
     for(int c=0;c<2;++c)for(int k=0;k<4;++k)
     {
@@ -162,47 +165,76 @@ void MxrPhase90Script::render(double* left,double* right,int n,bool internalBypa
     const bool mono = value(12) > .5f;
     const bool hissEnabled = value(11) > .5f;
     const double syncRate = sync ? std::clamp(common::TempoSync::rate(time.bpm, quarters[int(value(7))]), .1, 16.) : 0.;
-    const auto& table = sweepTable();
-    // Within this range the full 330–3300 Hz sweep and legal ±10% mismatch
-    // stay strictly inside the interpolation table. Other rates use the circuit formula.
-    const bool useTable = sr >= 32000 && sr <= 1000000;
-    using Stereo = std::array<double, 2>;
-    struct Frame
-    {
-        Stereo dry, input, signal;
-        double mix, engage, dryGain, wetGain;
-    };
-    constexpr int tileSize = 16;
+    const double engageTarget = enabled ? 1.0 : 0.0;
     // Direct model callers may supply shifted, overlapping channel spans.
     // Preserve the per-frame read/write order in that case.
     const std::less<double*> precedes;
     const bool partialOverlap = left != right && precedes(left, right + n) && precedes(right, left + n);
-    const int batchSize = partialOverlap ? 1 : tileSize;
-    Frame frames[tileSize];
-    Stereo coefficients[4][tileSize];
 
-    auto applyStage = [&](int stage, int t) {
+    // Audio arrays interleave the channels so that compilers can work on both at
+    // once. The short loops below select between constants and stay separate on
+    // purpose: a branch or a merged loop makes some compilers fall back to scalar.
+    constexpr int tileSize = 32, stages = 4, lanes = 2 * stages;
+    double phases[2 * tileSize], ends[2 * tileSize], lengths[2 * tileSize], ramps[2 * tileSize];
+    double dry[2 * tileSize], input[2 * tileSize], signal[2 * tileSize], hiss[2 * tileSize];
+    double mixes[2 * tileSize], depths[tileSize], engages[tileSize];
+    // Row t holds the coefficients of stage k for frame t - k, last stage first,
+    // so that each row lines up with four consecutive frames of signal.
+    double coefficients[tileSize + stages - 1][lanes];
+    const auto laneOf = [](int stage, int channel) { return 2 * (stages - 1 - stage) + channel; };
+    double state[lanes];
+    for (int k = 0; k < stages; ++k)
         for (int c = 0; c < 2; ++c)
-        {
-            const double sample = frames[t].signal[c];
-            const double a = coefficients[stage][t][c];
-            const double y = a * sample + states[stage][c];
-            const double state = sample - a * y;
-            states[stage][c] = std::abs(state) < 1e-30 ? 0 : state;
-            // The argument is positive for every finite y. Making that explicit
-            // lets C++ compilers vectorize sqrt without a negative-domain errno path.
-            frames[t].signal[c] = y / std::sqrt(std::abs(1 + .04 * y * y));
-        }
+            state[laneOf(k, c)] = states[k][c];
+    const double a1 = highpassA, b0 = highpassB;
+    double lastInput[]{highpassInput[0], highpassInput[1]}, lastLow[]{highpassLow[0], highpassLow[1]};
+    if (!hissEnabled)
+        std::fill(std::begin(hiss), std::end(hiss), 0.0);
+
+    // softGuard() changes nothing within its limits, so test a whole tile at once.
+    const auto guard = [](double* samples, int size) noexcept {
+        std::int64_t outside = 0;
+        for (int j = 0; j < size; ++j)
+            outside |= std::abs(samples[j]) <= 16.0 ? 0 : 1;
+        if (outside != 0)
+            for (int j = 0; j < size; ++j)
+                samples[j] = softGuard(samples[j]);
+    };
+    const auto flush = [](double x) { return std::abs(x) < 1e-30 ? 0.0 : x; };
+    // One nonlinear all-pass step on independent lanes. The square root's argument
+    // is positive for every finite y. Making that explicit lets C++ compilers
+    // vectorize it without a negative-domain errno path.
+    const auto allpassLane = [](double& sample, double& memory, double a) {
+        const double y = a * sample + memory;
+        const double next = sample - a * y;
+        memory = std::abs(next) < 1e-30 ? 0 : next;
+        sample = y / std::sqrt(std::abs(1 + .04 * y * y));
+    };
+    const auto applyStage = [&](int k, int t) {
+        for (int c = 0; c < 2; ++c)
+            allpassLane(signal[2 * t + c], state[laneOf(k, c)], coefficients[t + k][laneOf(k, c)]);
     };
 
     for (int first = 0; first < n;)
     {
-        const int count = std::min(batchSize, n - first);
+        const int count = partialOverlap ? 1 : std::min(tileSize, n - first);
+        // Parked controls return the same values for every frame in the tile.
+        const bool parked = !isSmoothing(0) && !isSmoothing(3) && !isSmoothing(4) && !isSmoothing(8)
+                         && engage == engageTarget;
+        double offset = 0;
+        const auto storePhase = [&](int t) {
+            const double phase = oscillator.phase();
+            phases[2 * t] = phase;
+            phases[2 * t + 1] = phase + offset;
+            if (enabled)
+                oscillator.advance();
+        };
         for (int t = 0; t < count; ++t)
         {
-            const int i = first + t;
-            const double speed = nextSmoothed(0), depth = nextSmoothed(3);
-            const double mix = nextSmoothed(4), offset = nextSmoothed(8) / 360;
+            const double speed = nextSmoothed(0);
+            depths[t] = nextSmoothed(3);
+            mixes[2 * t] = mixes[2 * t + 1] = nextSmoothed(4);
+            offset = nextSmoothed(8) / 360;
             const bool changed = speed != lastSpeed || variant != lastVariant;
             if (changed)
             {
@@ -210,100 +242,155 @@ void MxrPhase90Script::render(double* left,double* right,int n,bool internalBypa
                 lastVariant = variant;
                 cachedRate = .3 * std::pow(variant > .5f ? 16 / .3 : 25, speed);
             }
-            if (i == 0 || changed)
+            if (first + t == 0 || changed)
                 oscillator.setRate(sync ? syncRate : cachedRate);
-            engage += std::clamp((enabled ? 1.0 : 0.0) - engage, -fadeStep, fadeStep);
-            auto& frame = frames[t];
-            frame.mix = mix;
-            frame.engage = engage;
-            if (internalBypass && engage > 0 && engage < 1)
+            engage += std::clamp(engageTarget - engage, -fadeStep, fadeStep);
+            engages[t] = engage;
+            storePhase(t);
+            if (parked)
             {
-                constexpr double halfPi = 1.57079632679489661923;
-                frame.dryGain = std::cos(halfPi * engage);
-                frame.wetGain = std::sin(halfPi * engage);
+                std::fill(depths + 1, depths + count, depths[0]);
+                std::fill(mixes + 2, mixes + 2 * count, mixes[0]);
+                std::fill(engages + 1, engages + count, engages[0]);
+                while (++t < count)
+                    storePhase(t);
             }
-            frame.dry = {softGuard(left[i]), softGuard(right[i])};
-            double target[4]{}, previousPosition = -1;
+        }
+        for (int j = 0; j < 2 * count; ++j)
+            phases[j] -= phases[j] >= 1.0 ? 1.0 : 0.0;
+        for (int j = 0; j < 2 * count; ++j)
+        {
+            // phase / .65 while rising, then (1 - phase) / .35.
+            ends[j] = phases[j] < .65 ? 0.0 : 1.0;
+            lengths[j] = phases[j] < .65 ? .65 : .35;
+        }
+        for (int j = 0; j < 2 * count; ++j)
+            ramps[j] = std::abs(ends[j] - phases[j]) / lengths[j];
+
+        for (int t = 0; t < count; ++t)
+        {
+            dry[2 * t] = left[first + t];
+            dry[2 * t + 1] = right[first + t];
+        }
+        guard(dry, 2 * count);
+        std::copy(dry, dry + 2 * count, signal);
+        if (mono)
+            for (int t = 0; t < count; ++t)
+                signal[2 * t] = signal[2 * t + 1] = (dry[2 * t] + dry[2 * t + 1]) * .5;
+
+        for (int t = 0; t < count; ++t)
+        {
+            for (int c = 0; c < 2; ++c)
+                triangle[c] += (ramps[2 * t + c] - triangle[c]) * triangleCoefficient;
+            if (coefficientClock == 0)
+                retarget(depths[t]);
+            coefficientClock = (coefficientClock + 1) & 7;
+            for (int k = 0; k < stages; ++k)
+                for (int c = 0; c < 2; ++c)
+                    coefficients[t + k][laneOf(k, c)] = allpass[k][c] += allpassStep[k][c];
             for (int c = 0; c < 2; ++c)
             {
-                double phase = oscillator.phase() + c * offset;
-                if (phase >= 1.0)
-                    phase -= 1.0;
-                const double tri = phase < .65 ? phase / .65 : (1 - phase) / .35;
-                triangle[c] += (tri - triangle[c]) * triangleCoefficient;
-                if (coefficientClock == 0)
-                {
-                    const double position = depth * (triangle[c] - 0.5) + 0.5;
-                    if (position != previousPosition)
-                    {
-                        previousPosition = position;
-                        if (useTable)
-                        {
-                            const double sweep = position * SweepTable::scale;
-                            for (int k = 0; k < 4; ++k)
-                                target[k] = table.coefficient(sweepOffsets[k] + sweep, k);
-                        }
-                        else
-                        {
-                            const double frequency = 330 * std::pow(10.0, position);
-                            for (int k = 0; k < 4; ++k)
-                                target[k] = anchoredCoefficient(sr, frequency * (1 + mismatch[k] * value(5)), k);
-                        }
-                    }
-                    for (int k = 0; k < 4; ++k)
-                        allpassStep[k][c] = (target[k] - allpass[k][c]) * .125;
-                }
-                const double in = mono ? (frame.dry[0] + frame.dry[1]) * .5 : frame.dry[c];
-                frame.input[c] = highpass[c].highpass(in);
-                frame.signal[c] = frame.input[c];
+                // common::OnePole's highpass with local state. The input is
+                // guarded and |a1| < 1, so only its denormal test can fire.
+                const double x = flush(signal[2 * t + c]);
+                const double low = flush(b0 * (x + lastInput[c]) - a1 * lastLow[c]);
+                lastInput[c] = x;
+                lastLow[c] = low;
+                signal[2 * t + c] = input[2 * t + c] = flush(x - low);
             }
-            for (int stage = 0; stage < 4; ++stage)
-                for (int c = 0; c < 2; ++c)
-                    coefficients[stage][t][c] = allpass[stage][c] += allpassStep[stage][c];
-            coefficientClock = (coefficientClock + 1) & 7;
-            if (enabled)
-                oscillator.advance();
         }
 
-        if (variant <= .5f)
+        if (variant <= .5f && count >= stages)
         {
-            // Script has no feedback. Run each stage across the tile before
-            // starting the next, keeping independent nonlinear operations in flight.
-            for (int stage = 0; stage < 4; ++stage)
-                for (int t = 0; t < count; ++t)
-                    applyStage(stage, t);
-            for (int c = 0; c < 2; ++c)
-                feedback[c] = frames[count - 1].signal[c];
+            // Script has no feedback, so the stages can work on consecutive frames
+            // at the same time: stage k is k frames behind the first one. The
+            // staggered start and finish run one stage at a time.
+            constexpr int lag = stages - 1;
+            for (int t = 0; t < lag; ++t)
+                for (int k = 0; k < lag - t; ++k)
+                    applyStage(k, t);
+            for (int t = lag; t < count; ++t)
+                for (int j = 0; j < lanes; ++j)
+                    allpassLane(signal[2 * (t - lag) + j], state[j], coefficients[t][j]);
+            for (int k = 1; k < stages; ++k)
+                for (int t = count - k; t < count; ++t)
+                    applyStage(k, t);
         }
         else
         {
-            // Block feeds the preceding output back into the next sample.
             for (int t = 0; t < count; ++t)
             {
-                for (int c = 0; c < 2; ++c)
-                    frames[t].signal[c] += .35 * std::tanh(feedback[c]);
-                for (int stage = 0; stage < 4; ++stage)
-                    applyStage(stage, t);
-                for (int c = 0; c < 2; ++c)
-                    feedback[c] = frames[t].signal[c];
+                // Block feeds the preceding output back into the next sample.
+                if (variant > .5f)
+                    for (int c = 0; c < 2; ++c)
+                        signal[2 * t + c] += .35 * std::tanh(t > 0 ? signal[2 * (t - 1) + c] : feedback[c]);
+                for (int k = 0; k < stages; ++k)
+                    applyStage(k, t);
             }
         }
+        for (int c = 0; c < 2; ++c)
+            feedback[c] = signal[2 * (count - 1) + c];
 
-        double* outputs[]{left, right};
+        if (hissEnabled)
+            for (int j = 0; j < 2 * count; ++j)
+                hiss[j] = noise.next() * 1.4e-5;
+        for (int j = 0; j < 2 * count; ++j)
+            signal[j] = .5 * (input[j] + signal[j] * mixes[j]) + hiss[j];
+        if (internalBypass && !(parked && engage == 1))
+            for (int t = 0; t < count; ++t)
+                if (engages[t] < 1)
+                {
+                    constexpr double halfPi = 1.57079632679489661923;
+                    const double dryGain = std::cos(halfPi * engages[t]), wetGain = std::sin(halfPi * engages[t]);
+                    for (int j = 2 * t; j < 2 * t + 2; ++j)
+                        signal[j] = engages[t] <= 0 ? dry[j] : dryGain * dry[j] + wetGain * signal[j];
+                }
+        guard(signal, 2 * count);
         for (int t = 0; t < count; ++t)
         {
-            const auto& frame = frames[t];
-            for (int c = 0; c < 2; ++c)
-            {
-                const double hiss = hissEnabled ? noise.next() * 1.4e-5 : 0;
-                const double wet = .5 * (frame.input[c] + frame.signal[c] * frame.mix) + hiss;
-                double output = wet;
-                if (internalBypass && frame.engage < 1)
-                    output = frame.engage <= 0 ? frame.dry[c] : frame.dryGain * frame.dry[c] + frame.wetGain * wet;
-                outputs[c][first + t] = softGuard(output);
-            }
+            left[first + t] = signal[2 * t];
+            right[first + t] = signal[2 * t + 1];
         }
         first += count;
+    }
+    for (int k = 0; k < stages; ++k)
+        for (int c = 0; c < 2; ++c)
+            states[k][c] = state[laneOf(k, c)];
+    for (int c = 0; c < 2; ++c)
+    {
+        highpassInput[c] = lastInput[c];
+        highpassLow[c] = lastLow[c];
+    }
+}
+
+void MxrPhase90Script::retarget(double depth) noexcept
+{
+    // Within this range the full 330–3300 Hz sweep and legal ±10% mismatch
+    // stay strictly inside the interpolation table. Other rates use the circuit formula.
+    const bool useTable = sr >= 32000 && sr <= 1000000;
+    const auto& table = sweepTable();
+    double target[4]{}, previousPosition = -1;
+    for (int c = 0; c < 2; ++c)
+    {
+        const double position = depth * (triangle[c] - 0.5) + 0.5;
+        if (position != previousPosition)
+        {
+            previousPosition = position;
+            if (useTable)
+            {
+                const double sweep = position * SweepTable::scale;
+                for (int k = 0; k < 4; ++k)
+                    target[k] = table.coefficient(sweepOffsets[k] + sweep, k);
+            }
+            else
+            {
+                const double frequency = 330 * std::pow(10.0, position);
+                for (int k = 0; k < 4; ++k)
+                    target[k] = anchoredCoefficient(sr, frequency * (1 + mismatch[k] * value(5)), k);
+            }
+        }
+        for (int k = 0; k < 4; ++k)
+            allpassStep[k][c] = (target[k] - allpass[k][c]) * .125;
     }
 }
 }

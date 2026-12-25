@@ -41,6 +41,7 @@ void MidiLearnManager::startLearning (const juce::String& parameterId)
     }
 
     waitingSinceMs = juce::Time::getMillisecondCounter();   // SPEC-SWEEP: ER-38
+    refusedSource.store (-1);
     learning.store (true);
 
     // performance-budget.md 0.5: posting a message from the audio thread takes
@@ -123,26 +124,39 @@ juce::String MidiLearnManager::getLearningParameterId() const
 //==============================================================================
 void MidiLearnManager::rebuildLookup() noexcept
 {
-    // Message thread, under `lock`. The table is built aside and copied in
-    // under the spin lock, so the audio thread waits at most for the copy.
-    auto freshStorage = std::make_unique<std::array<LookupEntry, kNumSources>>();   // 20 kB: off the stack
-    auto& fresh = *freshStorage;
+    refusedSource.store (-1);   // the map has changed, so the refusal is old news
+
+    // Message thread, under `lock`. The table is built aside and swapped in
+    // under the spin lock, so the audio thread waits at most for the swap.
+    auto fresh = std::make_unique<LookupTable>();
+    std::array<int, kNumSources> count {};
+    std::vector<std::pair<int, LookupEntry>> driven;
 
     for (const auto& m : mappings)
     {
         if (! juce::isPositiveAndBelow (m.ccNumber, kNumSources))
             continue;
 
-        auto& e = fresh[(size_t) m.ccNumber];
-        e.parameter = apvts.getParameter (m.parameterId);
-        e.channel = m.channel;
-        e.rangeMin = m.rangeMin;
-        e.rangeMax = m.rangeMax;
-        e.inverted = m.inverted;
+        auto* parameter = apvts.getParameter (m.parameterId);
+
+        if (parameter == nullptr || count[(size_t) m.ccNumber] >= kMaxTargetsPerSource)
+            continue;
+
+        ++count[(size_t) m.ccNumber];
+        driven.push_back ({ m.ccNumber, { parameter, m.channel, m.rangeMin, m.rangeMax, m.inverted } });
     }
 
+    for (size_t key = 0; key < count.size(); ++key)
+        fresh->first[key + 1] = fresh->first[key] + count[key];
+
+    fresh->entries.resize (driven.size());
+    auto next = fresh->first;
+
+    for (const auto& [key, entry] : driven)
+        fresh->entries[(size_t) next[(size_t) key]++] = entry;
+
     const juce::SpinLock::ScopedLockType sl (tableLock);
-    lookup = fresh;
+    lookup.swap (fresh);   // the old table is freed after the lock is released
 }
 
 void MidiLearnManager::handleAsyncUpdate()
@@ -154,7 +168,9 @@ void MidiLearnManager::handleAsyncUpdate()
 
     const auto target = getLearningParameterId();
 
-    if (target.isNotEmpty())
+    if (target.isNotEmpty() && ! hasRoomFor (target, cc))
+        refusedSource.store (cc);
+    else if (target.isNotEmpty())
     {
         if (onBeforeLearn != nullptr)   // action-and-undo.md 3.12: the learn is one undo entry
             onBeforeLearn (target, cc);
@@ -165,18 +181,32 @@ void MidiLearnManager::handleAsyncUpdate()
     cancelLearning();
 }
 
-void MidiLearnManager::addMapping (const juce::String& parameterId, int ccNumber, int channel)
+bool MidiLearnManager::hasRoomFor (const juce::String& parameterId, int ccNumber) const
+{
+    const juce::ScopedLock sl (lock);
+    int others = 0;
+
+    for (const auto& m : mappings)
+        if (m.ccNumber == ccNumber && m.parameterId != parameterId)
+            ++others;
+
+    return others < kMaxTargetsPerSource;
+}
+
+bool MidiLearnManager::addMapping (const juce::String& parameterId, int ccNumber, int channel)
 {
     if (! juce::isPositiveAndBelow (ccNumber, kNumSources) || parameterId.isEmpty())   // SPEC-SWEEP IR-4
-        return;
+        return false;
 
     {
         const juce::ScopedLock sl (lock);
 
-        // One CC controls one parameter, and one parameter is controlled by one
-        // CC. Both directions are replaced so the map can never be ambiguous.
+        if (! hasRoomFor (parameterId, ccNumber))
+            return false;
+
+        // One parameter has one source; the source keeps its other targets.
         for (int i = mappings.size(); --i >= 0;)
-            if (mappings[i].parameterId == parameterId || mappings[i].ccNumber == ccNumber)
+            if (mappings[i].parameterId == parameterId)
                 mappings.remove (i);
 
         Mapping m;
@@ -189,47 +219,126 @@ void MidiLearnManager::addMapping (const juce::String& parameterId, int ccNumber
     }
 
     sendChangeMessage();
+    return true;
 }
 
 void MidiLearnManager::removeMappingForParameter (const juce::String& parameterId)
 {
+    loadGlobalMappings();   // another instance may have written the file
+    bool changedGlobals = false;
+
     {
         const juce::ScopedLock sl (lock);
 
         for (int i = mappings.size(); --i >= 0;)
-            if (mappings[i].parameterId == parameterId)
+            if (mappings.getReference (i).parameterId == parameterId)
+            {
+                changedGlobals |= eraseGlobalCopies (mappings.getReference (i));
                 mappings.remove (i);
+            }
 
         rebuildLookup();
     }
+
+    if (changedGlobals)
+        saveGlobalMappings();
 
     sendChangeMessage();
 }
 
 void MidiLearnManager::removeMappingForCc (int ccNumber)
 {
+    loadGlobalMappings();
+    bool changedGlobals = false;
+
     {
         const juce::ScopedLock sl (lock);
 
         for (int i = mappings.size(); --i >= 0;)
-            if (mappings[i].ccNumber == ccNumber)
+            if (mappings.getReference (i).ccNumber == ccNumber)
+            {
+                changedGlobals |= eraseGlobalCopies (mappings.getReference (i));
                 mappings.remove (i);
+            }
+
+        // The source now belongs to something else, so masked entries go too.
+        for (int i = globalMappings.size(); --i >= 0;)
+            if (globalMappings.getReference (i).ccNumber == ccNumber)
+            {
+                globalMappings.remove (i);
+                changedGlobals = true;
+            }
 
         rebuildLookup();
     }
+
+    if (changedGlobals)
+        saveGlobalMappings();
 
     sendChangeMessage();
 }
 
 void MidiLearnManager::clearAllMappings()
 {
+    loadGlobalMappings();
+
     {
         const juce::ScopedLock sl (lock);
         mappings.clear();
+        mergeGlobalMappings();
         rebuildLookup();
     }
 
     sendChangeMessage();
+}
+
+void MidiLearnManager::forgetAllMappings()
+{
+    {
+        const juce::ScopedLock sl (lock);
+        mappings.clear();
+        globalMappings.clear();
+        rebuildLookup();
+    }
+
+    saveGlobalMappings();
+    sendChangeMessage();
+}
+
+int MidiLearnManager::getNumGlobalMappings() const
+{
+    const juce::ScopedLock sl (lock);
+    return globalMappings.size();
+}
+
+bool MidiLearnManager::isStoredGlobally (const Mapping& m) const
+{
+    for (const auto& g : globalMappings)
+        if (g.parameterId == m.parameterId && g.ccNumber == m.ccNumber)
+            return true;
+
+    return false;
+}
+
+bool MidiLearnManager::isGlobalCopyOf (const Mapping& g, const Mapping& m) noexcept
+{
+    // A session-only mapping may mask a global one for the same control on
+    // another source: that one is not what is being removed.
+    return g.parameterId == m.parameterId && (m.global || g.ccNumber == m.ccNumber);
+}
+
+bool MidiLearnManager::eraseGlobalCopies (const Mapping& m)
+{
+    bool erased = false;
+
+    for (int i = globalMappings.size(); --i >= 0;)
+        if (isGlobalCopyOf (globalMappings.getReference (i), m))
+        {
+            globalMappings.remove (i);
+            erased = true;
+        }
+
+    return erased;
 }
 
 //==============================================================================
@@ -273,6 +382,9 @@ MidiLearnManager::Mapping MidiLearnManager::getMapping (int index) const
 
 void MidiLearnManager::setMappingRange (const juce::String& parameterId, double min, double max, bool inverted)
 {
+    loadGlobalMappings();
+    bool changedGlobals = false;
+
     {
         const juce::ScopedLock sl (lock);
 
@@ -283,11 +395,22 @@ void MidiLearnManager::setMappingRange (const juce::String& parameterId, double 
                 m.rangeMin = juce::jlimit (0.0, 1.0, min);
                 m.rangeMax = juce::jlimit (0.0, 1.0, max);
                 m.inverted = inverted;
+
+                if (m.global)
+                    for (auto& g : globalMappings)
+                        if (g.parameterId == parameterId)
+                        {
+                            g = m;
+                            changedGlobals = true;
+                        }
             }
         }
 
         rebuildLookup();
     }
+
+    if (changedGlobals)
+        saveGlobalMappings();
 
     sendChangeMessage();
 }
@@ -382,7 +505,9 @@ void MidiLearnManager::processMidi (const juce::MidiBuffer& midi) noexcept
         if (! juce::isPositiveAndBelow (cc, kNumSources))
             continue;
 
-        LookupEntry m;
+        // Copied out, so the parameters are written with the lock released.
+        std::array<LookupEntry, kMaxTargetsPerSource> targets;
+        int numTargets = 0;
 
         {
             const juce::SpinLock::ScopedTryLockType sl (tableLock);
@@ -390,21 +515,24 @@ void MidiLearnManager::processMidi (const juce::MidiBuffer& midi) noexcept
             if (! sl.isLocked())
                 continue;   // mid-rebuild: this one message is dropped
 
-            m = lookup[(size_t) cc];
+            for (int i = lookup->first[(size_t) cc]; i < lookup->first[(size_t) cc + 1]; ++i)
+                targets[(size_t) numTargets++] = lookup->entries[(size_t) i];
         }
 
-        if (m.parameter == nullptr)
-            continue;
+        for (int i = 0; i < numTargets; ++i)
+        {
+            const auto& m = targets[(size_t) i];
 
-        if (m.channel != 0 && m.channel != message.getChannel())
-            continue;
+            if (m.channel != 0 && m.channel != message.getChannel())
+                continue;
 
-        double scaled = m.rangeMin + (m.rangeMax - m.rangeMin) * value;
+            double scaled = m.rangeMin + (m.rangeMax - m.rangeMin) * value;
 
-        if (m.inverted)
-            scaled = m.rangeMax - (scaled - m.rangeMin);
+            if (m.inverted)
+                scaled = m.rangeMax - (scaled - m.rangeMin);
 
-        m.parameter->setValueNotifyingHost ((float) juce::jlimit (0.0, 1.0, scaled));
+            m.parameter->setValueNotifyingHost ((float) juce::jlimit (0.0, 1.0, scaled));
+        }
     }
 }
 
@@ -487,14 +615,14 @@ void MidiLearnManager::saveGlobalMappings() const
     file.replaceWithText (juce::JSON::toString (juce::var (array)));
 }
 
-void MidiLearnManager::mergeGlobalMappings()
+void MidiLearnManager::mergeGlobalMappings (const std::bitset<kNumSources>& claimed)
 {
     for (const auto& g : globalMappings)
     {
-        bool taken = false;
+        bool taken = claimed[(size_t) g.ccNumber];
 
         for (const auto& m : mappings)
-            taken = taken || m.parameterId == g.parameterId || m.ccNumber == g.ccNumber;
+            taken = taken || m.parameterId == g.parameterId;
 
         if (! taken && apvts.getParameter (g.parameterId) != nullptr)
             mappings.add (g);
@@ -503,6 +631,8 @@ void MidiLearnManager::mergeGlobalMappings()
 
 void MidiLearnManager::setMappingGlobal (const juce::String& parameterId, bool isGlobal)
 {
+    loadGlobalMappings();
+
     {
         const juce::ScopedLock sl (lock);
 
@@ -533,6 +663,40 @@ bool MidiLearnManager::isMappingGlobal (const juce::String& parameterId) const
             return m.global;
 
     return false;
+}
+
+bool MidiLearnManager::findGlobalCopy (const juce::String& parameterId, Mapping& copy)
+{
+    loadGlobalMappings();   // another instance may have written the file
+    const juce::ScopedLock sl (lock);
+
+    for (const auto& m : mappings)
+        if (m.parameterId == parameterId)
+            for (const auto& g : globalMappings)
+                if (isGlobalCopyOf (g, m))
+                {
+                    copy = g;
+                    return true;
+                }
+
+    return false;
+}
+
+void MidiLearnManager::restoreGlobalCopy (const Mapping& copy)
+{
+    loadGlobalMappings();
+
+    {
+        const juce::ScopedLock sl (lock);
+
+        for (int i = globalMappings.size(); --i >= 0;)
+            if (globalMappings.getReference (i).parameterId == copy.parameterId)
+                globalMappings.remove (i);
+
+        globalMappings.add (copy);
+    }
+
+    saveGlobalMappings();
 }
 
 //==============================================================================
@@ -620,9 +784,12 @@ juce::var MidiLearnManager::toVar() const
 
 void MidiLearnManager::fromVar (const juce::var& data)
 {
+    loadGlobalMappings();
+
     {
         const juce::ScopedLock sl (lock);
         mappings.clear();
+        std::bitset<kNumSources> claimed;
 
         if (auto* array = data.getArray())
         {
@@ -641,15 +808,24 @@ void MidiLearnManager::fromVar (const juce::var& data)
                     m.rangeMin = obj->hasProperty ("min") ? (double) obj->getProperty ("min") : 0.0;
                     m.rangeMax = obj->hasProperty ("max") ? (double) obj->getProperty ("max") : 1.0;
                     m.inverted = obj->getProperty ("inverted");
-                    m.global = obj->getProperty ("global");   // SPEC-SWEEP UW-29
+
+                    // SPEC-SWEEP UW-29: the user's file, not the saved state,
+                    // says what is global, so a removed one stays removed.
+                    m.global = isStoredGlobally (m);
 
                     if (m.parameterId.isNotEmpty() && juce::isPositiveAndBelow (m.ccNumber, kNumSources))
+                    {
                         mappings.add (m);
+
+                        // A copy of a global mapping does not claim its source.
+                        if (! (m.global && (bool) obj->getProperty ("global")))
+                            claimed.set ((size_t) m.ccNumber);
+                    }
                 }
             }
         }
 
-        mergeGlobalMappings();   // SPEC-SWEEP UW-29: under what the loaded state maps
+        mergeGlobalMappings (claimed);   // SPEC-SWEEP UW-29: under what the loaded state maps
         rebuildLookup();
     }
 

@@ -11,6 +11,9 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <array>
 #include <atomic>
+#include <bitset>
+#include <memory>
+#include <vector>
 
 namespace luthier
 {
@@ -37,6 +40,14 @@ public:
         parameter or source wins). */
     void setMappingGlobal (const juce::String& parameterId, bool isGlobal);
     bool isMappingGlobal (const juce::String& parameterId) const;
+
+    /** The entry of the user's file that removing the parameter's mapping takes
+        with it, which the mapping here need not be flagged for: it was learned
+        again, or another instance made it global. False if there is none. */
+    bool findGlobalCopy (const juce::String& parameterId, Mapping& copy);
+
+    /** Puts such an entry back in the user's file, as it was. */
+    void restoreGlobalCopy (const Mapping& copy);
     static juce::File getGlobalMappingsFile();
     static void setGlobalMappingsFileForTesting (const juce::File& file);
 
@@ -102,15 +113,35 @@ public:
     bool expireIfIdle (juce::uint32 nowMs);
 
     //==========================================================================
-    void addMapping (const juce::String& parameterId, int ccNumber, int channel = 0);
+    /*  midi-learn.md 0.4, LEARN-08: a parameter has one source, a source may
+        drive several parameters. A source that already drives
+        kMaxTargetsPerSource takes no more: addMapping returns false and changes
+        nothing. A loaded file may hold more; they are kept and listed, and
+        only the first kMaxTargetsPerSource are driven. */
+    static constexpr int kMaxTargetsPerSource = 16;
+    bool addMapping (const juce::String& parameterId, int ccNumber, int channel = 0);
+
+    /** The source the last learn was refused for because it was full, or -1. */
+    int getRefusedSource() const noexcept { return refusedSource.load(); }
     void removeMappingForParameter (const juce::String& parameterId);
     void removeMappingForCc (int ccNumber);
+
+    /*  Removing a mapping that is global takes it out of the user's file too,
+        or it would be merged back by the next restore. */
+
+    /** Drops the session's mappings; the user's global ones stay (Reset). */
     void clearAllMappings();
+
+    /** Drops every mapping, the global file's included (Options > MIDI). */
+    void forgetAllMappings();
+
+    /** Mappings in the user's global file, whether or not one is masked. */
+    int getNumGlobalMappings() const;
 
     /** The CC mapped to a parameter, or -1. */
     int getCcForParameter (const juce::String& parameterId) const;
 
-    /** The parameter mapped to a CC, or an empty string. */
+    /** The first (oldest) parameter mapped to a CC, or an empty string. */
     juce::String getParameterForCc (int ccNumber) const;
 
     int getNumMappings() const;
@@ -151,8 +182,9 @@ private:
     juce::uint32 waitingSinceMs = 0;   // SPEC-SWEEP: ER-38, message thread
     juce::String learningParameter;
 
-    /*  What the audio thread reads: one plain entry per CC, rebuilt on the
-        message thread under tableLock, which the audio thread only try-locks.
+    /*  What the audio thread reads: the plain entries of each source in one
+        run, built on the message thread and swapped in under tableLock, which
+        the audio thread only try-locks.
         It used to index `mappings` itself without the lock, while the message
         thread cleared or reallocated it (a crash on a CC during a state reload
         or a mapping edit), and to look the parameter up by its String id. */
@@ -165,14 +197,28 @@ private:
         bool   inverted = false;
     };
 
+    struct LookupTable
+    {
+        /** Source key k's entries are [first[k], first[k + 1]). */
+        std::array<int, kNumSources + 1> first {};   // SPEC-SWEEP IR-4: every source kind
+        std::vector<LookupEntry> entries;
+    };
+
     juce::SpinLock tableLock;
-    std::array<LookupEntry, kNumSources> lookup {};   // SPEC-SWEEP IR-4: every source kind
+    std::unique_ptr<LookupTable> lookup;
+    std::atomic<int> refusedSource { -1 };
     std::atomic<bool> learnNotes { false };
 
     juce::Array<Mapping> globalMappings;   // SPEC-SWEEP UW-29, under `lock`
     void loadGlobalMappings();
     void saveGlobalMappings() const;
-    void mergeGlobalMappings();   // under `lock`
+    /** @p claimed: the sources the loaded state maps itself, which mask the
+        global mappings on them. */
+    void mergeGlobalMappings (const std::bitset<kNumSources>& claimed = {});   // under `lock`
+    bool hasRoomFor (const juce::String& parameterId, int ccNumber) const;
+    bool isStoredGlobally (const Mapping& m) const;   // under `lock`
+    static bool isGlobalCopyOf (const Mapping& g, const Mapping& m) noexcept;
+    bool eraseGlobalCopies (const Mapping& m);        // under `lock`; true if the file must be saved
 
     /** A CC caught while learning, handed to the message thread (-1 = none). */
     std::atomic<int> learnedCc { -1 };

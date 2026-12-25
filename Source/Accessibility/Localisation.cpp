@@ -607,7 +607,20 @@ const std::map<juce::String, juce::String>& Localisation::getBuiltInEnglish()
         { "mic.pad.label",            "Mic: bright <-> warm" },
         { "mic.pad.close",            "Close" },
         { "mic.options.snap",         "Snap mics to landmarks" },
-        { "mic.options.plot",         "Show mic response plot" }
+        { "mic.options.plot",         "Show mic response plot" },
+
+        // midi-learn.md 3: Options -> MIDI.
+        { "midiLearn.confirmClear",   "Click again to forget them all" },
+        { "midiLearn.listName",       "MIDI mappings" },
+        { "midiLearn.empty",          "No MIDI mappings yet. Right-click any control and choose MIDI Learn, or press Ctrl+L and click a control." },
+        { "midiLearn.row",            "{source}, {channel}, maps to {target}" },
+        { "midiLearn.rowGlobal",      "{mapping}, global" },
+        { "midiLearn.rowNotDriven",   "{mapping}, not driven: the source is full" },
+        { "midiLearn.anyChannel",     "any channel" },
+        { "midiLearn.channel",        "channel {n}" },
+        { "midiLearn.remove",         "Remove" },
+        { "midiLearn.removeName",     "Remove mapping: {mapping}" },
+        { "midiLearn.sourceFull",     "{source} already drives {n} controls, so the last learn was not added." }
     });
 
     return catalog;

@@ -1,5 +1,5 @@
 #include "PresetLibraryPrefs.h"
-#include "../Support/UntrustedText.h"
+#include "../Support/ConfigRecovery.h"
 
 namespace luthier
 {
@@ -39,13 +39,19 @@ void PresetLibraryPrefs::reset()
 
 bool PresetLibraryPrefs::load()
 {
-    if (! file.existsAsFile())
-        return false;
+    // error-recovery 10: the first favourite or loaded preset saves over this
+    // file, so one that cannot be read is moved aside rather than left there.
+    static const juce::String module ("Preset favourites and ratings");
+    const auto parsed = ConfigRecovery::loadObject (file, module, kSchema);
 
-    const auto parsed = juce::JSON::parse (UntrustedText::loadFile (file));
+    if (parsed.isVoid())
+        return false;
 
     if (parsed.getProperty ("magic", {}).toString() != kMagic)
+    {
+        ConfigRecovery::setAside (file, module);
         return false;
+    }
 
     reset();
 
@@ -65,7 +71,7 @@ bool PresetLibraryPrefs::load()
 bool PresetLibraryPrefs::save() const
 {
     auto* root = new juce::DynamicObject();
-    root->setProperty ("schema", 1);
+    root->setProperty ("schema", kSchema);
     root->setProperty ("magic", kMagic);
     root->setProperty ("entries", entries);
 

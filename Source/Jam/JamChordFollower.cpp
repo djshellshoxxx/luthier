@@ -5,11 +5,8 @@ namespace luthier
 {
 
 //==============================================================================
-int JamChordMap::findIndexAt (double ppq) const noexcept
+double JamChordMap::wrapped (double ppq) const noexcept
 {
-    if (count <= 0)
-        return -1;
-
     if (loop && lengthPpq > 0.0)
     {
         ppq = std::fmod (ppq, lengthPpq);
@@ -17,6 +14,30 @@ int JamChordMap::findIndexAt (double ppq) const noexcept
         if (ppq < 0.0)
             ppq += lengthPpq;
     }
+
+    return ppq;
+}
+
+bool JamChordMap::hasBassAt (double ppq) const noexcept
+{
+    // A step's position comes from a sample count: one on the section's first
+    // beat can land a hair before it, or before the end of a loop.
+    constexpr double kSlack = 1.0e-3;
+    ppq = wrapped (ppq + kSlack);
+
+    for (int i = numBassChanges; --i >= 0;)
+        if (bassChanges[(size_t) i].ppq <= ppq)
+            return bassChanges[(size_t) i].tuneHasBass;
+
+    return false;
+}
+
+int JamChordMap::findIndexAt (double ppq) const noexcept
+{
+    if (count <= 0)
+        return -1;
+
+    ppq = wrapped (ppq);
 
     // The last entry at or before ppq.
     int lo = 0, hi = count - 1, found = -1;
@@ -84,7 +105,8 @@ bool JamChordMap::nextChange (double afterPpq, double beforePpq, Entry& out, dou
 }
 
 std::unique_ptr<JamChordMap> JamChordMap::fromTimeline (const TuneTimeline& timeline, bool shouldLoop,
-                                                        const std::vector<JamSectionHint>& hints)
+                                                        const std::vector<JamSectionHint>& hints,
+                                                        const std::vector<bool>& sectionHasBass)
 {
     auto map = std::make_unique<JamChordMap>();
     map->lengthPpq = timeline.getLengthPpq();
@@ -94,6 +116,18 @@ std::unique_ptr<JamChordMap> JamChordMap::fromTimeline (const TuneTimeline& time
         map->hints[i] = hints[i];
 
     const auto& sections = timeline.getSections();
+
+    for (const auto& s : sections)
+    {
+        const bool hasBass = juce::isPositiveAndBelow (s.sectionIndex, (int) sectionHasBass.size())
+                               && sectionHasBass[(size_t) s.sectionIndex];
+        const bool before = map->numBassChanges > 0
+                              && map->bassChanges[(size_t) map->numBassChanges - 1].tuneHasBass;
+
+        if (hasBass != before && map->numBassChanges < kMaxBassChanges)
+            map->bassChanges[(size_t) map->numBassChanges++] = { s.ppq, hasBass };
+    }
+
     auto sectionAt = [&sections] (double ppq, bool& isStart)
     {
         isStart = false;

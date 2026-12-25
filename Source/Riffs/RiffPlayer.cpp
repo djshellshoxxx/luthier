@@ -183,6 +183,33 @@ void RiffPlayer::relocate (double beat) noexcept
     activeSegment.fill (-1);
 }
 
+void RiffPlayer::finishPass (Output& out, double sample, double samplesPerBeat, int numSamples) noexcept
+{
+    const auto& events = active->events;
+
+    // A string struck again on beat 0 is replaced by its new note instead: the
+    // off may come late (a strum's stagger) and would end that one.
+    int restarted = 0;
+
+    for (const auto& e : events)
+    {
+        if (e.beat > 1.0e-9)
+            break;
+
+        if (e.kind == RiffEvent::Kind::noteOn)
+            restarted |= 1 << juce::jlimit (0, kMaxStrings - 1, e.stringIndex);
+    }
+
+    for (; eventIndex < events.size(); ++eventIndex)
+    {
+        const auto& e = events[eventIndex];
+
+        if (e.kind == RiffEvent::Kind::noteOff
+              && (restarted & (1 << juce::jlimit (0, kMaxStrings - 1, e.stringIndex))) == 0)
+            emit (e, juce::jmin (sample, (double) juce::jmax (0, numSamples - 1)), samplesPerBeat, numSamples, out);
+    }
+}
+
 //==============================================================================
 bool RiffPlayer::addBend (int stringIndex, double cents, int offset, Output& out, bool force) noexcept
 {
@@ -439,6 +466,7 @@ void RiffPlayer::advance (Output& out, double sampleFrom, double samplesPerBeat,
         {
             if (loop)
             {
+                finishPass (out, sample, samplesPerBeat, numSamples);
                 position = 0.0;
                 relocate (0.0);
                 loopCount.fetch_add (1, std::memory_order_relaxed);

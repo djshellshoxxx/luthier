@@ -399,6 +399,41 @@ LUTHIER_TEST (UndoCoverage, snapshotRenameColourAndDeleteAreEntries)
 }
 
 //==============================================================================
+// Edits go by row number, so a table that is behind must not make one.
+LUTHIER_TEST (UndoCoverage, modPanelNeverEditsARouteItDoesNotShow)
+{
+    Fixture f;
+    auto& matrix = f.processor.getModMatrix();
+    matrix.clearRoutes();
+
+    ModRoute first, second;
+    first.sourceId = second.sourceId = modSourceIdForSlot (ModSourceSlots::lfoBase);
+    first.destinationId = ParamIDs::masterGain;
+    second.destinationId = ParamIDs::ampGain;
+    first.depth = second.depth = 0.5f;
+    matrix.addRoute (first);
+
+    ModRouteTable table (f.processor);
+    table.setSize (600, 300);
+
+    // A preset load or a knob's menu puts another route in that row.
+    matrix.setRoutes ({ second });
+
+    constexpr int removeColumn = 6;
+    table.cellClicked (0, removeColumn, mouseAt (table, {}));
+    CHECK_MSG (matrix.getNumRoutes() == 1, "removed a route that was not on screen");
+
+    matrix.setRoutes ({ first, second });
+    table.applyTypedValue (0, false, -1.0f);
+    CHECK_NEAR (matrix.getRoute (0).depth, 0.5f, 1.0e-6f);
+    CHECK (table.getNumRows() == 2);   // and it has caught up
+
+    CHECK (! table.catchUp());
+    table.cellClicked (1, removeColumn, mouseAt (table, {}));
+    CHECK (matrix.getNumRoutes() == 1 && matrix.getRoute (0).destinationId == ParamIDs::masterGain);
+}
+
+//==============================================================================
 LUTHIER_TEST (UndoCoverage, modPanelRouteEditsAreEntries)
 {
     Fixture f;

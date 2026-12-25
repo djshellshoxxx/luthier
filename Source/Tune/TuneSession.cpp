@@ -261,7 +261,7 @@ void TuneSession::rebuildTimeline()
     if (onTimelineBuilt != nullptr)   // FEAT-JAM
         onTimelineBuilt (*timeline);
 
-    player->setTimeline (std::move (timeline), tune.meta.tempoBpm, tune.getBeatsPerBar());
+    player->setTimeline (std::move (timeline), tune.meta.tempoBpm, tune.getBeatsPerBar(), tune.getClickBeats());
 }
 
 void TuneSession::service()

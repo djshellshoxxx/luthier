@@ -572,6 +572,25 @@ std::vector<MelodyNote> generateImprovisedPass (const Tune& tune, int sectionInd
     return generateAutoMelody (tune, sectionIndex, passSeed);
 }
 
+int findSpanToFreeze (const Tune& tune, int sectionIndex, int playingSpan)
+{
+    const auto spans = tune.getPlayOrder();
+    int first = -1, heard = -1;
+
+    for (int i = 0; i < (int) spans.size(); ++i)
+    {
+        if (spans[(size_t) i].sectionIndex != sectionIndex)
+            continue;
+
+        if (first < 0)
+            first = i;
+        if (i <= playingSpan)
+            heard = i;
+    }
+
+    return heard >= 0 ? heard : first;
+}
+
 bool freezeImprovisedPass (Tune& tune, int sectionIndex, int pass)
 {
     if (! tune.isValidSection (sectionIndex))

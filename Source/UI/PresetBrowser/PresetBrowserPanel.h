@@ -68,6 +68,14 @@ public:
     int getSelectedEntry() const;
     void selectEntry (int entry, bool scrollTo = true);
 
+    /** Selects an entry, leaving a search or the "Like:" view that hides it. */
+    void revealEntry (int entry);
+
+    /** Renames the selected user preset, its file and its place as the loaded
+        one. Returns what is wrong, or empty when it is done. */
+    juce::String renameSelected (const juce::String& newName);
+    juce::TextButton& getRenameButton() noexcept { return renameButton; }
+
     /** FEAT-SEARCH (global-search.md "open browser at entry"): selects a preset
         by name, clearing anything that would hide it. */
     bool selectPresetNamed (const juce::String& name);
@@ -128,6 +136,7 @@ public:
 
     /** Children, for the tests. */
     juce::TextEditor& getSearchBox() noexcept { return searchBox; }
+    juce::Button& getBreadcrumbBackButton() noexcept { return breadcrumbClear; }
     juce::ListBox& getList() noexcept { return list; }
     PresetDetailPane& getDetailPane() noexcept { return *detail; }
     PresetFilterSidebar& getSidebar() noexcept { return *sidebar; }
@@ -147,6 +156,7 @@ public:
 
 protected:
     void layoutContent (juce::Rectangle<int> content) override;
+    void promptRename();
 
 private:
     friend class PresetRow;
@@ -209,6 +219,7 @@ private:
     juce::TextButton clearFiltersButton { "Clear filters" };
 
     juce::TextButton loadButton { "Load" };
+    juce::TextButton renameButton { "Rename..." };
     juce::TextButton deleteButton { "Delete" };
     juce::TextButton saveAsButton { "Save As..." };
 
