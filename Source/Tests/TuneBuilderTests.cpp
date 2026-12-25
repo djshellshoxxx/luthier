@@ -1611,8 +1611,16 @@ LUTHIER_TEST (TuneBuilder, thePerformanceScoreKeepsSectionsChordSymbolsAndFrette
     PerformanceScore score;
     buildTuneScore (tune, score);
 
-    // Two melody notes per verse, two verses.
-    CHECK (score.getTotalNoteCount() == 4);
+    // Two melody notes per verse, two verses, and the chords beside them.
+    auto melodyOnly = tune;
+
+    for (auto& section : melodyOnly.arrangement.sections)
+        section.chords.clear();
+
+    PerformanceScore melodyScore;
+    buildTuneScore (melodyOnly, melodyScore);
+    CHECK (melodyScore.getTotalNoteCount() == 4);
+    CHECK (score.getTotalNoteCount() > 4);
 
     const auto& track = score.getTrack (0);
     CHECK (track.measures.size() == 5);

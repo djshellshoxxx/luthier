@@ -1,4 +1,5 @@
 #include "TuneMidi.h"
+#include "TuneScoreChords.h"
 #include "../Export/MidiFileWriter.h"
 #include "../Support/ThreadProbe.h"
 
@@ -676,8 +677,10 @@ bool writeTuneMidiFile (const Tune& tune, const juce::File& destination,
 }
 
 //==============================================================================
-void buildTuneScore (const Tune& tune, PerformanceScore& score, const TuneScoreOptions& options)
+void buildTuneScore (const Tune& tune, PerformanceScore& score, const TuneScoreOptions& options,
+                     TuneScoreReport* report)
 {
+    TuneScoreReport counts;
     score.clear();
     score.beginCapture (tune.meta.tempoBpm, tune.meta.timeSigNumerator, tune.meta.timeSigDenominator);
 
@@ -751,8 +754,11 @@ void buildTuneScore (const Tune& tune, PerformanceScore& score, const TuneScoreO
                 }
             }
 
-            if (bestString < 0)
-                continue;   // out of the instrument's range: notation cannot fret it
+            if (bestString < 0)   // out of the instrument's range: notation cannot fret it
+            {
+                ++counts.melodyNotesDropped;
+                continue;
+            }
 
             const double hz = 440.0 * std::pow (2.0, ((double) pitch - 69.0) / 12.0);
             score.noteStarted (bestString, bestFret, pitch, hz, (double) n.velocity / 127.0, start);
@@ -791,6 +797,10 @@ void buildTuneScore (const Tune& tune, PerformanceScore& score, const TuneScoreO
     }
 
     score.endCapture (tune.getTotalBeats());
+    addTuneChords (tune, score, options.maxFret, counts);
+
+    if (report != nullptr)
+        *report = counts;
 
     // 9.3: "Section headings preserved".
     auto& scoreTrack = score.getTrack (0);
