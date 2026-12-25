@@ -107,6 +107,11 @@ struct NoiseEvent
     /*  Fret buzz: the excitation is gated into one burst per period at this
         rate - a buzzing string hits the fret once a cycle. 0 is continuous. */
     double burstHz = 0.0;
+
+    /*  The event sounds until its owner calls release(), and the owner keeps it
+        alive by calling setSustainLevel() every block. Without it the envelope
+        runs out by itself, bursts or no bursts: a slap's clack is one contact. */
+    bool sustained = false;
 };
 
 //==============================================================================
@@ -123,8 +128,10 @@ public:
     double process() noexcept;
 
     /*  For fret buzz: a sustained contact updates its level (and so its
-        envelope target) block by block rather than restarting. */
+        envelope target) block by block rather than restarting. An owner that
+        stops calling for kOrphanSeconds has gone, and the event is released. */
     void setSustainLevel (double newLevel) noexcept;
+    static constexpr double kOrphanSeconds = 0.5;   // longer than any host block
 
     /** Lets a held event (buzz) fall into its decay. */
     void release() noexcept;
@@ -158,6 +165,7 @@ private:
     double envelope = 0.0;
     bool releasing = false;
     bool heldOpen = false;
+    int samplesSinceUpdate = 0;
     double sustainLevel = 1.0;
 
     // Glide: the resonators are re-tuned every kRetune samples.
@@ -201,7 +209,8 @@ public:
         Audio thread. */
     int trigger (const NoiseEvent& event) noexcept;
 
-    /** A generator of a class, for a sustained event to update or release. */
+    /** A generator of a class, for a sustained event to update or release. Any
+        of the full pool: one started before setDegraded still needs its owner. */
     NoiseGenerator* getGenerator (NoiseClass c, int index) noexcept;
 
     //==========================================================================

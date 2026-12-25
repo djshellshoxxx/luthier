@@ -262,6 +262,7 @@ void FretBuzz::process (NoiseEngine& pool, const double* levels, const double* f
 
                 // One contact per cycle: a buzzing low E rattles at 82 Hz.
                 e.burstHz = juce::jmax (20.0, fundamentalHz[s]);
+                e.sustained = true;
 
                 generatorIndex[(size_t) s] = pool.trigger (e);
             }
