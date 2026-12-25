@@ -111,8 +111,7 @@ void MidiInterpreter::assistResolvePending (int64_t atSample, bool sourceRelease
 
     const int s = juce::jlimit (0, numStrings - 1, p.plan.note.stringIndex);
 
-    if (mode == PlayingMode::Mono)
-        slots[(size_t) s].channel = p.channel;
+    slots[(size_t) s].channel = p.channel;
 
     const int offset = (int) juce::jlimit ((int64_t) 0, (int64_t) juce::jmax (0, blockLength - 1), atSample - blockStart);
     assistEmit (p.plan.note, p.plan.plan, p.arrival, atSample, offset, 0, out);
@@ -178,6 +177,7 @@ bool MidiInterpreter::assistMonoNoteOn (int midiNote, int channel, double veloci
 bool MidiInterpreter::assistFlushSingle (int midiNote, double velocity, int64_t arrival, int64_t releasedAt,
                                          int64_t groupTimestamp, int blockOffset, PlayEventQueue& out) noexcept
 {
+    const int channel = pending[0].channel;   // the group's only note
     const int64_t flushAt = groupTimestamp + chordWindowSamples;
 
     if (pendingLegato.active)
@@ -218,7 +218,7 @@ bool MidiInterpreter::assistFlushSingle (int midiNote, double velocity, int64_t 
         {
             pendingLegato.active = true;
             pendingLegato.plan = sp;
-            pendingLegato.channel = 1;
+            pendingLegato.channel = channel;
             pendingLegato.arrival = arrival;
             return true;
         }
@@ -228,6 +228,7 @@ bool MidiInterpreter::assistFlushSingle (int midiNote, double velocity, int64_t 
         }
     }
 
+    slots[(size_t) juce::jlimit (0, numStrings - 1, sp.note.stringIndex)].channel = channel;
     assistEmit (sp.note, sp.plan, arrival, groupTimestamp, blockOffset, 0, out);
 
     // Released before its window closed: it sounds for as long as it was held

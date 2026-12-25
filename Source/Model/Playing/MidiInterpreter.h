@@ -88,7 +88,7 @@ public:
     void setPlayingMode (PlayingMode m) noexcept;
     PlayingMode getPlayingMode() const noexcept { return mode; }
 
-    void setMpeEnabled (bool e) noexcept { mpeEnabled = e; }
+    void setMpeEnabled (bool e) noexcept;
 
     /** SPEC-SWEEP HI-37: MPE-shaped input seen while MPE is off - true once,
         then cleared, so the UI can suggest turning MPE on. Any thread. */
@@ -100,6 +100,10 @@ public:
         channel carries zone-wide messages, never notes. 0 disables the check. */
     void setMpeMasterChannel (int channel) noexcept { mpeMasterChannel = juce::jlimit (0, 16, channel); }
     int getMpeMasterChannel() const noexcept { return mpeMasterChannel; }
+
+    /** How far the master channel's wheel bends every string, in semitones (2 by the MPE
+        specification; a member channel has the pitch bend range to itself). */
+    void setMasterBendRange (double semitones) noexcept { masterBendSemitones = juce::jlimit (0.5, 96.0, semitones); }
 
     /** SPEC-SWEEP (CT-10): a controller's pitch curve for per-string / per-note
         bends, sampled at kPitchCurvePoints evenly spaced inputs over 0..1 (the
@@ -251,6 +255,9 @@ public:
     bool isSustainPedalDown() const noexcept { return sustainDown; }
     bool isSostenutoDown() const noexcept { return sostenutoDown; }
     double getVibratoDepth() const noexcept { return vibratoDepth; }
+
+    /** The deeper of the vibrato asked of every string and what the finger on this one asks. */
+    double getStringVibratoDepth (int stringIndex) const noexcept;
     double getVibratoRate() const noexcept { return vibratoRate; }
     double getWhammyPosition() const noexcept { return whammyPosition; }
     double getExpression() const noexcept { return expressionValue; }
@@ -340,6 +347,8 @@ private:
         int  pedalRingingNote = -1;
     };
 
+    void leaveBendAtRelease (StringSlot& slot, bool letRing) const noexcept;
+
     /** Releases (damps) a string left ringing by a pedal, if nothing else still
         holds it open. */
     void releasePedalRinging (int stringIndex, int blockOffset, PlayEventQueue& out) noexcept;
@@ -419,7 +428,18 @@ private:
     /** In MPE guitar-controller mode, the string holding this channel's note. */
     int mpeStringForChannel (int channel) const noexcept;
 
+    /*  What each channel's wheel and pressure last said. MPE sends them before the note
+        they belong to, and does not repeat them for the channel's next note. */
+    std::array<double, 17> channelWheel {}, channelPressure {};
+    void forgetChannelExpression() noexcept;
+    /** A member channel's wheel in cents: its curve, its range and the dead zone. */
+    double memberBendCents (double normalised) const noexcept;
+    /** The note starting on this string takes its channel's wheel and pressure. */
+    void takeChannelExpression (int stringIndex) noexcept;
+    void bendEveryString (double cents, int blockOffset, PlayEventQueue& out) noexcept;
+
     double bendRangeSemitones = 2.0;
+    double masterBendSemitones = 2.0;
     std::array<double, kMaxStrings> stringBendRange {};
 
     std::array<MidiTarget, 128> ccMap {};

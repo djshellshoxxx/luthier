@@ -2578,7 +2578,7 @@ void LuthierEngine::updatePerBlockModulation (int numSamples) noexcept
 
     // string-scraping.md 2: while the mod wheel or aftertouch sweeps a scrape,
     // it is the pick's, not the vibrato's.
-    const double vibratoDepthFromCc = scrape.ownsVibratoControllers() ? 0.0 : midi.getVibratoDepth();
+    const bool vibratoIsTheScrapes = scrape.ownsVibratoControllers();
 
     // By elapsed time, not per call: hosts choose the block size. 0.53 s is what
     // 2 % a block came to at 512 samples and 48 kHz.
@@ -2591,7 +2591,7 @@ void LuthierEngine::updatePerBlockModulation (int numSamples) noexcept
         // Vibrato depth comes from the mod wheel or aftertouch, and it ramps in
         // rather than appearing instantly: a player's hand takes a moment to start
         // shaking the string.
-        const double target = vibratoDepthFromCc * vibratoDepthCents;
+        const double target = vibratoIsTheScrapes ? 0.0 : midi.getStringVibratoDepth (s) * vibratoDepthCents;
         vibratoAmount[(size_t) s] += (target - vibratoAmount[(size_t) s]) * vibratoRamp;
 
         double vib = 0.0;

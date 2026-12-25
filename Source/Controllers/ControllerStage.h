@@ -35,6 +35,7 @@ struct ControllerRtSettings
     std::array<int, kMaxStrings> channelForString {};
     std::array<double, kMaxStrings> stringBendSemis {};
     double bendSemis = 2.0;
+    double masterBendSemis = 2.0;   // the MPE zone's own wheel
     std::array<MidiTarget, 128> ccMap {};
     double pitchDeadZoneCents = 0.0;
     double minimumNoteDurationMs = 0.0;

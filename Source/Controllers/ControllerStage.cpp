@@ -17,6 +17,7 @@ ControllerRtSettings ControllerRtSettings::fromProfile (const ControllerProfile&
 
     s.bendSemis = (profile.mode == ControllerMode::mpe) ? profile.memberPitchBendSemis
                                                         : profile.pitchBendSemis;
+    s.masterBendSemis = profile.pitchBendSemis;
     s.ccMap = profile.ccMap;
     s.pitchDeadZoneCents = profile.pitchDeadZoneCents;
     s.minimumNoteDurationMs = profile.minimumNoteDurationMs;
@@ -64,6 +65,7 @@ void ControllerRtSettings::applyTo (MidiInterpreter& interpreter) const noexcept
                 interpreter.setPlayingMode (PlayingMode::GuitarController);
 
             interpreter.setPitchBendRange (bendSemis);
+            interpreter.setMasterBendRange (masterBendSemis);
             interpreter.resetChannelMap();
             break;
 

@@ -406,7 +406,9 @@ pickups use. Per-string bend and pressure work natively.
 
 Turn **MPE** on for expressive controllers (or pick an MPE profile in Options >
 Controllers). Each note then gets its own channel, with per-note bend and
-pressure; notes on the zone's master channel are ignored, and a member channel
+pressure, which count from the note's first sample when the controller sends them
+ahead of it. The zone's master channel bends every string, over its own range (2
+semitones unless the profile says otherwise); notes on it are ignored, and a member channel
 keeps to the string it last played while that string can reach the note. CC 74,
 MPE's timbre dimension, is read per note but does not yet change the sound.
 

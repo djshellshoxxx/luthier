@@ -78,6 +78,8 @@ void MidiInterpreter::reset() noexcept
     }
 
     lastStringForChannel.fill (-1);   // SPEC-SWEEP CT-18
+    channelWheel.fill (0.0);
+    channelPressure.fill (0.0);
 
     numPending = 0;
     currentTimestamp = 0;
@@ -324,6 +326,68 @@ int MidiInterpreter::getStringMidiNote (int stringIndex) const noexcept
     return slots[(size_t) stringIndex].midiNote;
 }
 
+void MidiInterpreter::setMpeEnabled (bool e) noexcept
+{
+    if (std::exchange (mpeEnabled, e) != e)
+        forgetChannelExpression();
+}
+
+void MidiInterpreter::forgetChannelExpression() noexcept
+{
+    channelWheel.fill (0.0);
+    channelPressure.fill (0.0);
+
+    // A note that is held keeps what it has; the bend a released one rang out with is not
+    // the next one's.
+    for (auto& slot : slots)
+        if (! slot.held)
+            slot.bendCents = slot.pressure = 0.0;
+}
+
+double MidiInterpreter::memberBendCents (double normalised) const noexcept
+{
+    // SPEC-SWEEP (CT-7, CT-10): the member range (48 semitones by default), through the
+    // controller profile's pitch curve.
+    return applyPitchCurve (normalised) * bendRangeSemitones * 100.0;
+}
+
+void MidiInterpreter::takeChannelExpression (int stringIndex) noexcept
+{
+    if (! mpeEnabled)
+        return;
+
+    auto& slot = slots[(size_t) stringIndex];
+    const bool member = juce::isPositiveAndBelow (slot.channel, 17) && slot.channel > 0 && slot.channel != mpeMasterChannel;
+
+    slot.pressure = member ? channelPressure[(size_t) slot.channel] : 0.0;
+    slot.bendCents = ! member ? 0.0
+                   : aftertouchTarget == MidiTarget::PitchBend && slot.pressure > 0.0 ? slot.pressure * bendRangeSemitones * 100.0
+                                                                                      : memberBendCents (channelWheel[(size_t) slot.channel]);
+
+    if (std::abs (slot.bendCents) < pitchDeadZoneCents)
+        slot.bendCents = 0.0;
+}
+
+void MidiInterpreter::bendEveryString (double cents, int blockOffset, PlayEventQueue& out) noexcept
+{
+    globalBendCents = cents;
+
+    BendEvent e;
+    e.stringIndex = -1;
+    e.cents = cents;
+    e.sampleOffset = blockOffset;
+    out.addBend (e);
+}
+
+double MidiInterpreter::getStringVibratoDepth (int stringIndex) const noexcept
+{
+    if (aftertouchTarget != MidiTarget::VibratoDepth || ! juce::isPositiveAndBelow (stringIndex, kMaxStrings))
+        return vibratoDepth;
+
+    const auto& slot = slots[(size_t) stringIndex];
+    return slot.held ? juce::jmax (vibratoDepth, slot.pressure) : vibratoDepth;
+}
+
 double MidiInterpreter::getStringBendCents (int stringIndex) const noexcept
 {
     if (! juce::isPositiveAndBelow (stringIndex, kMaxStrings))
@@ -408,10 +472,16 @@ void MidiInterpreter::processBlock (const juce::MidiBuffer& midi,
         {
             const double normalised = ((double) message.getPitchWheelValue() - 8192.0) / 8192.0;
 
-            if ((mpeEnabled || mode == PlayingMode::GuitarController) && channel > 0)
+            if (mpeEnabled && mpeMasterChannel > 0 && channel == mpeMasterChannel)
+            {
+                // The zone's own wheel: every note in it, over the zone's range.
+                bendEveryString (normalised * masterBendSemitones * 100.0, offset, out);
+            }
+            else if ((mpeEnabled || mode == PlayingMode::GuitarController) && channel > 0)
             {
                 // Per-note / per-string bend.
                 int target = -1;
+                channelWheel[(size_t) juce::jlimit (0, 16, channel)] = normalised;
 
                 if (mode == PlayingMode::GuitarController)
                 {
@@ -427,12 +497,9 @@ void MidiInterpreter::processBlock (const juce::MidiBuffer& midi,
 
                 if (target >= 0)
                 {
-                    // SPEC-SWEEP (CT-7): an MPE member bend travels the member
-                    // range (48 by default); the per-string table is for hex pickups.
-                    const double range = mpeEnabled ? bendRangeSemitones
-                                                    : stringBendRange[(size_t) target];
-                    // SPEC-SWEEP (CT-10): the controller profile's pitch curve.
-                    const double cents = applyPitchCurve (normalised) * range * 100.0;
+                    // The per-string table is for hex pickups.
+                    const double cents = mpeEnabled ? memberBendCents (normalised)
+                                                    : applyPitchCurve (normalised) * stringBendRange[(size_t) target] * 100.0;
 
                     /*  controllers.md 5: some hex pickups never stop hunting for
                         the pitch of a sustained note, and emit a steady dribble
@@ -462,13 +529,7 @@ void MidiInterpreter::processBlock (const juce::MidiBuffer& midi,
             }
             else
             {
-                globalBendCents = normalised * bendRangeSemitones * 100.0;
-
-                BendEvent e;
-                e.stringIndex = -1;
-                e.cents = globalBendCents;
-                e.sampleOffset = offset;
-                out.addBend (e);
+                bendEveryString (normalised * bendRangeSemitones * 100.0, offset, out);
             }
         }
         else if (message.isAftertouch() || message.isChannelPressure())
@@ -478,6 +539,12 @@ void MidiInterpreter::processBlock (const juce::MidiBuffer& midi,
                                              : message.getChannelPressureValue()) / 127.0;
 
             int target = -1;
+
+            // A member channel is one finger, whether or not its note has started.
+            const bool oneFinger = mpeEnabled && channel > 0 && channel != mpeMasterChannel;
+
+            if (oneFinger)
+                channelPressure[(size_t) juce::jlimit (0, 16, channel)] = value;
 
             if (mpeEnabled || mode == PlayingMode::GuitarController)
             {
@@ -512,6 +579,11 @@ void MidiInterpreter::processBlock (const juce::MidiBuffer& midi,
                 bend.cents = slots[(size_t) target].bendCents;
                 bend.sampleOffset = offset;
                 out.addBend (bend);
+            }
+            else if ((aftertouchTarget == MidiTarget::VibratoDepth && target >= 0)
+                     || (oneFinger && (aftertouchTarget == MidiTarget::VibratoDepth || aftertouchTarget == MidiTarget::PitchBend)))
+            {
+                // Its string's alone (getStringVibratoDepth), or the note's that is to come.
             }
             else
             {
@@ -853,6 +925,7 @@ void MidiInterpreter::flushChordGroup (int64_t upToSample, int blockOffset, int 
     double velocities[kMaxPending];
     int64_t arrivals[kMaxPending];
     int64_t releases[kMaxPending];
+    int channels[kMaxPending];
     const int count = numPending;
 
     for (int i = 0; i < count; ++i)
@@ -861,6 +934,7 @@ void MidiInterpreter::flushChordGroup (int64_t upToSample, int blockOffset, int 
         velocities[i] = pending[(size_t) i].velocity;
         arrivals[i] = pending[(size_t) i].timestamp;
         releases[i] = pending[(size_t) i].releasedAt;
+        channels[i] = pending[(size_t) i].channel;
     }
 
     const int64_t groupTimestamp = pending[0].timestamp;
@@ -1058,6 +1132,17 @@ void MidiInterpreter::flushChordGroup (int64_t upToSample, int blockOffset, int 
             }
         }
 
+        // The channel it was played on, for its bend and its release. A unison's second
+        // note is the second one that came in.
+        for (int k = 0; k < count; ++k)
+        {
+            if (notes[k] == note.midiNote && channels[k] >= 0)
+            {
+                slots[(size_t) juce::jlimit (0, numStrings - 1, note.stringIndex)].channel = std::exchange (channels[k], -1);
+                break;
+            }
+        }
+
         auto humanised = note;
         humanised.velocity = juce::jlimit (0.02, 1.0, note.velocity * velocityScale);
 
@@ -1194,6 +1279,7 @@ void MidiInterpreter::emitVoicedNote (const VoicedNote& note, int64_t timestamp,
 
     e.strumDirection = pendingStrumDirection;   // SPEC-SWEEP SD-5
 
+    takeChannelExpression (s);
     e.pitchHz = tuning->computeFrequency (s, note.fretPosition,
                                           getStringBendCents (s) + detune);
 
@@ -1371,6 +1457,16 @@ void MidiInterpreter::handleNoteOff (int midiNote, int channel, int blockOffset,
     }
 }
 
+void MidiInterpreter::leaveBendAtRelease (StringSlot& slot, bool letRing) const noexcept
+{
+    slot.pressure = 0.0;
+
+    // A string left ringing keeps the pitch it was bent to, and so does the tail of an MPE
+    // note: the next one there takes its own channel's wheel.
+    if (! letRing && ! mpeEnabled)
+        slot.bendCents = 0.0;
+}
+
 void MidiInterpreter::flushDeferredReleases (int64_t blockStartSample, int numSamples,
                                              PlayEventQueue& out) noexcept
 {
@@ -1402,8 +1498,7 @@ void MidiInterpreter::flushDeferredReleases (int64_t blockStartSample, int numSa
         slot.pedalRingingNote = slot.midiNote;
         slot.held = false;
         slot.midiNote = -1;
-        slot.bendCents = 0.0;
-        slot.pressure = 0.0;
+        leaveBendAtRelease (slot, letRing);
         slot.releaseDueAt = -1;
 
         if (technique != nullptr && ! letRing)
@@ -1461,8 +1556,7 @@ void MidiInterpreter::releaseString (int stringIndex, int blockOffset, PlayEvent
     slot.pedalRingingNote = slot.midiNote;
     slot.held = false;
     slot.midiNote = -1;
-    slot.bendCents = 0.0;
-    slot.pressure = 0.0;
+    leaveBendAtRelease (slot, letRing);
     slot.releaseDueAt = -1;
 
     if (technique != nullptr && ! letRing)
@@ -1604,13 +1698,7 @@ void MidiInterpreter::applyTarget (MidiTarget target, double value, int blockOff
 
         case MidiTarget::PitchBend:   // SPEC-SWEEP (PT-23): a global upward bend
         {
-            globalBendCents = value * bendRangeSemitones * 100.0;
-
-            BendEvent e;
-            e.stringIndex = -1;
-            e.cents = globalBendCents;
-            e.sampleOffset = blockOffset;
-            out.addBend (e);
+            bendEveryString (value * bendRangeSemitones * 100.0, blockOffset, out);
             break;
         }
 
