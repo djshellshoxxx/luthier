@@ -133,6 +133,55 @@ LUTHIER_TEST (Theme, tabMovesTheVisibleFocusRingBetweenTextButtons)
     }
 }
 
+LUTHIER_TEST (Theme, keyboardFocusMovesBetweenKnobsSwitchesAndChoices)
+{
+    PaletteGuard guard;
+    LuthierLookAndFeel theme;
+    juce::Component window;
+    juce::Slider knob { juce::Slider::Rotary, juce::Slider::NoTextBox };
+    juce::ToggleButton toggle { "Live" };
+    juce::ComboBox choice;
+    choice.addItem ("Electric", 1);
+    choice.setSelectedId (1, juce::dontSendNotification);
+    std::array<juce::Component*, 3> controls { &knob, &toggle, &choice };
+    window.setLookAndFeel (&theme);
+    window.setFocusContainerType (juce::Component::FocusContainerType::keyboardFocusContainer);
+    window.setSize (240, 50);
+    for (int i = 0; i < (int) controls.size(); ++i)
+    {
+        window.addAndMakeVisible (*controls[(size_t) i]);
+        controls[(size_t) i]->setBounds (i * 80, 0, 80, 48);
+        controls[(size_t) i]->setWantsKeyboardFocus (true);
+        controls[(size_t) i]->setExplicitFocusOrder (i + 1);
+    }
+    window.addToDesktop (juce::ComponentPeer::windowIsTemporary);
+    window.setVisible (true);
+    window.toFront (true);
+    auto ringPixel = [] (juce::Component& control)
+    {
+        return control.createComponentSnapshot (control.getLocalBounds()).getPixelAt (40, 3);
+    };
+
+    for (auto id : { PaletteId::defaultDark, PaletteId::light, PaletteId::highContrast })
+    {
+        Palette::apply (AccessibilitySettings::buildPalette (id), false);
+        choice.grabKeyboardFocus();
+        for (auto* control : controls)
+        {
+            auto* previous = juce::Component::getCurrentlyFocusedComponent();
+            CHECK (previous != nullptr);
+            if (previous == nullptr)
+                return;
+            const auto off = ringPixel (*control);
+            const auto previousRing = ringPixel (*previous);
+            previous->moveKeyboardFocusToSibling (true);
+            CHECK (control->hasKeyboardFocus (false));
+            CHECK (ringPixel (*control) != off);
+            CHECK (ringPixel (*previous) != previousRing);
+        }
+    }
+}
+
 LUTHIER_TEST (Theme, everyTextPairMeetsContrastOnTheThreePalettes)
 {
     // visual-polish.md 6.1: "Every pair still meets 4.5:1 for text", on Default,

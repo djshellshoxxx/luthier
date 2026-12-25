@@ -146,7 +146,7 @@ jobs:
           path: |
             ThirdParty/JUCE
             ThirdParty/clap-juce-extensions
-          key: thirdparty-Linux-${{ hashFiles('scripts/ci_build.sh', 'scripts/ci_build.ps1') }}
+          key: thirdparty-Linux-${{ hashFiles('scripts/ci-dependencies.env', 'scripts/patch_juce_*.py', 'scripts/patch_clap_*.py') }}
       - name: Fetch pinned dependencies
         run: scripts/ci_build.sh deps
       - name: Configure without LTO

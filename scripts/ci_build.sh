@@ -37,10 +37,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-JUCE_TAG="8.0.10"
-# clap-juce-extensions has no release tags; pin the commit this build was
-# verified against so a new upstream commit cannot break CI without a change here.
-CLAP_JUCE_EXT_COMMIT="6bde108329ff9fc24404b79b8b397261a75cf6a8"
+. scripts/ci-dependencies.env
 
 BUILD_DIR="${BUILD_DIR:-build-ci}"
 DIST_DIR="${DIST_DIR:-dist}"
@@ -189,8 +186,8 @@ do_build() {
     fi
 }
 
-# The native runner interleaves tests in list order. Check the expected count
-# in each child log, since a zero-test selection can also exit successfully.
+# The test runner interleaves its registration order. Compare the completed
+# names in each child, including duplicates, with the same slice of --list.
 run_parallel_tests() {
     local n="$1"
     shift
@@ -209,19 +206,44 @@ run_parallel_tests() {
         rmdir "$base"
         return 1
     fi
+    local registry="$base/registry"
+    awk '/ :: /' "$LOG_DIR/unit-tests-list.log" > "$registry"
+    if [ "$(wc -l < "$registry" | tr -d '[:space:]')" != "$total" ]; then
+        echo "Test registry does not contain the $total names its summary reports" >&2
+        rm -rf "$base"
+        return 1
+    fi
     for ((i=1; i<=n; ++i)); do
         home="$base/$i"
         (
-            mkdir -p "$home/tmp" "$home/Documents" || exit 1
+            mkdir -p "$home/tmp" "$home/Documents" "$home/.config" "$home/.local/share" \
+                     "$home/.local/state" "$home/.cache" || exit 1
             export HOME="$home" CFFIXED_USER_HOME="$home" TMPDIR="$home/tmp"
             export XDG_CONFIG_HOME="$home/.config" XDG_DATA_HOME="$home/.local/share" XDG_CACHE_HOME="$home/.cache"
-            "$@" "--shard=$i/$n"
+            export XDG_STATE_HOME="$home/.local/state"
+            export LUTHIER_TEST_MANIFEST="$home/completed.list"
+            if [ "$1" = xvfb-run ]; then
+                shift
+                # Concurrent -a probes from the same start can choose the same display.
+                xvfb-run -n "$((100 + 10 * i))" "$@" "--shard=$i/$n"
+            else
+                "$@" "--shard=$i/$n"
+            fi
         ) > "$LOG_DIR/unit-tests-shard-$i.log" 2>&1 &
         pids+=("$!")
     done
     for ((i=1; i<=n; ++i)); do
-        wait "${pids[i-1]}" || rc=1
+        wait "${pids[i-1]}" || {
+            echo "Shard $i/$n exited with status $?" >&2
+            rc=1
+        }
         cat "$LOG_DIR/unit-tests-shard-$i.log" || rc=1
+        awk -v n="$n" -v i="$i" '(NR-1) % n == i-1' "$registry" > "$base/expected.list"
+        if ! cmp -s "$base/expected.list" "$base/$i/completed.list"; then
+            echo "Shard $i/$n execution did not match its registered tests" >&2
+            diff -u "$base/expected.list" "$base/$i/completed.list" | head -40 >&2
+            rc=1
+        fi
         expected=$(( (total+n-i)/n ))
         actual=$(awk '/^ ALL PASSED$/ {if (getline && $0 ~ /^ [0-9]+ tests, [0-9]+ checks,/) print $1}' "$LOG_DIR/unit-tests-shard-$i.log")
         if [[ "$actual" != "$expected" ]]; then

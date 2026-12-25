@@ -9,6 +9,7 @@
     signal would actually clip, which is what "safety only" means.
 */
 
+#include "LookaheadAttack.h"
 #include "../Common/DspCommon.h"
 #include "LoudnessNormalizer.h"   // output-normalization.md 4.1
 #include "TruePeakDetector.h"     // output-normalization.md 4.1
@@ -117,16 +118,9 @@ private:
     int bypassFade = 0;              ///< limiter-off entry and exit crossfade, samples left
     int bypassFadeLength = 0;
     bool bypassFadeIn = true;
-    // The active path's attack: a sliding minimum of the required gain over the
-    // lookahead, then a box average of that minimum. Whatever the transient,
-    // the gain has fully reached what a sample needs by the time it leaves, so
-    // the true-peak ceiling holds (the exponential attack of today's loop lets
-    // a sudden 6 dB transient through by 0.4 dB).
-    std::vector<double> minValues, boxRing;
-    std::vector<std::int64_t> minIndices;
-    int minHead = 0, minTail = 0, boxIndex = 0, boxLength = 1;
-    std::int64_t minCounter = 0;
-    double boxSum = 0.0;
+    LookaheadAttack normAttack;      ///< the active path's attack, on true peaks
+    LookaheadAttack peakAttack;      ///< the plain limiter's, on sample peaks
+    int peakAttackLeft = 0;          ///< samples left in which peakAttack must run
     double releasedEnv = 1.0;
     int truePeakHot = 0;             ///< samples left in which the FIR must run
 

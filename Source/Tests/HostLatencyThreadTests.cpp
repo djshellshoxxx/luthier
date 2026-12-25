@@ -57,3 +57,31 @@ LUTHIER_TEST (HostLatencyThread, audioPublishesButOnlyControlNotifiesHost)
     CHECK (changed >= 2);
     CHECK (listener.controlNotifications.load() >= 2);
 }
+
+LUTHIER_TEST (HostLatencyThread, timerNotifiesTheHostFromThePublishedAudioSnapshot)
+{
+    LuthierAudioProcessor processor;
+    processor.prepareToPlay (48000.0, 64);
+    auto& routing = processor.getRouting();
+    auto published = routing.getLatencyReport();
+    const int engineLatency = published.mainOut;
+
+    // Publish a distinct completed-slice result before servicing the message
+    // timer. It must consume that report without re-reading the live DSP.
+    published.mainOut += 64;
+    routing.setLatencyReport (published);
+    for (int i = 0; i < 20 && processor.getLatencySamples() != published.mainOut; ++i)
+    {
+        juce::Thread::sleep (20);
+        juce::Timer::callPendingTimersSynchronously();
+    }
+    CHECK (routing.getReportedLatency() == published.mainOut);
+    CHECK (processor.getLatencySamples() == published.mainOut);
+
+    juce::AudioBuffer<float> audio (2, 64);
+    juce::MidiBuffer midi;
+    audio.clear();
+    processor.processBlock (audio, midi);
+    CHECK (routing.getReportedLatency() == engineLatency);
+    processor.releaseResources();
+}

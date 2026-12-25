@@ -34,7 +34,10 @@ def digest_artifact(path):
     if tests:
         text = tests[0].read_text(errors="replace")
         summary = [l for l in text.splitlines() if re.search(r"tests failed|tests passed|^ *(ALL PASSED|PASSED|FAILED)\s*$|checks\), [0-9.]+ s|^ *[0-9]+ tests, [0-9]+ checks, [0-9.]+ s", l)]
-        parts.append("unit tests: " + (" / ".join(s.strip() for s in summary[-3:]) or "no summary line (crash or timeout?)"))
+        errors = [line for line in text.splitlines()
+                  if re.match(r"^(?:Shard \d+/\d+ |Unable to partition |Test registry does not contain )", line)]
+        parts.append("unit tests: " + (" / ".join(errors) if errors else
+                     " / ".join(s.strip() for s in summary[-3:]) or "no summary line (crash or timeout?)"))
         fails = tail_matches(text, r"\[FAIL\]", after=5, cap=60)
         if fails:
             parts.append("```\n" + "\n".join(fails) + "\n```")
@@ -43,6 +46,13 @@ def digest_artifact(path):
             parts.append("unit-tests.log tail:\n```\n" + "\n".join(text.splitlines()[-20:]) + "\n```")
     else:
         parts.append("unit tests: no unit-tests.log (build failed or step skipped)")
+    for shard in sorted(path.rglob("unit-tests-shard-*.log")):
+        lines = shard.read_text(errors="replace").splitlines()
+        summary = [line.strip() for line in lines if re.match(r"^ (?:\d+ tests,|\d+ of \d+ tests failed)", line)]
+        if summary:
+            parts.append(f"{shard.name}: {summary[-1]}")
+        else:
+            parts.append(f"{shard.name}: no completed summary\n```\n" + "\n".join(lines[-12:]) + "\n```")
     build = list(path.rglob("build.log"))
     if build:
         text = build[0].read_text(errors="replace")

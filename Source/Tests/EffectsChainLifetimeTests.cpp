@@ -17,7 +17,7 @@ struct EffectsChainLifetimeTestAccess
     }
     static size_t retiredCount (EffectsChain& chain)
     {
-        const juce::ScopedLock lock (chain.swapLock);
+        const juce::ScopedLock lock (chain.retiredLock);
         return chain.retired.size();
     }
 };
@@ -122,4 +122,56 @@ LUTHIER_TEST (EffectsChainLifetime, moveRepublishesWithoutDestroyingPedal)
     CHECK (pause.destroyed.load() == 0);
     chain.clear();
     CHECK (pause.destroyed.load() == 1);
+}
+
+namespace
+{
+/** Writes a constant, so a block the chain passed through dry is unmistakable. */
+class ConstantPedal final : public luthier::Pedal
+{
+public:
+    luthier::PedalType getType() const noexcept override { return luthier::PedalType::Boost; }
+    const char* getName() const noexcept override { return "Constant fixture"; }
+    void prepare (double, int) override {}
+    void reset() noexcept override {}
+    void process (double* left, double* right, int n) noexcept override
+    { std::fill_n (left, n, 1.0); std::fill_n (right, n, 1.0); }
+    int getNumParameters() const noexcept override { return 0; }
+    const luthier::PedalParam& getParameterDescriptor (int) const noexcept override
+    { static const luthier::PedalParam parameter; return parameter; }
+private:
+    void parameterChanged (int, double) override {}
+};
+}
+
+// The 30 Hz timer reclaims retired pedals while the audio runs. It once took the
+// lock the audio thread try-locks, and a collision passed one block through dry:
+// every pedal in the rack dropped out for that block, with a click at each end.
+LUTHIER_TEST (EffectsChainLifetime, reclaimingNeverDropsThePedalsFromABlock)
+{
+    luthier::EffectsChain chain;
+    luthier::EffectsChainLifetimeTestAccess::install (chain, std::make_unique<ConstantPedal>());
+
+    std::atomic<bool> started { false }, stop { false };
+    std::thread timer ([&]
+    {
+        while (! stop.load (std::memory_order_relaxed))
+        {
+            chain.reclaimRetired();
+            started.store (true, std::memory_order_relaxed);
+        }
+    });
+    while (! started.load (std::memory_order_relaxed))
+        std::this_thread::yield();
+
+    int dryBlocks = 0;
+    for (int block = 0; block < 200000; ++block)
+    {
+        double left[16] {}, right[16] {};
+        chain.processStereo (left, right, 16);
+        dryBlocks += left[0] == 1.0 && right[15] == 1.0 ? 0 : 1;
+    }
+    stop.store (true);
+    timer.join();
+    CHECK_MSG (dryBlocks == 0, juce::String (dryBlocks) + " of 200000 blocks lost the rack");
 }

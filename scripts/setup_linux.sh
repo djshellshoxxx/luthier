@@ -3,18 +3,19 @@
 # Usage: scripts/setup_linux.sh   (from the repo root; safe to run again)
 set -e
 cd "$(dirname "$0")/.."
+. scripts/ci-dependencies.env
 if command -v apt-get >/dev/null; then
   (apt-get install -y libasound2-dev libxrandr-dev libxcursor-dev libxinerama-dev libxcomposite-dev \
      libfontconfig1-dev libfreetype-dev libcurl4-openssl-dev libgl1-mesa-dev ladspa-sdk xvfb ninja-build clang ccache >/dev/null 2>&1) || \
   (apt-get update >/dev/null 2>&1 && apt-get install -y libasound2-dev libxrandr-dev libxcursor-dev libxinerama-dev \
      libxcomposite-dev libfontconfig1-dev libfreetype-dev libcurl4-openssl-dev libgl1-mesa-dev ladspa-sdk xvfb ninja-build clang ccache >/dev/null)
 fi
-[ -d ThirdParty/JUCE ] || git clone --depth 1 --branch 8.0.10 https://github.com/juce-framework/JUCE.git ThirdParty/JUCE
+[ -d ThirdParty/JUCE ] || git clone --depth 1 --branch "$JUCE_TAG" https://github.com/juce-framework/JUCE.git ThirdParty/JUCE
 # CLAP support (CMakeLists.txt adds Luthier_CLAP when this is present). Pinned to
-# the commit CI uses: CLAP_JUCE_EXT_COMMIT in scripts/ci_build.sh.
+# the same revision as the packaged builds.
 if [ ! -d ThirdParty/clap-juce-extensions ]; then
   git clone https://github.com/free-audio/clap-juce-extensions.git ThirdParty/clap-juce-extensions
-  git -C ThirdParty/clap-juce-extensions checkout -q "$(sed -n 's/^CLAP_JUCE_EXT_COMMIT="\(.*\)"/\1/p' scripts/ci_build.sh)"
+  git -C ThirdParty/clap-juce-extensions checkout -q "$CLAP_JUCE_EXT_COMMIT"
   git -C ThirdParty/clap-juce-extensions submodule update --init --recursive --depth 1
 fi
 LAUNCHER=()

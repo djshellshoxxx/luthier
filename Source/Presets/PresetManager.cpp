@@ -493,6 +493,7 @@ juce::var PresetManager::toVar (const juce::String& name,
     root->setProperty ("category", category.isNotEmpty() ? category : currentCategory);
     root->setProperty ("author", "");
     root->setProperty ("description", description);
+    columnSections.writeToPreset (*root);
 
     juce::Array<juce::var> tagArray;
 
@@ -644,7 +645,7 @@ juce::var PresetManager::toVar (const juce::String& name,
 }
 
 //==============================================================================
-bool PresetManager::fromVar (const juce::var& data)
+bool PresetManager::fromVar (const juce::var& data, bool restoreSectionLayout)
 {
     struct LoadFade
     {
@@ -747,6 +748,7 @@ bool PresetManager::fromVar (const juce::var& data)
             MicPlacementMigration::kLegacyBlockKey,   // mic-placement.md 4
             "techniques",   // TECHNIQUES: engine-technique-layer.md 7 (a missing comma here once
                             // fused it with "uid", so both were re-saved first as unknown keys)
+            AdvancedSectionState::property,
             "uid", "previewPhrase",   // preset-browser-previews 5.4 (FEAT-BROWSER)
             "doublerMigrated"   // B-07
         };
@@ -1063,6 +1065,9 @@ bool PresetManager::fromVar (const juce::var& data)
         onPresetBlocksLoaded (*obj);
     if (onTechniquesBlockLoaded != nullptr)   // TECHNIQUES: engine-technique-layer.md 6-7
         onTechniquesBlockLoaded (obj->getProperty ("techniques"));
+
+    if (restoreSectionLayout)
+        columnSections.restore (obj->getProperty (AdvancedSectionState::property));
 
     currentName = obj->getProperty ("name").toString();
     currentCategory = obj->getProperty ("category").toString();
@@ -1783,6 +1788,7 @@ void PresetManager::resetExtraState()
 
 void PresetManager::resetToDefaults()
 {
+    columnSections.restore ({});
     for (auto* p : processor.getParameters())
         p->setValueNotifyingHost (p->getDefaultValue());
 

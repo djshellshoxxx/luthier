@@ -8,11 +8,25 @@ namespace luthier::reference
 {
 namespace
 {
+bool streamMatchesHash(juce::FileInputStream& stream,const AssetHash& hash)
+{
+    const auto raw=juce::SHA256(stream).getRawData();
+    return stream.getStatus().wasOk()
+        && std::equal(hash.bytes.begin(),hash.bytes.end(),static_cast<const uint8_t*>(raw.getData()));
+}
 bool putBlobInDirectory(const juce::File& directory,const AssetHash& hash,const uint8_t* data,size_t size)
 {
     if ((size != 0 && data == nullptr) || hash != AssetStore::hashBlob(data,size)) return false;
-    if (! directory.createDirectory()) return false;
     const auto target = directory.getChildFile(hash.toHex() + ".blob");
+    {
+        // Loop pages are immutable and often identical. Replacing a verified
+        // page adds disk flushes to the bounded looper worker queue for no change.
+        // Verify both length and hash: a truncated/corrupt cache must be repaired.
+        juce::FileInputStream existing(target);
+        const auto length=existing.openedOk()?existing.getTotalLength():-1;
+        if(length>=0 && uint64_t(length)==uint64_t(size) && streamMatchesHash(existing,hash))return true;
+    }
+    if (! directory.createDirectory()) return false;
     // Same-directory temporary + OS atomic replacement. Never delete the old
     // target first (File::moveFileTo may fall back to delete+copy on failure).
     juce::TemporaryFile temporary(target);
@@ -78,10 +92,7 @@ juce::File AssetStore::getBlobPath(const AssetHash& hash) const
 {
     const auto file = impl->directory.getChildFile(hash.toHex() + ".blob");
     juce::FileInputStream stream(file);
-    if (!stream.openedOk()) return {};
-    const auto raw=juce::SHA256(stream).getRawData();
-    AssetHash actual;std::copy_n(static_cast<const uint8_t*>(raw.getData()),actual.bytes.size(),actual.bytes.begin());
-    if (stream.getStatus().failed() || actual!=hash) return {};
+    if (!stream.openedOk() || !streamMatchesHash(stream,hash)) return {};
     return file;
 }
 bool AssetStore::hasBlob(const AssetHash& hash) const { return getBlobPath(hash) != juce::File(); }

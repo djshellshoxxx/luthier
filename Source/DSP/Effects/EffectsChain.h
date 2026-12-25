@@ -137,6 +137,9 @@ private:
     void applyPendingSwaps() noexcept;
     void resetPedalsLocked() noexcept;
 
+    /** Parks a pedal already taken out of its slot. Message thread. */
+    void retire (std::unique_ptr<Pedal> pedal);
+
     double sr = 44100.0;
     int maxBlock = 512;
     Position position = Position::PreAmp;
@@ -149,8 +152,15 @@ private:
     std::array<Slot, kNumSlots> slots;
 
     // Pedals retired by a type change are parked here and freed on the message
-    // thread, never inside processBlock.
+    // thread, never inside processBlock. The list has its own lock, which the
+    // audio thread never touches: when the 30 Hz reclaim shared swapLock, a
+    // collision made processStereo pass a whole block through without its pedals.
+    // Lock order: swapLock, then retiredLock.
     std::vector<std::unique_ptr<Pedal>> retired;
+    juce::CriticalSection retiredLock;
+
+    // Guards the slots. The audio thread only ever try-locks it, so hold it for
+    // nothing but a change to the slots themselves.
     juce::CriticalSection swapLock;
     std::atomic<bool> resetPending { false };
 

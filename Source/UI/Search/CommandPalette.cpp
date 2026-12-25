@@ -216,14 +216,8 @@ CommandPalette::CommandPalette (SearchNavigator& n)
     field.addKeyListener (this);
     field.onTextChange = [this]
     {
-        if (updatingField)
-            return;
-
-        lastTypedMs = juce::Time::getMillisecondCounterHiRes();
-        announcePending = true;
-        pendingConfirmId.clear();
-        allowInlineId.clear();
-        rebuildRows();
+        if (! updatingField)
+            syncQuery();
     };
     addAndMakeVisible (field);
 
@@ -294,6 +288,7 @@ void CommandPalette::open (const juce::String& initialText)
     field.setText (initialText.substring (0, SearchMatcher::kMaxQueryLength), juce::dontSendNotification);
     field.moveCaretToEnd();
     updatingField = false;
+    syncedQuery = field.getText();
 
     rebuildRows();
     navigator.requestFocus (&field);
@@ -340,6 +335,18 @@ void CommandPalette::setQuery (const juce::String& text)
     field.moveCaretToEnd();
     updatingField = false;
 
+    queryChanged();
+}
+
+void CommandPalette::syncQuery()
+{
+    if (field.getText() != syncedQuery)
+        queryChanged();
+}
+
+void CommandPalette::queryChanged()
+{
+    syncedQuery = field.getText();
     lastTypedMs = juce::Time::getMillisecondCounterHiRes();
     announcePending = true;
     pendingConfirmId.clear();
@@ -930,6 +937,9 @@ bool CommandPalette::handleKey (const juce::KeyPress& key)
         close (false);
         return true;
     }
+
+    // The keys below act on the rows, which must be the typed query's.
+    syncQuery();
 
     if (code == juce::KeyPress::upKey && ! mods.isAltDown())   { moveSelection (-1, true); return true; }
     if (code == juce::KeyPress::downKey && ! mods.isAltDown()) { moveSelection (1, true);  return true; }

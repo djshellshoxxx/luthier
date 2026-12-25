@@ -95,6 +95,65 @@ instrumented. The tests include:
 - Exact host-block extraction with nested decoys, strings containing braces,
   escaped property names, malformed hosts, and oversized blocks.
 
+## Verified asset reuse — December 2, 2026
+
+Repeated writes of identical content-addressed data previously replaced an already
+valid file. Native regression tests reproduced changed modification times for
+synchronous, asynchronous and empty-blob writes, and loss of a read-only file's
+write-access behavior on the unprivileged Linux test host.
+
+The writer now validates the supplied hash and bytes first, then verifies the
+existing target's length and full SHA-256 before returning success without
+replacement. Missing, truncated and same-length corrupt targets retain the
+temporary-file atomic repair path. Empty targets are verified as well. No API,
+saved-state format, audio-thread path, timeout or acceptance threshold changes.
+
+| Native evidence | Tests | Checks | Failures |
+|---|---:|---:|---:|
+| Original AssetStore with the new regressions | 5 | 58 | 4 |
+| Corrected AssetStore with the same regressions | 5 | 58 | 0 |
+| Complete focused looper target after GUI/current-master integration | 33 | 14,011 | 0 |
+
+The before/after pair uses identical test, main and pinned JUCE 8.0.10 objects;
+both AssetStore variants were compiled with GNU 14.2.0 and `-O0 -DNDEBUG`.
+An independent reviewer reran both executables and reproduced those results.
+The integrated suite was rebuilt cleanly, with one compiler, against local source
+`d5b10f1e87fffb5efaf58615f7a44ebf43f5adc8`. That source preserves GUI PRs #92,
+#93 and #94 and master `454bf28a`, including preview PR #110.
+
+The new `RefPedalAssetStoreTests` covers synchronous/queued reuse, invalid caller
+input despite a valid target, read-only preservation, corruption/truncation repair,
+empty blobs and callback completion during destruction. It is registered in both
+the normal test source glob and the existing focused looper target:
+
+```sh
+cmake -S scripts/looper_publication_checks -B build-looper -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release '-DCMAKE_CXX_FLAGS_RELEASE=-O0 -DNDEBUG'
+cmake --build build-looper --parallel 1
+build-looper/looper_publication_checks
+```
+
+The unchanged `restoreWaitsForOldJobsAndTimeoutKeepsLoop` and
+`sparsePartialOverdubPagesPersistAndAccumulateAcrossWraps` cases pass in that Linux
+suite. This is functional evidence, not a performance measurement or proof of the
+earlier Windows timeout's cause. Windows/macOS integrated qualification and the
+hosted ThreadSanitizer run remain required.
+
+### Recovered generic history regression
+
+The generic accepted-layer undo/redo case from
+`b1b86117ce089df4ece26d3472e77430ee6093df` is now registered in
+`RefPedalPagedLooperHistoryTests.cpp` and the focused target. Its seed
+`0x5eeda11`, 100 actions, exact sample comparisons and layer/redo/fault assertions
+are unchanged. The new file uses real AssetStore and PagedLooperCore fixtures;
+existing allocator assertions and all production code are untouched.
+
+A fresh serial GNU 14.2 / JUCE 8.0.10 build at `-O0 -DNDEBUG`, with local GCC
+garbage-collector memory tuning, passed **34 tests / 17,619 checks / zero failures**
+on local commit `31f6e59c`. This adds 3,608 checks to the earlier 33-case result.
+No deferred model, gesture/conversion implementation or old transport schema was
+imported. The historical state branch retains unique work and remains preserved.
+
 ## Integration limits
 
 The focused harness does not establish full plugin build acceptance, actual-engine

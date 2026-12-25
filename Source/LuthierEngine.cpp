@@ -325,6 +325,11 @@ void LuthierEngine::reset() noexcept
     // from, and leaving it would make the first render differ from the second.
     if (swapState.load (std::memory_order_acquire) == swapIdle)
         swapPhase = 1.0;
+    else
+    {
+        swapHold = 0;   // the delay lines are empty now: no seam to wait for
+        swapEpochSeen = swapEpoch.load (std::memory_order_acquire);
+    }
 
     resetRealismB();   // REALISM-B: contacts' display, borrowed damping, stagger, crosstalk
 
@@ -2674,9 +2679,34 @@ void LuthierEngine::applySwapFade (juce::AudioBuffer<float>& buffer) noexcept
     const int numSamples = buffer.getNumSamples();
     const int numChannels = buffer.getNumChannels();
 
+    // The look-ahead and the convolvers still hold the sound from before the
+    // change, so the seam arrives one latency into the fade in: stay silent until
+    // it has passed. A fade out that ran out of time is finished by then.
+    // A new epoch is a change whose fade out no block was there to see.
+    const auto epoch = swapEpoch.load (std::memory_order_acquire);
+
+    if (out || epoch != swapEpochSeen)
+        swapHold = -1;
+
+    swapEpochSeen = epoch;
+
+    if (! out && swapHold < 0)
+    {
+        swapHold = getSeamDelaySamples();
+        swapHoldStep = juce::jmax (step, swapPhase / juce::jmax (1.0, (double) swapHold));
+    }
+
     for (int i = 0; i < numSamples; ++i)
     {
-        swapPhase = out ? juce::jmax (0.0, swapPhase - step) : juce::jmin (1.0, swapPhase + step);
+        const bool held = ! out && swapHold > 0;
+
+        if (held)
+        {
+            --swapHold;
+            swapPhase = juce::jmax (0.0, swapPhase - swapHoldStep);
+        }
+        else
+            swapPhase = out ? juce::jmax (0.0, swapPhase - step) : juce::jmin (1.0, swapPhase + step);
 
         // A raised cosine: no corner at either end of the fade.
         const auto gain = (float) (0.5 - 0.5 * std::cos (juce::MathConstants<double>::pi * swapPhase));
@@ -2684,7 +2714,7 @@ void LuthierEngine::applySwapFade (juce::AudioBuffer<float>& buffer) noexcept
         for (int c = 0; c < numChannels; ++c)
             buffer.getWritePointer (c)[i] *= gain;
 
-        if (! out && swapPhase < 1.0)
+        if (! out && ! held && swapPhase < 1.0)
             ++fadeInCounter;
     }
 
@@ -2694,8 +2724,9 @@ void LuthierEngine::applySwapFade (juce::AudioBuffer<float>& buffer) noexcept
         int expected = swapFadingOut;
         swapState.compare_exchange_strong (expected, swapParked, std::memory_order_acq_rel);
     }
-    else if (state == swapFadingIn && swapPhase >= 1.0)
+    else if (state == swapFadingIn && swapHold == 0 && swapPhase >= 1.0)
     {
+        swapHold = -1;
         int expected = swapFadingIn;
         swapState.compare_exchange_strong (expected, swapIdle, std::memory_order_acq_rel);
 
@@ -2742,7 +2773,10 @@ void LuthierEngine::endStructuralChange()
     structuralDepth = 0;
 
     if (structuralParked)
+    {
+        swapEpoch.fetch_add (1, std::memory_order_acq_rel);
         swapState.store (swapFadingIn, std::memory_order_release);
+    }
 
     structuralParked = false;
 }

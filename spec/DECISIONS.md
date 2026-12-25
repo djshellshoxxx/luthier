@@ -603,3 +603,18 @@ chosen") and `ambiguity-resolutions.md`.
   rejects. **Open (owner):** should VST3, AU and Standalone adopt the
   startup values too? Until decided they keep the declared, beta2-identical
   defaults.
+- **2026-12-24 - The -0.3 dBFS limiter finishes its attack inside the
+  look-ahead.** The 0.5 ms exponential attack left the last part of a sudden
+  peak to the backstop clamp, which cut the wave flat: heard as a click, and
+  found by the processor stress test as single-channel steps. Both limiter
+  paths now share `DSP/Master/LookaheadAttack.h`, the attack the
+  normalization path already used (output-normalization.md 4.1). Latency,
+  ceiling and the 80 ms release are unchanged. **This changes the sound**:
+  of the 190 golden renders, the 150 that reached the ceiling are quieter by
+  a median 0.37 LU (at most 1.56 LU) and no longer clip; the 40 that did not
+  are bit-identical. `NormalizationOffHashes.json` was not regenerated. Its
+  comparison already skipped itself on the Linux CI machines before this
+  change, because their float output does not match the machine that wrote it.
+  Rejected: raising the detector's threshold in the stress test (the clipping
+  is real), and a longer look-ahead (it would change the reported latency).
+  **Open (owner):** listen, then regenerate the hashes.

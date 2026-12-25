@@ -2361,10 +2361,7 @@ void ParameterBridge::applyToEngine() noexcept
     const bool structural = readStructuralValues() || ! structuralInitialised;
 
     if (structural)
-    {
-        structuralPending.store (true);
-        triggerAsyncUpdate();
-    }
+        structuralPending.store (true, std::memory_order_release);
 
     // ==== BEGIN REALISM-B params ====
     {
@@ -2563,6 +2560,7 @@ void ParameterBridge::handleAsyncUpdate()
     const StructuralFade fade (structuralDepth, beforeStructuralChange, afterStructuralChange);
     const juce::ScopedLock sl (engineLock);
     applyStructural();
+    structureGeneration.fetch_add (1, std::memory_order_acq_rel);
     structuralPending.store (false);
 }
 
@@ -2574,6 +2572,7 @@ void ParameterBridge::applyAllNow()
     applyToEngine();
     cancelPendingUpdate();
     applyStructural();
+    structureGeneration.fetch_add (1, std::memory_order_acq_rel);
     structuralPending.store (false);
 }
 

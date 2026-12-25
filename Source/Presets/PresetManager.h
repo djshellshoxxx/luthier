@@ -16,6 +16,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "../Parameters.h"
 #include "../PhysicalRange.h"
+#include "AdvancedSectionState.h"
 
 namespace luthier
 {
@@ -203,6 +204,7 @@ public:
     juce::File getCurrentPresetFile() const { return currentFile; }
     bool isCurrentPresetModified() const noexcept { return modified; }
     void markModified() noexcept;
+    AdvancedSectionState& getColumnSections() noexcept { return columnSections; }
 
     //==========================================================================
     bool loadPreset (int index);
@@ -286,7 +288,7 @@ public:
                      const juce::StringArray& tags = {}) const;
 
     /** Applies a serialised state. Returns false if the data is unusable. */
-    bool fromVar (const juce::var& data);
+    bool fromVar (const juce::var& data, bool restoreSectionLayout = true);
 
     //==========================================================================
     // Extra state the preset carries beyond the automatable parameters.
@@ -436,6 +438,7 @@ private:
     juce::String metaCreated, metaModified, metaVersionCreated, metaNotes;
     void stampSaveTime();
     bool modified = false;
+    AdvancedSectionState columnSections;
 
     ExtraState extra;
 

@@ -46,28 +46,45 @@ class SnapshotGrid final : public juce::Component,
 {
 public:
     explicit SnapshotGrid (LuthierAudioProcessor& processor);
+    ~SnapshotGrid() override;
 
     static constexpr int kColumns = 16;
     static constexpr int kRows = 8;
+    static constexpr int kMinPadWidth = 20;
+    static constexpr int kMinPadHeight = 24;
+    static int preferredHeightForWidth (int width);
+
+    /** Position and hit testing share these exact pixel boundaries. */
+    static juce::Rectangle<int> boundsForSlot (int slot, int width, int height);
+    static int slotAtPosition (juce::Point<int> position, int width, int height);
 
     /** Which slot is under this point, or -1. */
     int slotAt (juce::Point<int> position) const;
 
-    /** The slot the user last clicked, which the buttons below act on. */
+    /** The selected slot, which the separate Capture/Recall/Clear buttons act on. */
     int getSelectedSlot() const noexcept { return selected; }
     void setSelectedSlot (int slot);
+    void refresh();
 
     std::function<void()> onSelectionChanged;
 
     void paint (juce::Graphics&) override;
+    void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseMove (const juce::MouseEvent&) override;
+    bool keyPressed (const juce::KeyPress&) override;
+    std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override;
 
 private:
-    juce::Rectangle<int> boundsForSlot (int slot) const;
+    class Cell;
+    static int columnsForWidth (int width);
+    static int rowsForColumns (int columns);
+    juce::String describeSlot (int slot) const;
+    void revealSelectedSlot();
 
     LuthierAudioProcessor& processor;
     int selected = 0;
+    juce::OwnedArray<Cell> cells;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SnapshotGrid)
 };
@@ -85,6 +102,8 @@ public:
         because a snapshot can be captured from the live strip while this is on
         screen. */
     void refresh();
+    int getPreferredHeightForWidth (int width) const;
+    std::function<void()> onPreferredHeightChanged;
 
     void paint (juce::Graphics&) override;
     void resized() override;

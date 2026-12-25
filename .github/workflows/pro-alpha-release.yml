@@ -15,7 +15,7 @@ on:
 
 permissions:
   actions: read
-  contents: write
+  contents: read
 
 concurrency:
   group: luthier-pro-alpha-publish
@@ -145,6 +145,9 @@ jobs:
     needs: [preflight, package-macos]
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    permissions:
+      actions: read
+      contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       SOURCE_SHA: ${{ needs.preflight.outputs.sha }}

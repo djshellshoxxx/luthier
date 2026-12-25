@@ -130,6 +130,11 @@ private:
 
     void announce (const juce::String& text);
     void rebuildRows();
+
+    /** Brings the rows up to date with the field. TextEditor posts its change
+        message, so a key can arrive first. Does nothing once they agree. */
+    void syncQuery();
+    void queryChanged();
     void buildEmptyState();
     void updateLayout();
     void moveSelection (int delta, bool wrap);
@@ -163,6 +168,7 @@ private:
 
     juce::Component::SafePointer<juce::Component> focusBeforeOpen;
 
+    juce::String syncedQuery;      ///< the field text the state below was last reset for
     double lastTypedMs = 0.0;
     bool announcePending = false;
     int valueRefreshTicks = 0;

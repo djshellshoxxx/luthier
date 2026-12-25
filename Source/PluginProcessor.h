@@ -9,6 +9,7 @@
 
 #include "LuthierEngine.h"
 #include "Parameters.h"
+#include "Support/EngineRenderContinuity.h"
 #include "Model/Playing/AssistDecisionLog.h"   // FEAT-ASSIST
 #include "Presets/PresetManager.h"
 #include "Support/MidiLearn.h"
@@ -1255,14 +1256,23 @@ private:
         The message thread asks for a fade-out and waits (briefly) for the audio
         thread to finish it; the change is applied into silence; the audio thread
         then fades back in. The wait is skipped when no audio thread is running
-        (offline, or a caller rendering on the message thread itself). */
-    enum DeclickState { declickIdle = 0, declickFadingOut, declickSilent, declickFadingIn };
+        (offline, or a caller rendering on the message thread itself). When it runs
+        out, the state is cut: the last sample heard fades out instead. */
+    enum DeclickState { declickIdle = 0, declickFadingOut, declickSilent, declickFadingIn, declickCut };
     std::atomic<int> declickState { declickIdle };
     std::atomic<double> lastAudioCallbackMs { 0.0 };
     std::atomic<juce::Thread::ThreadID> audioThreadId { nullptr };
     float declickGain = 1.0f;   ///< audio thread only
+    int declickHold = -1;       ///< audio thread only: silent samples before the fade in, -1 until it starts
+    int declickTail = 0;        ///< audio thread only: samples left of the last output's fade out after a cut
+    std::vector<float> declickLast, declickAnchor;   ///< audio thread only, one per output channel
+    std::atomic<juce::uint32> declickEpoch { 0 };   ///< bumped before every request to fade in
+    juce::uint32 declickEpochSeen = 0;              ///< audio thread only
+    int engineSeamDelay = 0;    ///< audio thread only: LuthierEngine::getSeamDelaySamples at the last rendered block
+    juce::uint32 renderedStructure = 0;   ///< audio thread only: ParameterBridge::getStructureGeneration at that block
     int declickDepth = 0;       ///< message thread: nesting of fade requests
     void applyDeclick (juce::AudioBuffer<float>& buffer) noexcept;
+    void fadeAroundStructuralChange (juce::AudioBuffer<float>& buffer, int state, int channels) noexcept;
     void fadeOutBeforeStructuralChange();
     void fadeInAfterStructuralChange();
     AuditionPhrase::Type auditionType = AuditionPhrase::Type::MajorScale;
@@ -1393,6 +1403,8 @@ private:
     std::array<bool, reference::ExtendedHostAutomationSnapshot::count> referenceExtendedHostIntentRetained {};
     std::array<float, reference::ExtendedHostAutomationSnapshot::count> referenceExtendedModelMirror {};
     std::atomic<uint32_t> referencePositionGestures { 0 };
+
+    EngineRenderContinuity engineContinuity;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LuthierAudioProcessor)
 };

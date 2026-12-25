@@ -190,10 +190,12 @@ LUTHIER_TEST(RefPedalUiLifecycle, tenThousandNativeOperationsAndEditorDestructio
                 CHECK_NEAR(rig.state().getRawParameterValue("ref_board_fb_gain")->load(),gain->getValue(),.001);break;
             }
             case 9: root->openSettings();CHECK(root->keyPressed({juce::KeyPress::escapeKey,juce::ModifierKeys(),0}));break;
-            case 10: // Docking needs an editor at least 840 px tall (PluginEditor::dockReferenceBoard);
-            {        // below that the request is refused and the board stays where it was.
-                const bool dockable=editor->getHeight()>=840;auto* parentBefore=root->getParentComponent();root->onDock();
-                if(dockable)CHECK(root->findParentComponentOfClass<Drawer>()!=nullptr);else CHECK(root->getParentComponent()==parentBefore);
+            case 10:
+            {
+                root->onDock();
+                auto* drawer = root->findParentComponentOfClass<Drawer>();
+                CHECK(drawer != nullptr && drawer->isOpen());
+                CHECK(drawer != nullptr && drawer->getHeight() > 0);
                 break;
             }
             case 11: root->onPopout();CHECK(root->findParentComponentOfClass<BoardWindow>()!=nullptr);break;
@@ -204,8 +206,8 @@ LUTHIER_TEST(RefPedalUiLifecycle, tenThousandNativeOperationsAndEditorDestructio
             }
             case 13: // Sizes on the editor's fixed 5:3 aspect, which native peers (Windows) enforce on
             {        // programmatic resizes and X11 does not: off-aspect sizes differ per platform.
-                     // Two sequenced draws (argument order is unspecified) span both sides of the dock floor.
-                constexpr std::array<std::array<int,2>,4> sizes{{{1280,768},{1400,840},{1500,900},{1600,960}}};
+                     // Two sequenced draws (argument order is unspecified) cover the minimum, default and larger editor sizes.
+                constexpr std::array<std::array<int,2>,4> sizes{{{940,564},{1200,720},{1500,900},{1666,1000}}};
                 const auto high=next()&1u;const auto low=next()&1u;const auto& size=sizes[(size_t)(high*2+low)];
                 editor->setSize(size[0],size[1]);break;
             }

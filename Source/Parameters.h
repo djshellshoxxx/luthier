@@ -788,6 +788,15 @@ public:
         used after a preset load. */
     void applyAllNow();
 
+    /** Message-thread timer. Posting a JUCE message can block, so only the
+        message thread schedules the deferred rebuild. The audio thread publishes
+        selections under the engine lock and sets the pending flag. */
+    void schedulePendingStructuralUpdate()
+    {
+        if (structuralPending.load (std::memory_order_acquire))
+            triggerAsyncUpdate();
+    }
+
     /** True while a structural change is pending. */
     bool isStructuralChangePending() const noexcept { return structuralPending.load(); }
 
@@ -798,10 +807,21 @@ public:
         aborted with "double free or corruption", in ReverbPedal::rebuildLines
         and RoomEngine::rebuild (docs/audit/BETA_TEST_REPORT.md B-01). */
     juce::CriticalSection& getEngineLock() noexcept { return engineLock; }
+
+    /** Counts the structural passes. Read under the engine lock, it tells whether
+        the engine was rebuilt since the last read or was only busy. */
+    juce::uint32 getStructureGeneration() const noexcept { return structureGeneration.load (std::memory_order_acquire); }
     /** Runs a pending structural change now, on the calling (message) thread:
         a host that saves state straight after changing a guitar type must get
         the state that change produces, not the one before it. */
-    void flushPendingStructuralChange() { handleUpdateNowIfNeeded(); }
+    void flushPendingStructuralChange()
+    {
+        // An audio block can publish a selection before the timer posts its
+        // callback. Consume that selection even when no JUCE message exists.
+        cancelPendingUpdate();
+        if (structuralPending.load (std::memory_order_acquire))
+            handleAsyncUpdate();
+    }
 
     /** A preset has just written its pedal types AND their parameters: build
         those pedals keeping the parameters. The structural path otherwise
@@ -946,6 +966,7 @@ private:
     ModMatrix* modMatrix = nullptr;
 
     juce::CriticalSection engineLock;
+    std::atomic<juce::uint32> structureGeneration { 0 };   // written under engineLock
     int structuralDepth = 0;   ///< message thread: nesting of structural passes
 
     // Cached structural selections, so a change is detected exactly once.

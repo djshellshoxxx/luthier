@@ -1,4 +1,5 @@
 #include "ReferencePedalDrawer.h"
+#include "ReferencePedals/BoardLayout.h"
 #include "../PluginProcessor.h"
 #include "Theme.h"
 namespace luthier::reference
@@ -17,7 +18,7 @@ void Drawer::setOpen(bool b) noexcept
 }
 void Drawer::refresh(){root.boardCanvas().refresh();}
 void Drawer::paint(juce::Graphics& g){g.fillAll(Palette::backgroundDeep);g.setColour(Palette::edgeBright);g.fillRect(0,0,getWidth(),4);}
-void Drawer::resized(){if(root.getParentComponent()==this)root.setBounds(getLocalBounds().withTrimmedTop(6));}
-void Drawer::mouseDown(const juce::MouseEvent& e){if(e.y<8)dragHeight=height;}
-void Drawer::mouseDrag(const juce::MouseEvent& e){if(e.getMouseDownY()<8){height=juce::jlimit(160,420,dragHeight-e.getDistanceFromDragStartY());setOpen(open);}}
+void Drawer::resized(){if(root.getParentComponent()==this)root.setBounds(getLocalBounds().withTrimmedTop(BoardLayout::gripHeight));}
+void Drawer::mouseDown(const juce::MouseEvent& e){if(e.y<8)dragHeight=getHeight();}
+void Drawer::mouseDrag(const juce::MouseEvent& e){if(e.getMouseDownY()<8){height=juce::jlimit(BoardLayout::minimumDrawerHeight,BoardLayout::maximumDrawerHeight,dragHeight-e.getDistanceFromDragStartY());setOpen(open);}}
 }

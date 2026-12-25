@@ -1,4 +1,5 @@
 #include "WorkshopPanel.h"
+#include "EditionLocks.h"
 #include "../PluginProcessor.h"
 #include "../Accessibility/Accessibility.h"
 #include "RealismGroupsC.h"   // REALISM-C
@@ -1055,6 +1056,7 @@ namespace
 
     // Section 1's drawer. Preamp shows the wiring parts that are active.
     // "Guitar" is the family selector (guitar-illustration.md 12.1), not a part type.
+    constexpr const char* guitarFamilies[] = { "electric", "acoustic", "classical", "bass", "resonator" };
     const Category kCategories[] = {
         { "Guitar", PartType::numTypes },
         { "Body", PartType::body },         { "Neck", PartType::neck },       { "Frets", PartType::frets },
@@ -1176,6 +1178,32 @@ WorkshopPanel::WorkshopPanel (LuthierAudioProcessor& p)
     for (int i = 0; i < (int) std::size (kCategories); ++i)
         categoryBox.addItem (kCategories[i].name, i + 1);
     categoryBox.onChange = [this] { showCategory (categoryBox.getText()); };
+
+    addChildComponent (modelSelector);
+    modelSelector.setTitle ("Workshop guitar model");
+    modelSelector.setLabelVisible (false);
+    modelSelector.attachTo (processor, ParamIDs::guitarType,
+                            "Load a guitar model on the bench to edit its fitted parts.");
+    EditionLocks::lockGuitars (modelSelector.getComboBox());
+
+    addChildComponent (familyBox);
+    familyBox.setTitle ("Guitar family");
+    familyBox.setTooltip ("Change guitar family and replace incompatible parts.");
+    for (auto family : guitarFamilies)
+    {
+        const juce::String name (family);
+        familyBox.addItem (name.substring (0, 1).toUpperCase() + name.substring (1),
+                           familyBox.getNumItems() + 1);
+    }
+    familyBox.onChange = [this]
+    {
+        if (familyBox.getSelectedItemIndex() < 0)
+            return;
+        const auto requested = familyBox.getText().toLowerCase();
+        // Keep showing the fitted family until the existing confirmation has succeeded.
+        syncFamilySelector();
+        switchFamily (requested, false);
+    };
 
     addAndMakeVisible (illustration);
 
@@ -1334,6 +1362,13 @@ void WorkshopPanel::showCategory (const juce::String& name)
         return;
 
     category = name;
+    const bool showFamilies = name == "Guitar";
+    if (familyBox.isVisible() != showFamilies)
+    {
+        familyBox.setVisible (showFamilies);
+        modelSelector.setVisible (showFamilies);
+        resized();
+    }
 
     // workshop-ui.md 2: the pick shows while its tool is in hand.
     illustration.setPickShown (name == "Pick");
@@ -1388,7 +1423,7 @@ void WorkshopPanel::refreshDrawer()
     if (c->type == PartType::numTypes)
     {
         // One card per family; the card is a stand-in, never fitted as a part.
-        for (auto family : { "electric", "acoustic", "classical", "bass", "resonator" })
+        for (auto family : guitarFamilies)
         {
             auto card = std::make_shared<Part>();
             card->name = juce::String (family).substring (0, 1).toUpperCase() + juce::String (family).substring (1);
@@ -1667,8 +1702,21 @@ bool WorkshopPanel::waitForSpectrum (int timeoutMs)
     return false;
 }
 
+void WorkshopPanel::syncFamilySelector()
+{
+    const auto& family = processor.getCurrentGuitar().family;
+    for (int i = 0; i < familyBox.getNumItems(); ++i)
+        if (familyBox.getItemText (i).equalsIgnoreCase (family))
+        {
+            familyBox.setSelectedItemIndex (i, juce::dontSendNotification);
+            return;
+        }
+    familyBox.setSelectedId (0, juce::dontSendNotification);
+}
+
 void WorkshopPanel::refreshAll()
 {
+    syncFamilySelector();
     refreshHeader();
     refreshDrawer();
     refreshInspector();
@@ -2018,6 +2066,13 @@ void WorkshopPanel::resized()
                 }
             }
         }
+    }
+    if (familyBox.isVisible())
+    {
+        auto choices = drawerArea.removeFromTop (26);
+        familyBox.setBounds (choices.removeFromLeft (juce::jmin (142, choices.getWidth() / 3)));
+        choices.removeFromLeft (4);
+        modelSelector.setBounds (choices.removeFromLeft (230));
     }
     area.removeFromBottom (Metrics::gridHalf);
 

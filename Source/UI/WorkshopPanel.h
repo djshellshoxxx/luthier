@@ -238,6 +238,7 @@ private:
     void timerCallback() override;
     void refreshAll();
     void refreshHeader();
+    void syncFamilySelector();
     void refreshInspector();
     void refreshDrawer();
     void requestSpectrum (int pickupIndex = -1, double positionMm = 0.0);
@@ -286,7 +287,8 @@ public:
     bool isInspectorShowing() const noexcept { return ! inspectorArea.isEmpty(); }
     bool areCategoriesADropdown() const noexcept { return categoryBox.isVisible(); }
 private:
-    juce::ComboBox categoryBox;
+    juce::ComboBox categoryBox, familyBox;
+    LuthierChoice modelSelector;
     bool inspectorCollapsed = false;
 
     std::unique_ptr<LuthierKnob> actionTreble, actionBass, relief;

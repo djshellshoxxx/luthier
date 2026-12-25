@@ -17,6 +17,8 @@
 #include <typeinfo>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
+#include <fstream>
 #include <memory>
 #include <thread>
 
@@ -136,6 +138,19 @@ int main (int argc, char* argv[])
         return 0;
     }
 
+    // The parallel CI harness compares the completed tests with this binary's
+    // --list output, including duplicate registrations and their order.
+    std::ofstream manifest;
+    if (const auto* path = std::getenv ("LUTHIER_TEST_MANIFEST"); path != nullptr && *path != 0)
+    {
+        manifest.open (path);
+        if (! manifest)
+        {
+            std::cerr << "Cannot open the test execution manifest" << std::endl;
+            return 2;
+        }
+    }
+
     std::cout << "\n"
               << "================================================================\n"
               << " LUTHIER TEST SUITE\n"
@@ -190,6 +205,8 @@ int main (int argc, char* argv[])
         drainMessageQueue (entry.suite + "." + entry.name);
         closeLeftoverModals (entry.suite + "." + entry.name);
 
+        if (manifest.is_open())
+            manifest << entry.suite << " :: " << entry.name << '\n';
         ++totalTests;
         totalChecks += ctx.checks;
         totalFailures += ctx.failures;
@@ -207,6 +224,16 @@ int main (int argc, char* argv[])
 
         for (const auto& message : ctx.failureMessages)
             std::cout << message << std::endl;
+    }
+
+    if (manifest.is_open())
+    {
+        manifest.close();
+        if (! manifest)
+        {
+            std::cerr << "Incomplete test execution manifest" << std::endl;
+            return 2;
+        }
     }
 
     const auto totalElapsed = juce::Time::getMillisecondCounterHiRes() - startTime;

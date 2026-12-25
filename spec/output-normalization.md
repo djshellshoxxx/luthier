@@ -199,6 +199,8 @@ latency does not move. The stage is forced on while normalization is on,
 even when `limiter_on` is off, and the Options page says so. When
 normalization is turned off, the detector returns to sample-peak once the
 gain glide has finished.
+The attack is complete within the lookahead on both paths since 2026-12-24
+(`LookaheadAttack.h`, DECISIONS.md): the clamp no longer shapes the sound.
 
 **Change tracker.** `ParameterBridge` (`Source/Parameters.h/.cpp`)
 already polls every parameter each block. It gains a

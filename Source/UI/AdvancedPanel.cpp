@@ -1,4 +1,5 @@
 #include "AdvancedPanel.h"
+#include "AdvancedColumn.h"
 #include "EditionLocks.h"
 #include "Onboarding.h"
 #include "UiPreferences.h"
@@ -309,165 +310,6 @@ void StringRow::mouseDown (const juce::MouseEvent& e)
 }
 
 //==============================================================================
-//  Column
-//==============================================================================
-AdvancedPanel::Column::Column (const juce::String& t)
-    : title (t)
-{
-    setOpaque (true);   // paint() fills every pixel: spares the panel's paint under it
-}
-
-void AdvancedPanel::Column::addSection (const juce::String& heading)
-{
-    Item item;
-    item.heading = heading;
-    item.height = 24;
-
-    // gui-integration 20 (TUNE-HELP-ONBOARDING): a ? on every section heading.
-    item.help = helpButtons.add (new PanelHelpButton (heading));
-    item.help->onHelp = [this] (const juce::String& topic)
-    {
-        if (onHelp != nullptr)
-            onHelp (topic);
-    };
-    addAndMakeVisible (item.help);
-
-    items.add (item);
-}
-
-juce::String AdvancedPanel::Column::getSectionAt (int y) const
-{
-    int top = Metrics::grid;
-    juce::String heading;
-
-    for (const auto& item : items)
-    {
-        if (item.heading.isNotEmpty())
-            heading = item.heading;
-
-        top += item.height + Metrics::gridHalf;
-
-        if (y < top)
-            break;
-    }
-
-    return heading;
-}
-
-void AdvancedPanel::Column::mouseDown (const juce::MouseEvent& e)
-{
-    // gui-integration 16: a panel's empty area offers its Docs.
-    if (! e.mods.isPopupMenu())
-        return;
-
-    const auto section = getSectionAt (e.y);
-
-    if (section.isEmpty())
-        return;
-
-    juce::PopupMenu menu;
-    menu.addItem (1, "Docs: " + section);
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
-                        [safe = juce::Component::SafePointer<Column> (this), section] (int result)
-    {
-        if (safe != nullptr && result == 1 && safe->onHelp != nullptr)
-            safe->onHelp (section);
-    });
-}
-
-void AdvancedPanel::Column::addControl (juce::Component* component, int height)
-{
-    if (component == nullptr)
-        return;
-
-    addAndMakeVisible (component);
-
-    Item item;
-    item.component = component;
-    item.height = height;
-    items.add (item);
-}
-
-void AdvancedPanel::Column::renameSection (const juce::String& from, const juce::String& to)
-{
-    for (auto& item : items)
-        if (item.heading == from)
-            item.heading = to;
-
-    repaint();
-}
-
-void AdvancedPanel::Column::addGap (int height)
-{
-    Item item;
-    item.isGap = true;
-    item.height = height;
-    items.add (item);
-}
-
-int AdvancedPanel::Column::layout (int width)
-{
-    int y = Metrics::grid;
-
-    for (auto& item : items)
-    {
-        if (item.component != nullptr)
-            item.component->setBounds (Metrics::grid, y,
-                                       juce::jmax (40, width - Metrics::grid * 2), item.height);
-
-        if (item.help != nullptr)
-            item.help->setBounds (width - Metrics::grid - PanelHelpButton::kSize,
-                                  y + (item.height - PanelHelpButton::kSize) / 2 - 1,
-                                  PanelHelpButton::kSize, PanelHelpButton::kSize);
-
-        y += item.height + Metrics::gridHalf;
-    }
-
-    contentHeight = y + Metrics::grid;
-    setSize (width, contentHeight);
-
-    return contentHeight;
-}
-
-void AdvancedPanel::Column::resized()
-{
-    layout (getWidth());
-}
-
-void AdvancedPanel::Column::paint (juce::Graphics& g)
-{
-    // The headings are static between layouts; PaintCache keeps their tracked
-    // text and engraved plates out of every control's small repaint (a preset
-    // load used to re-lay every heading's glyphs: OPTIMISATION_LOG).
-    juce::String layout;
-
-    for (const auto& item : items)
-        layout << item.heading << ':' << item.height << ';';
-
-    backgroundCache.draw (g, getLocalBounds(), layout.hashCode64(), [this] (juce::Graphics& g)
-    {
-        g.fillAll (Palette::background);
-
-        int y = Metrics::grid;
-
-        for (const auto& item : items)
-        {
-            if (item.heading.isNotEmpty())
-            {
-                LuthierLookAndFeel::drawSectionHeader (
-                    g, { Metrics::grid, y, getWidth() - Metrics::grid * 2, item.height },
-                    item.heading);
-
-                LuthierLookAndFeel::drawSeparator (
-                    g, { Metrics::grid, y + item.height - 2, getWidth() - Metrics::grid * 2, 1 });
-            }
-
-            y += item.height + Metrics::gridHalf;
-        }
-    }, true);
-}
-
-//==============================================================================
 //  AdvancedPanel
 //==============================================================================
 namespace
@@ -480,7 +322,6 @@ namespace
     constexpr int kMinWorkspaceWidth = 480;
     constexpr int kStackBelowWidth = 1280;
 
-    constexpr int kKnobRow = 0;   // placeholder to keep the helpers readable
 }
 
 AdvancedPanel::AdvancedPanel (LuthierAudioProcessor& p)
@@ -489,7 +330,6 @@ AdvancedPanel::AdvancedPanel (LuthierAudioProcessor& p)
       fretboard (p)
 {
     setOpaque (true);   // paint() fills every pixel; spares the editor's paint under it
-    juce::ignoreUnused (kKnobRow);
 
     addAndMakeVisible (guitarBody);
     addAndMakeVisible (fretboard);
@@ -508,7 +348,8 @@ AdvancedPanel::AdvancedPanel (LuthierAudioProcessor& p)
 
     for (int i = 0; i < 3; ++i)
     {
-        columns[i] = std::make_unique<Column> (titles[i]);
+        columns[i] = std::make_unique<AdvancedColumn> (titles[i], processor.getPresetManager().getColumnSections());
+        columns[i]->onLayoutEdit = [this] { processor.getPresetManager().markModified(); };
         columns[i]->onHelp = [this] (const juce::String& topic) { showHelp (topic); };   // gui-integration 20
 
         viewports[i].setViewedComponent (columns[i].get(), false);
@@ -651,7 +492,7 @@ void AdvancedPanel::buildColumn1()
     column.addControl (&openWorkshopButton, Metrics::buttonHeight);
 
     column.addGap (Metrics::grid);
-    column.addSection ("Temperament");
+    column.addSection (AdvancedSection::temperament, "Temperament");
 
     temperament = std::make_unique<LuthierChoice> ("Temperament");
     temperament->attachTo (processor, ParamIDs::temperament,
@@ -673,7 +514,7 @@ void AdvancedPanel::buildColumn1()
     column.addControl (capo.get(), 36);
 
     // ---- body ------------------------------------------------------------------
-    column.addSection ("Body");
+    column.addSection (AdvancedSection::body, "Body");
 
     bodyMode = std::make_unique<LuthierChoice> ("Mode");
     bodyMode->attachTo (processor, ParamIDs::bodyMode,
@@ -714,7 +555,7 @@ void AdvancedPanel::buildColumn1()
     backWood->attachTo (processor, ParamIDs::bodyBackWood, "Back and side material");
     column.addControl (backWood.get(), 36);
 
-    column.addSection ("Strings");
+    column.addSection (AdvancedSection::strings, "Strings");
 
     for (int i = 0; i < kMaxStrings; ++i)
     {
@@ -726,7 +567,7 @@ void AdvancedPanel::buildColumn1()
     }
 
     column.addGap (Metrics::grid);
-    column.addSection ("String Set");
+    column.addSection (AdvancedSection::stringSet, "String Set");
 
     stringMaterial = std::make_unique<LuthierChoice> ("Material");
     stringMaterial->attachTo (processor, ParamIDs::stringMaterial,
@@ -762,7 +603,7 @@ void AdvancedPanel::buildColumn1()
     column.addControl (decayRow.get(), DecayRow::preferredHeight);
 
     column.addGap (Metrics::grid);
-    column.addSection ("Tuning Realism");
+    column.addSection (AdvancedSection::tuningRealism, "Tuning Realism");
 
     realismDetune = std::make_unique<LuthierKnob> ("Detune");
     realismDetune->attachTo (processor, ParamIDs::realismDetune,
@@ -781,7 +622,7 @@ void AdvancedPanel::buildColumn1()
                            "Lets the guitar slowly go out of tune while you play");
     column.addControl (driftToggle.get(), Metrics::buttonHeight);
 
-    column.addSection ("Selected String");
+    column.addSection (AdvancedSection::selectedString, "Selected String");
 
     stringInfoLabel = std::make_unique<juce::Label>();
     stringInfoLabel->setFont (Fonts::mono (10.5f));
@@ -790,7 +631,7 @@ void AdvancedPanel::buildColumn1()
     column.addControl (stringInfoLabel.get(), 170);
 
     column.addGap (Metrics::grid);
-    column.addSection ("Neck");
+    column.addSection (AdvancedSection::neck, "Neck");
 
     fretlessToggle = std::make_unique<LuthierToggle> ("Fretless");
     fretlessToggle->attachTo (processor, ParamIDs::fretless,
@@ -815,7 +656,7 @@ void AdvancedPanel::buildColumn1()
     column.addControl (fretBuzz.get(), LuthierKnob::preferredHeightFor (LuthierKnob::Size::Normal));
 
     column.addGap (Metrics::grid);
-    column.addSection ("Sympathetic");
+    column.addSection (AdvancedSection::sympathetic, "Sympathetic");
 
     couplingAmount = std::make_unique<LuthierKnob> ("Coupling");
     couplingAmount->attachTo (processor, ParamIDs::couplingAmount,
@@ -825,7 +666,7 @@ void AdvancedPanel::buildColumn1()
     column.addControl (couplingAmount.get(), LuthierKnob::preferredHeightFor (LuthierKnob::Size::Normal));
 
     // ---- hardware -----------------------------------------------------------------
-    column.addSection ("Bridge");
+    column.addSection (AdvancedSection::bridge, "Bridge");
 
     addChoice (bridgeType, "Bridge", ParamIDs::bridgeType,
                "A vintage trem detunes chords as you bend, because the bridge moves the "
@@ -884,7 +725,7 @@ void AdvancedPanel::buildColumn2()
 
     // ---- pickups ------------------------------------------------------------------
     column.addGap (Metrics::grid);
-    column.addSection ("Pickups");
+    column.addSection (AdvancedSection::pickups, "Pickups");
 
     pickupSelector = std::make_unique<LuthierChoice> ("Selector");
     pickupSelector->attachTo (processor, ParamIDs::pickupSelector,
@@ -933,7 +774,7 @@ void AdvancedPanel::buildColumn2()
              "internal condenser mic");
     // ---- circuit (volume-knob-interaction.md 5) --------------------------------------
     column.addGap (Metrics::grid);
-    column.addSection ("Circuit");
+    column.addSection (AdvancedSection::circuit, "Circuit");
 
     circuitView = std::make_unique<CircuitResponseView> (processor);
     circuitView->setTooltip ("What the pickup, pots, cable and amp input do together. "
@@ -1008,7 +849,7 @@ void AdvancedPanel::buildColumn2()
 
     // ---- pre-amp pedals ----------------------------------------------------------------
     column.addGap (Metrics::grid);
-    column.addSection ("Pedalboard (before the amp)");
+    column.addSection (AdvancedSection::pedalboard, "Pedalboard (before the amp)");
 
     preRack = std::make_unique<PedalRack> (processor, false);
     column.addControl (preRack.get(), preRack->getPreferredHeight());
@@ -1018,7 +859,7 @@ void AdvancedPanel::buildColumn2()
 
     // ---- right hand ------------------------------------------------------------------
     column.addGap (Metrics::grid);
-    column.addSection ("Playing Hand");
+    column.addSection (AdvancedSection::playingHand, "Playing Hand");
 
     useFingers = std::make_unique<LuthierToggle> ("Fingers");
     useFingers->attachTo (processor, ParamIDs::useFingers,
@@ -1041,7 +882,7 @@ void AdvancedPanel::buildColumn2()
              "Fingerstyle only: nail is bright and sharp, flesh is warm");
 
     column.addGap (Metrics::grid);
-    column.addSection ("String Noise");
+    column.addSection (AdvancedSection::stringNoise, "String Noise");
 
     addKnob (slideNoise, "Slide", ParamIDs::slideNoise,
              "Finger squeak on wound strings. Wound strings squeak; plain ones barely do.");
@@ -1096,7 +937,7 @@ void AdvancedPanel::buildColumn3()
 
     // ---- amp ----------------------------------------------------------------------------
     column.addGap (Metrics::grid);
-    column.addSection ("Amplifier");
+    column.addSection (AdvancedSection::amplifier, "Amplifier");
 
     addChoice (ampModel, "Amp", ParamIDs::ampModel,
                "Preamp stage count, tone stack topology, power tube type and negative "
@@ -1111,7 +952,7 @@ void AdvancedPanel::buildColumn3()
 
     // ---- post pedals -----------------------------------------------------------------------
     column.addGap (Metrics::grid);
-    column.addSection ("Effects Loop (after the amp)");
+    column.addSection (AdvancedSection::effectsLoop, "Effects Loop (after the amp)");
 
     postRack = std::make_unique<PedalRack> (processor, true);
     column.addControl (postRack.get(), postRack->getPreferredHeight());
@@ -1119,7 +960,7 @@ void AdvancedPanel::buildColumn3()
     // ---- cabinet --------------------------------------------------------------------------
     column.addGap (Metrics::grid);
     micSectionTitle = MicUi::text ("mic.section.cabinet");
-    column.addSection (micSectionTitle);
+    column.addSection (AdvancedSection::microphones, micSectionTitle);
 
     addToggle (cabOn, "Cabinet", ParamIDs::cabOn, "Speaker and microphone simulation");
     addChoice (cabType, "Cabinet", ParamIDs::cabType, "Cabinet size and back construction");
@@ -1148,7 +989,7 @@ void AdvancedPanel::buildColumn3()
 
     // ---- room ---------------------------------------------------------------------------
     column.addGap (Metrics::grid);
-    column.addSection ("Room");
+    column.addSection (AdvancedSection::room, "Room");
 
     addToggle (roomOn, "Room", ParamIDs::roomOn, "The room around the amp");
     addChoice (roomSize, "Size", ParamIDs::roomSize,
@@ -1167,7 +1008,7 @@ void AdvancedPanel::buildColumn3()
         playing, E-Bow sustains one you are still holding.
     */
     column.addGap (Metrics::grid);
-    column.addSection ("Sustain");
+    column.addSection (AdvancedSection::sustain, "Sustain");
 
     addToggle (freezeEnable, "Freeze", ParamIDs::freezeEnable,
                "Captures a window of what is sounding and loops it under what you play "
@@ -1218,7 +1059,7 @@ void AdvancedPanel::buildColumn3()
 
     // ---- performance ------------------------------------------------------------------------
     column.addGap (Metrics::grid);
-    column.addSection ("Performance");
+    column.addSection (AdvancedSection::performance, "Performance");
 
     addToggle (mpeToggle, "MPE", ParamIDs::mpeEnabled,
                "Per-note pitch bend, pressure and timbre from an MPE controller");
@@ -1243,7 +1084,7 @@ void AdvancedPanel::buildColumn3()
 
     // ---- humanisation ----------------------------------------------------------------------------
     column.addGap (Metrics::grid);
-    column.addSection ("Humanise");
+    column.addSection (AdvancedSection::humanise, "Humanise");
 
     addKnob (humTiming, "Timing", ParamIDs::humTiming, "Timing jitter");
     addKnob (humVelocity, "Velocity", ParamIDs::humVelocity, "Velocity variation");
@@ -1256,7 +1097,7 @@ void AdvancedPanel::buildColumn3()
     // The doubler is a pedal in the post-amp rack (ambiguity-resolutions 3.1).
 
     column.addGap (Metrics::grid);
-    column.addSection ("Master");
+    column.addSection (AdvancedSection::master, "Master");
 
     addKnob (masterGain, "Master", ParamIDs::masterGain, "Output level");
     addToggle (limiterOn, "Limiter", ParamIDs::limiterOn,
@@ -1313,52 +1154,6 @@ juce::String AdvancedPanel::getHelpContextFor (const juce::Component* focused) c
     return shown == "HELP" ? juce::String() : shown;
 }
 
-juce::String AdvancedPanel::Column::getSectionContaining (const juce::Component* c) const
-{
-    if (c == nullptr)
-        return {};
-
-    juce::String heading;
-
-    for (const auto& item : items)
-    {
-        if (item.component == nullptr && ! item.isGap)
-            heading = item.heading;
-        else if (item.component != nullptr && (item.component == c || item.component->isParentOf (c)))
-            return heading;
-    }
-
-    return {};
-}
-
-//==============================================================================
-// global-search.md 3.2 (FEAT-SEARCH)
-juce::StringArray AdvancedPanel::Column::getSections() const
-{
-    juce::StringArray headings;
-
-    for (const auto& item : items)
-        if (item.heading.isNotEmpty())
-            headings.add (item.heading);
-
-    return headings;
-}
-
-int AdvancedPanel::Column::getSectionY (const juce::String& heading) const
-{
-    int y = Metrics::grid;
-
-    for (const auto& item : items)
-    {
-        if (item.heading.equalsIgnoreCase (heading))
-            return y;
-
-        y += item.height + Metrics::gridHalf;
-    }
-
-    return -1;
-}
-
 juce::StringArray AdvancedPanel::getColumnSections (int column) const
 {
     return juce::isPositiveAndBelow (column - 1, 3) && columns[column - 1] != nullptr
@@ -1382,7 +1177,7 @@ bool AdvancedPanel::revealColumnSection (const juce::String& heading)
 {
     for (int i = 0; i < 3; ++i)
     {
-        const int y = columns[i] != nullptr ? columns[i]->getSectionY (heading) : -1;
+        const int y = columns[i] != nullptr ? columns[i]->revealSection (heading) : -1;
 
         if (y < 0)
             continue;
@@ -1402,8 +1197,7 @@ std::vector<PanelHelpButton*> AdvancedPanel::getHelpButtons() const
 
     for (const auto& column : columns)
         if (column != nullptr)
-            for (auto* b : column->helpButtons)
-                result.push_back (b);
+            column->appendHelpButtons (result);
 
     result.push_back (const_cast<PanelHelpButton*> (&workspaceHelp));
     return result;
@@ -1467,6 +1261,7 @@ void AdvancedPanel::buildWorkspace()
     jamPanel        = std::make_unique<JamPanel> (processor);   // FEAT-JAM
     riffsPanel      = std::make_unique<RiffBrowser> (processor, false);   // riff-library 7.1
     livePanel       = std::make_unique<LivePanel> (processor);
+    livePanel->onPreferredHeightChanged = [this] { if (workspaceViewport.getViewedComponent() == livePanel.get()) resized(); };
     routingPanel    = std::make_unique<RoutingPanel> (processor);
     toneMatchPanel  = std::make_unique<ToneMatchPanel> (processor);
     characterPanel  = std::make_unique<CharacterPanel> (processor);
@@ -1686,8 +1481,15 @@ int AdvancedPanel::getGuitarStripHeight (int boundsHeight) const
     return juce::roundToInt ((float) boundsHeight * 0.25f) + rollHeight;
 }
 
+void AdvancedPanel::syncSectionLayout()
+{
+    if (displayedSectionMask != processor.getPresetManager().getColumnSections().getMask())
+        resized();
+}
+
 void AdvancedPanel::resized()
 {
+    displayedSectionMask = processor.getPresetManager().getColumnSections().getMask();
     auto bounds = getLocalBounds().reduced (Metrics::windowPadding, Metrics::grid);
 
     // ---- the compressed guitar strip ---------------------------------------------
@@ -1825,6 +1627,8 @@ void AdvancedPanel::resized()
 
         if (workshop)
             height = juce::jmax (440, visible);   // the bench fits a 1280x800 window without scrolling (worklist item V)
+        else if (panel == livePanel.get())
+            height = juce::jmax (visible, livePanel->getPreferredHeightForWidth (workspaceViewport.getMaximumVisibleWidth()));
         else if (panel == helpTab.get() || panel == techniquesPanel.get())   // TECHNIQUES: scrolls inside
             height = juce::jmax (360, visible);
         else if (panel == riffsPanel.get())
