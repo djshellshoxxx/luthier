@@ -130,6 +130,9 @@ private:
     bool swapInWaiting (Output& out, int offset) noexcept;
     void releaseAll (Output& out, int offset) noexcept;
     void relocate (double beat) noexcept;
+
+    /** The loop's end: the offs of notes held to it, which no span reaches. */
+    void finishPass (Output&, double sample, double samplesPerBeat, int numSamples) noexcept;
     void advance (Output& out, double sampleFrom, double samplesPerBeat, int numSamples) noexcept;
     void playSpan (Output& out, double beatFrom, double beatTo, double sampleFrom, double samplesPerBeat,
                    int numSamples) noexcept;
