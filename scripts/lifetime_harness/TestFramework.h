@@ -11,3 +11,4 @@ struct Register {Register(const char* n,std::function<void(TestContext&)> f){reg
 }
 #define LUTHIER_TEST(s,n) static void s##n(luthier::tests::TestContext& ctx); static luthier::tests::Register reg##s##n(#s "." #n,s##n); static void s##n(luthier::tests::TestContext& ctx)
 #define CHECK(x) do {++ctx.checks;if(!(x)){++ctx.failures;std::cerr<<__LINE__<<": " #x " failed\n";}}while(false)
+#define CHECK_MSG(x,message) CHECK(x)   // the message may need JUCE, which this harness has not

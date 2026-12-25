@@ -41,7 +41,7 @@ public:
  virtual void setOversamplingFactor(int,int,bool) noexcept{}
  void setBypassed(bool){} void setMix(double){} void setTempoBpm(double){}
  void setExpression(double){} void resetBase(){} void resetParametersToDefault(){}
- void setParameterNormalised(int,double){} void processWithBypass(double*,double*,int){}
+ void setParameterNormalised(int,double){} void processWithBypass(double* l,double* r,int n){process(l,r,n);}
  static std::unique_ptr<Pedal> create(PedalType type){assert(type==PedalType::None);return nullptr;}
 protected:
  virtual void parameterChanged(int,double)=0;
