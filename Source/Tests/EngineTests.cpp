@@ -1270,8 +1270,12 @@ LUTHIER_TEST (Effects, bypassIsTransparent)
 
         double worst = 0.0;
 
+        // As late as the pedal says it is, bypassed or not (PB-07), and otherwise
+        // untouched. Both blocks were the same signal, so the start is in the last one.
+        const int late = pedal->getLatencySamples();
+
         for (int i = 0; i < n; ++i)
-            worst = juce::jmax (worst, std::abs (left[(size_t) i] - original[(size_t) i]));
+            worst = juce::jmax (worst, std::abs (left[(size_t) i] - original[(size_t) ((i - late + n) % n)]));
 
         CHECK_MSG (worst < 1.0e-6,
                    juce::String (Pedal::getTypeName ((PedalType) t))

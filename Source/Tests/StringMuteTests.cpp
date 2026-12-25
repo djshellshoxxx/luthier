@@ -154,7 +154,8 @@ LUTHIER_TEST (StringMute, isSavedLoadedAndReset)
     }
 
     // A factory preset has no strings block: nothing is muted.
-    CHECK (processor.getPresetManager().loadPreset (0));
+    processor.getPresetManager().refresh();
+    CHECK_MSG (processor.getPresetManager().loadPreset (0), processor.getPresetManager().getLastLoadError());
 
     for (int s = 0; s < 6; ++s)
         CHECK (! processor.isStringMuted (s));

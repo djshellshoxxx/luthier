@@ -343,6 +343,7 @@ LUTHIER_TEST (ExportSafety, theDraggedTakeIsOneTakeThroughout)
         return notes;
     };
 
+    const auto notOurs = SessionRecorder::getSessionDirectory().findChildFiles (juce::File::findFiles, false, "session-*");
     processor.setPracticePanelOpen (true);   // the recorder runs with the practice tools
     SessionTab tab (processor);
     play (20, 52);
@@ -373,8 +374,10 @@ LUTHIER_TEST (ExportSafety, theDraggedTakeIsOneTakeThroughout)
     const auto third = wavOf (tab.getSaveButton().filesToDrag());
     CHECK (third.existsAsFile() && third != second);
 
+    // Only this test's own: the folder is where the player's saved sessions are.
     for (const auto& f : SessionRecorder::getSessionDirectory().findChildFiles (juce::File::findFiles, false, "session-*"))
-        f.deleteFile();
+        if (! notOurs.contains (f))
+            f.deleteFile();
 }
 
 //==============================================================================
