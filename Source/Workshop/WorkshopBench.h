@@ -40,7 +40,8 @@ public:
     //==========================================================================
     // Commits (section 8): one undo entry each.
 
-    /** Fits a part in a slot (nullptr removes an optional part). False if nothing changed.
+    /** Fits a part in a slot (nullptr removes an optional part). False if nothing changed,
+        which includes a part that cannot exist (PartValidation.h): that posts a notice.
         `sentence` replaces the "Fitted X (was Y)" undo text, for field edits. */
     bool fit (GuitarSlot slot, const PartPtr& part, const juce::String& sentence = {});
 

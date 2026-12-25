@@ -95,6 +95,9 @@ bool open (LuthierAudioProcessor& processor, const juce::File& file, juce::Strin
                 return false;
             }
 
+            for (const auto& message : report.missing)
+                processor.postStateNotice (message);
+
             processor.applyEditedGuitar (guitar);
             return true;
         }

@@ -1,4 +1,5 @@
 #include "Part.h"
+#include "../../Support/AtomicFile.h"
 #include "../../Support/UntrustedText.h"
 #include "../../Support/ThreadProbe.h"
 
@@ -215,16 +216,7 @@ std::shared_ptr<Part> Part::load (const juce::File& file, juce::String& error)
 bool Part::save (const juce::File& destination) const
 {
     ThreadProbe::noteFileAccess();
-    destination.getParentDirectory().createDirectory();
-
-    // Written beside and moved into place, so a crash mid-write never leaves
-    // half a part where a whole one was (file-formats.md).
-    const auto temp = destination.getSiblingFile (destination.getFileName() + ".tmp");
-
-    if (! temp.replaceWithText (juce::JSON::toString (toVar(), false)))
-        return false;
-
-    return temp.moveFileTo (destination);
+    return AtomicFile::replaceWithText (destination, juce::JSON::toString (toVar(), false));
 }
 
 } // namespace luthier

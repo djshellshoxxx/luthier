@@ -20,6 +20,7 @@
 
 #include "Part.h"
 #include <array>
+#include <functional>
 #include <map>
 
 namespace luthier
@@ -77,6 +78,8 @@ struct GuitarFinish
     double gloss = 0.8, aging = 0.0;
 };
 
+class PartLibrary;
+
 //==============================================================================
 class WorkshopGuitar
 {
@@ -115,9 +118,18 @@ public:
         `guitar.override` - self-contained, loadable with no part files (8). */
     juce::var toEmbeddedVar() const;
 
-    bool save (const juce::File& destination) const;
+    /*  A guitar file: by reference (6), so that editing a user part reaches
+        every guitar that names it, except where `library` has no such part or
+        a different one. An unsaved edit is in no part file, so it is embedded. */
+    juce::var toFileVar (const PartLibrary& library) const;
+
+    /** Replaces the file in one step, keeping the version replaced (file-formats.md 13). */
+    bool save (const juce::File& destination, const PartLibrary& library) const;
 
     bool operator== (const WorkshopGuitar&) const;
+
+private:
+    juce::var toVarEmbedding (const std::function<bool (const Part&)>& shouldEmbed) const;
 };
 
 //==============================================================================
@@ -148,6 +160,16 @@ public:
         user part of the same name wins wherever the reference was written. */
     PartPtr resolve (const juce::String& reference, PartType expected) const;
 
+    /*  The library part `part` is an untouched copy of: the one its reference
+        resolves to, if the fields are the same. Null for an edited part, which
+        keeps its library name until it is saved, and for one not installed. */
+    PartPtr findUnedited (const Part& part) const;
+
+    /*  A part carried whole in a preset, a bench slot or a guitar file (8). It
+        wins over a library part of the same name, because it is what was heard
+        when it was saved. Null if `json` is not a part of type `expected`. */
+    PartPtr readEmbedded (const juce::var& json, PartType expected) const;
+
     /*  Factory parts and guitars renamed to drop trademarks (2026-09-23): the
         new name for an old one, or the name unchanged. Saved sessions and
         guitar files written before the rename keep resolving. */
@@ -161,6 +183,13 @@ public:
 
     /** The migration table's version, or 0 when it is not installed. */
     static int getGuitarMigrationVersion();
+
+    /*  The capo or slide a preset names, by the same rules as a guitar's own
+        parts: the one it carries whole, then the library's of that name. Null,
+        with the reason added to `problems`, if neither can be used; null and
+        no reason if it names none. */
+    PartPtr resolveAccessory (PartType type, const juce::String& name, const juce::var& embedded,
+                              juce::StringArray& problems) const;
 
     /** The factory default for a type (4.1); any factory part if none is flagged. */
     PartPtr getDefault (PartType type) const;
@@ -179,7 +208,12 @@ public:
         says so. Returns false only if the JSON is not a guitar at all. */
     bool buildGuitar (const juce::var& json, WorkshopGuitar& out, LoadReport& report) const;
 
+    /*  A part the library does not have is also looked for beside the file,
+        where "Save with parts" puts it (6). */
     bool loadGuitar (const juce::File& file, WorkshopGuitar& out, LoadReport& report) const;
+
+    /** "<guitar name> parts/<Category>/<Name>.luthierpart", beside the guitar file. */
+    static juce::File getBundledPartFile (const juce::File& guitarFile, PartType type, const juce::String& partName);
 
     /*  guitar-illustration.md 12.2: a family change. Starts from the family's
         default template, keeps every part of `from` that suits the new family
@@ -202,6 +236,7 @@ public:
 
 private:
     void scanFolder (const juce::File& root, bool factory);
+    bool buildGuitar (const juce::var& json, WorkshopGuitar& out, LoadReport& report, const juce::File& guitarFile) const;
 
     // Keyed by type then lower-cased name. A user part replaces a factory one.
     std::array<std::map<juce::String, PartPtr>, (size_t) PartType::numTypes> byType;

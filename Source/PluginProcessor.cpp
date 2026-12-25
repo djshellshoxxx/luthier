@@ -787,13 +787,22 @@ void LuthierAudioProcessor::takeGuitarBlock (const juce::var& block)
         loadedGuitarKey.clear();
 
     // The capo travels with the guitar; a preset without one gets the default.
-    const auto capoName = block.getProperty ("capo", {}).toString();
-    auto capo = capoName.isNotEmpty() ? partLibrary.find (PartType::capo, capoName) : nullptr;
+    juce::StringArray problems;
+    const auto capo = partLibrary.resolveAccessory (PartType::capo, block.getProperty ("capo", {}).toString(),
+                                                    block.getProperty ("capoPart", {}), problems);
     setCapoPart (capo != nullptr ? capo : partLibrary.getDefault (PartType::capo));
 
     // The slide travels the same way; a preset without one keeps the default bar.
-    const auto slideName = block.getProperty ("slide", {}).toString();
-    setSlidePart (slideName.isNotEmpty() ? partLibrary.find (PartType::slide, slideName) : nullptr);
+    setSlidePart (partLibrary.resolveAccessory (PartType::slide, block.getProperty ("slide", {}).toString(),
+                                                block.getProperty ("slidePart", {}), problems));
+
+    // An undo passes here with a state whose load has said it already.
+    if (! restoringForUndo)
+        for (const auto& message : problems)
+        {
+            guitarNotices.addIfNotAlreadyThere (message);
+            ErrorLog::write (ErrorLog::Severity::warn, "Workshop", "PART_MISSING", message);
+        }
 }
 
 juce::var LuthierAudioProcessor::getGuitarBlock() const
@@ -802,12 +811,20 @@ juce::var LuthierAudioProcessor::getGuitarBlock() const
     block->setProperty ("reference", guitarReference);
     block->setProperty ("override", guitarOverride.isVoid() ? juce::var() : guitarOverride);
 
-    if (capoPart != nullptr)
-        block->setProperty ("capo", capoPart->name);
+    // By name, which every version reads; the user's own also travel whole (8).
+    auto store = [block] (const PartPtr& part, const char* nameKey, const char* partKey)
+    {
+        if (part == nullptr)
+            return;
 
-    if (slidePart != nullptr)
-        block->setProperty ("slide", slidePart->name);
+        block->setProperty (nameKey, part->name);
 
+        if (! part->isFactory)
+            block->setProperty (partKey, part->toVar());
+    };
+
+    store (capoPart, "capo", "capoPart");
+    store (slidePart, "slide", "slidePart");
     return juce::var (block);
 }
 
@@ -1165,21 +1182,46 @@ juce::File LuthierAudioProcessor::saveGuitarAs (const juce::String& name, bool b
 
     const auto file = folder.getChildFile (safeName + WorkshopGuitar::kExtension);
 
-    if (! guitar.save (file))
+    if (! guitar.save (file, partLibrary))
         return refuse ("Could not write " + file.getFileName() + " to " + folder.getFullPathName()
                          + " (permission denied or disk full). Nothing was changed.",
                        "GUITAR_SAVE_FAILED");
+
+    // Saving keeps the version it replaces; the 30-day sweep goes with it, so
+    // the folder never grows without someone sweeping it (file-formats.md 13).
+    PresetManager::pruneOldBackupsUnder (folder, juce::Time::getCurrentTime());
 
     /*  6: "Bundle parts" writes the referenced parts beside the guitar, in
         their category folders, so the folder is shareable on its own. */
     if (bundleParts)
     {
-        const auto bundle = folder.getChildFile (safeName + " parts");
+        juce::StringArray unwritten;
+
+        // An edited part keeps its library name and is in the guitar file whole.
+        // It must not take the bundle file of the untouched part of that name.
+        auto givesWay = [this, &guitar] (const Part& edited)
+        {
+            return partLibrary.findUnedited (edited) == nullptr
+                && std::any_of (guitar.parts.begin(), guitar.parts.end(), [this, &edited] (const PartPtr& other)
+                   {
+                       return other != nullptr && other->type == edited.type && other->name == edited.name
+                           && partLibrary.findUnedited (*other) != nullptr;
+                   });
+        };
 
         for (const auto& part : guitar.parts)
-            if (part != nullptr)
-                part->save (bundle.getChildFile (getPartCategoryFolder (part->type))
-                                  .getChildFile (juce::File::createLegalFileName (part->name) + Part::kExtension));
+            if (part != nullptr && ! givesWay (*part) && ! part->save (PartLibrary::getBundledPartFile (file, part->type, part->name)))
+                unwritten.addIfNotAlreadyThere (part->name);
+
+        // The guitar did save, but it cannot be shared as asked.
+        if (! unwritten.isEmpty())
+        {
+            const auto message = guitar.name + " was saved, but these parts could not be written to "
+                                   + folder.getChildFile (safeName + " parts").getFullPathName() + ": "
+                                   + unwritten.joinIntoString (", ") + ".";
+            guitarNotices.addIfNotAlreadyThere (message);
+            ErrorLog::write (ErrorLog::Severity::warn, "Workshop", "BUNDLE_SAVE_FAILED", message);
+        }
     }
 
     currentGuitar = guitar;

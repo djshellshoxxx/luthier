@@ -1,4 +1,6 @@
 #include "PartLibrary.h"
+#include "PartValidation.h"
+#include "../../Support/AtomicFile.h"
 #include "../../Support/UntrustedText.h"
 #include "../../Support/ThreadProbe.h"
 #include "../../Support/IrLibrary.h"
@@ -43,16 +45,39 @@ namespace
         return out;
     }
 
-    juce::Array<double> varToNumbers (const juce::var& v)
+    /** Reads a guitar's own numbers. One that is not finite keeps its default. */
+    struct FiniteReader
     {
-        juce::Array<double> out;
+        void read (const juce::var& object, const char* key, double& value)
+        {
+            if (object.hasProperty (key))
+                value = finite (object.getProperty (key, {}), value);
+        }
 
-        if (auto* array = v.getArray())
-            for (const auto& item : *array)
-                out.add ((double) item);
+        juce::Array<double> readList (const juce::var& object, const char* key, double fallback)
+        {
+            juce::Array<double> out;
 
-        return out;
-    }
+            if (auto* array = object.getProperty (key, {}).getArray())
+                for (const auto& item : *array)
+                    out.add (finite (item, fallback));
+
+            return out;
+        }
+
+        double finite (const juce::var& v, double fallback)
+        {
+            const auto value = (double) v;
+
+            if (std::isfinite (value))
+                return value;
+
+            replacedAny = true;
+            return fallback;
+        }
+
+        bool replacedAny = false;
+    };
 
     juce::String displayNameOf (PartType type)
     {
@@ -238,13 +263,23 @@ juce::var WorkshopGuitar::toVar() const
 
 juce::var WorkshopGuitar::toEmbeddedVar() const
 {
+    return toVarEmbedding ([] (const Part&) { return true; });
+}
+
+juce::var WorkshopGuitar::toFileVar (const PartLibrary& library) const
+{
+    return toVarEmbedding ([&library] (const Part& part) { return library.findUnedited (part) == nullptr; });
+}
+
+juce::var WorkshopGuitar::toVarEmbedding (const std::function<bool (const Part&)>& shouldEmbed) const
+{
     auto json = toVar();
 
-    // Each reference gains the part itself, so resolution can fall back to it
-    // on a machine that has never seen the part file.
-    auto embed = [] (juce::var& entry, const PartPtr& part)
+    // Each reference gains the part itself, so what comes back is what was
+    // fitted: an unsaved edit, or a part this machine has never seen.
+    auto embed = [&shouldEmbed] (juce::var& entry, const PartPtr& part)
     {
-        if (auto* ref = entry.getDynamicObject(); ref != nullptr && part != nullptr)
+        if (auto* ref = entry.getDynamicObject(); ref != nullptr && part != nullptr && shouldEmbed (*part))
             ref->setProperty ("embedded", part->toVar());
     };
 
@@ -270,16 +305,10 @@ juce::var WorkshopGuitar::toEmbeddedVar() const
     return json;
 }
 
-bool WorkshopGuitar::save (const juce::File& destination) const
+bool WorkshopGuitar::save (const juce::File& destination, const PartLibrary& library) const
 {
     ThreadProbe::noteFileAccess();
-    destination.getParentDirectory().createDirectory();
-    const auto temp = destination.getSiblingFile (destination.getFileName() + ".tmp");
-
-    if (! temp.replaceWithText (juce::JSON::toString (toVar(), false)))
-        return false;
-
-    return temp.moveFileTo (destination);
+    return AtomicFile::replaceWithText (destination, juce::JSON::toString (toFileVar (library), false), AtomicFile::Backup::keep);
 }
 
 juce::String PartLibrary::getFamilyTemplate (const juce::String& family)
@@ -651,6 +680,50 @@ PartPtr PartLibrary::resolve (const juce::String& reference, PartType expected) 
     return find (expected, renamedFactoryPart (wanted));
 }
 
+PartPtr PartLibrary::findUnedited (const Part& part) const
+{
+    auto own = resolve (part.getReferenceName(), part.type);
+
+    return own != nullptr && juce::JSON::toString (own->fields) == juce::JSON::toString (part.fields) ? own : nullptr;
+}
+
+PartPtr PartLibrary::readEmbedded (const juce::var& json, PartType expected) const
+{
+    juce::String error;
+    auto part = Part::fromVar (json, error);
+
+    if (part == nullptr || part->type != expected)
+        return nullptr;
+
+    // Unedited: the shared library part, which knows its origin and its file.
+    if (auto own = findUnedited (*part))
+        return own;
+
+    part->name = renamedFactoryPart (part->name);
+    part->isCategoryDefault = false;   // an edited copy of a default is not the default
+    return part;
+}
+
+PartPtr PartLibrary::resolveAccessory (PartType type, const juce::String& name, const juce::var& embedded,
+                                       juce::StringArray& problems) const
+{
+    auto part = readEmbedded (embedded, type);
+
+    if (part == nullptr && name.isNotEmpty())
+        part = find (type, name);
+
+    if (part == nullptr && name.isNotEmpty())
+        problems.add (displayNameOf (type) + " " + name + " not found, using factory default.");
+
+    if (part != nullptr && validatePart (*part).isNotEmpty())
+    {
+        problems.add (describeUnusablePart (part->name) + " Using the factory default.");
+        return nullptr;
+    }
+
+    return part;
+}
+
 PartPtr PartLibrary::getDefault (PartType type) const
 {
     if (type == PartType::numTypes)
@@ -670,7 +743,19 @@ PartPtr PartLibrary::getDefault (PartType type) const
     return anyFactory;
 }
 
+juce::File PartLibrary::getBundledPartFile (const juce::File& guitarFile, PartType type, const juce::String& partName)
+{
+    return guitarFile.getSiblingFile (guitarFile.getFileNameWithoutExtension() + " parts")
+                     .getChildFile (getPartCategoryFolder (type))
+                     .getChildFile (juce::File::createLegalFileName (partName) + Part::kExtension);
+}
+
 bool PartLibrary::buildGuitar (const juce::var& json, WorkshopGuitar& out, LoadReport& report) const
+{
+    return buildGuitar (json, out, report, juce::File());
+}
+
+bool PartLibrary::buildGuitar (const juce::var& json, WorkshopGuitar& out, LoadReport& report, const juce::File& guitarFile) const
 {
     if (json.getProperty ("magic", juce::var()).toString() != WorkshopGuitar::kMagic)
     {
@@ -691,6 +776,7 @@ bool PartLibrary::buildGuitar (const juce::var& json, WorkshopGuitar& out, LoadR
             g.tags.add (t.toString());
 
     const auto partsObject = json.getProperty ("parts", juce::var());
+    FiniteReader reader;
 
     for (int i = 0; i < kNumGuitarSlots; ++i)
     {
@@ -716,24 +802,43 @@ bool PartLibrary::buildGuitar (const juce::var& json, WorkshopGuitar& out, LoadR
         }
 
         const auto reference = entry.getProperty ("reference", juce::var()).toString();
-        PartPtr part = resolve (reference, type);
 
-        // A preset's embedded override carries the part itself (8): used when
-        // this machine does not have the file.
-        if (part == nullptr && entry.hasProperty ("embedded"))
-        {
-            juce::String error;
-
-            if (auto embedded = Part::fromVar (entry.getProperty ("embedded", juce::var()), error))
-                part = embedded;
-        }
+        // A preset's embedded override carries the part itself, and the override wins (8).
+        auto part = readEmbedded (entry.getProperty ("embedded", juce::var()), type);
 
         if (part == nullptr)
+            part = resolve (reference, type);
+
+        const auto shownName = reference.fromLastOccurrenceOf ("/", false, false)
+                                        .upToLastOccurrenceOf (Part::kExtension, false, true);
+
+        if (part == nullptr && guitarFile != juce::File())
+        {
+            const auto bundled = getBundledPartFile (guitarFile, type, shownName);
+            juce::String error;
+
+            if (bundled.existsAsFile())
+            {
+                if (auto beside = Part::load (bundled, error); beside == nullptr)
+                    report.errors.add (error);
+                else if (beside->type == type)
+                {
+                    beside->isCategoryDefault = false;
+                    part = beside;
+                }
+            }
+        }
+
+        // error-recovery.md 5: a damaged part is replaced, and the rest of the guitar loads.
+        if (const auto reason = part != nullptr ? validatePart (*part) : juce::String(); reason.isNotEmpty())
+        {
+            report.missing.add (describeUnusablePart (part->name) + " Using the factory default.");
+            report.errors.add (part->name + ": " + reason);
+            part = getDefault (type);
+        }
+        else if (part == nullptr)
         {
             part = getDefault (type);
-
-            const auto shownName = reference.fromLastOccurrenceOf ("/", false, false)
-                                            .upToLastOccurrenceOf (Part::kExtension, false, true);
 
             report.missing.add (displayNameOf (type) + " " + (shownName.isNotEmpty() ? shownName : reference)
                                 + " not found, using factory default.");
@@ -751,7 +856,7 @@ bool PartLibrary::buildGuitar (const juce::var& json, WorkshopGuitar& out, LoadR
                         continue;
 
                     auto& o = g.stringOverrides[(size_t) s];
-                    o.gaugeIn = juce::jlimit (0.0, 0.2, (double) item.getProperty ("gauge_in", 0.0));
+                    o.gaugeIn = juce::jlimit (0.0, 0.2, reader.finite (item.getProperty ("gauge_in", 0.0), 0.0));
                     o.wound = item.hasProperty ("wound") ? ((bool) item.getProperty ("wound", false) ? 1 : 0) : -1;
                     o.material = item.getProperty ("winding_material", juce::var()).toString();
                 }
@@ -759,9 +864,9 @@ bool PartLibrary::buildGuitar (const juce::var& json, WorkshopGuitar& out, LoadR
         if (isPickup)
         {
             auto& placement = g.placements[(size_t) pickupIndex];
-            placement.positionMm = (double) entry.getProperty ("position_mm", placement.positionMm);
-            placement.heightTrebleMm = (double) entry.getProperty ("height_treble_mm", placement.heightTrebleMm);
-            placement.heightBassMm = (double) entry.getProperty ("height_bass_mm", placement.heightBassMm);
+            reader.read (entry, "position_mm", placement.positionMm);
+            reader.read (entry, "height_treble_mm", placement.heightTrebleMm);
+            reader.read (entry, "height_bass_mm", placement.heightBassMm);
         }
     }
 
@@ -772,15 +877,18 @@ bool PartLibrary::buildGuitar (const juce::var& json, WorkshopGuitar& out, LoadR
     g.finish.colourA = finish.getProperty ("color_a", g.finish.colourA).toString();
     g.finish.colourB = finish.getProperty ("color_b", g.finish.colourB).toString();
     g.finish.burstShape = finish.getProperty ("burst_shape", g.finish.burstShape).toString();
-    g.finish.gloss = (double) finish.getProperty ("gloss", g.finish.gloss);
-    g.finish.aging = (double) finish.getProperty ("aging", g.finish.aging);
+    reader.read (finish, "gloss", g.finish.gloss);
+    reader.read (finish, "aging", g.finish.aging);
 
     const auto setup = json.getProperty ("setup", juce::var());
-    g.setup.actionTrebleMm = (double) setup.getProperty ("action_treble_mm", g.setup.actionTrebleMm);
-    g.setup.actionBassMm = (double) setup.getProperty ("action_bass_mm", g.setup.actionBassMm);
-    g.setup.reliefMm = (double) setup.getProperty ("relief_mm", g.setup.reliefMm);
-    g.setup.nutSlotDepthsMm = varToNumbers (setup.getProperty ("nut_slot_depths_mm", juce::var()));
-    g.setup.intonationMm = varToNumbers (setup.getProperty ("intonation_mm", juce::var()));
+    reader.read (setup, "action_treble_mm", g.setup.actionTrebleMm);
+    reader.read (setup, "action_bass_mm", g.setup.actionBassMm);
+    reader.read (setup, "relief_mm", g.setup.reliefMm);
+    g.setup.nutSlotDepthsMm = reader.readList (setup, "nut_slot_depths_mm", 0.5);
+    g.setup.intonationMm = reader.readList (setup, "intonation_mm", 0.0);
+
+    if (reader.replacedAny)
+        report.missing.add ("Some setup values of " + g.name + " could not be read. Using the defaults for them.");
 
     g.seed = (juce::uint64) json.getProperty ("character_seed", 0).toString().getLargeIntValue();
 
@@ -803,7 +911,7 @@ bool PartLibrary::loadGuitar (const juce::File& file, WorkshopGuitar& out, LoadR
         return false;
     }
 
-    return buildGuitar (json, out, report);
+    return buildGuitar (json, out, report, file);
 }
 
 juce::Array<juce::File> PartLibrary::getGuitarFiles() const
