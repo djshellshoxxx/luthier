@@ -53,6 +53,22 @@ public:
     void prepare (int maxSamples);
     void reset() noexcept;
 
+    /** As prepare(), without taking the memory: ensureStorage() does, on first use. */
+    void reserve (int maxSamples);
+
+    /*  The layer's own memory, cleared and paged in. Message thread: call it before the
+        audio thread is told to record here, which never waits for it. False if there is
+        no memory to have. */
+    bool ensureStorage() noexcept;
+    bool hasStorage() const noexcept { return stored.load (std::memory_order_acquire); }
+
+    /** More room, keeping the take and its undo. False leaves the layer as it was.
+        Message thread, with the audio thread kept out. */
+    bool growTo (int maxSamples) noexcept;
+
+    /** Drops a take that never became a loop; what undo holds stays. Message thread. */
+    void discardTake();
+
     bool hasContent() const noexcept { return recordedSamples.load (std::memory_order_relaxed) > 0; }
     int getRecordedSamples() const noexcept { return recordedSamples.load (std::memory_order_relaxed); }
 
@@ -116,10 +132,12 @@ public:
     juce::MidiMessageSequence& getMidi() noexcept { return midi; }
     const juce::MidiMessageSequence& getMidi() const noexcept { return midi; }
 
-    const float* readLeft() const noexcept { return audio.getReadPointer (0); }
-    const float* readRight() const noexcept { return audio.getReadPointer (1); }
+    /** Null until the layer has been used. */
+    const float* readLeft() const noexcept { return hasStorage() ? audio.getReadPointer (0) : nullptr; }
+    const float* readRight() const noexcept { return hasStorage() ? audio.getReadPointer (1) : nullptr; }
 
-    juce::AudioBuffer<float>& getAudio() noexcept { return audio; }
+    /** The layer's audio, to write into. Message thread. */
+    juce::AudioBuffer<float>& getAudio() noexcept { ensureStorage(); return audio; }
 
     void setRecordedSamples (int samples) noexcept;
 
@@ -131,6 +149,7 @@ private:
     juce::MidiMessageSequence midi;
 
     int capacity = 0;
+    std::atomic<bool> stored { false };   ///< `audio` is there; the audio thread touches it only then.
     std::atomic<int> recordedSamples { 0 };
     int undoSamples = 0, redoSamples = 0;
     bool undoFilled = false, redoFilled = false;
@@ -172,8 +191,11 @@ public:
     Looper();
     ~Looper();
 
-    /** Allocates every layer at the maximum loop length. This is the one
-        expensive call, and it happens on the message thread. */
+    /*  Every layer's room, without its memory: a layer takes that on the message thread
+        when it is first recorded or loaded into, so an instance whose looper is never
+        used pays for none of the eight. `maxSeconds` is how long a loop the player closes
+        may get; a longer default length, or a longer loop from a file, makes the room it
+        needs. The same call again keeps the take. Audio stopped. */
     void prepare (double sampleRate, double maxSeconds = kMaxLoopSeconds);
 
     void reset() noexcept;
@@ -182,7 +204,8 @@ public:
     State getState() const noexcept { return (State) state.load (std::memory_order_relaxed); }
 
     /** The transport: one button, which is how a looper pedal works. First press
-        records, second closes the loop and plays, third overdubs. */
+        records, second closes the loop and plays, third overdubs. Message thread:
+        the layer it is about to record into gets its memory here. */
     void press() noexcept;
 
     void stop() noexcept;
@@ -302,11 +325,16 @@ private:
 
     void clearStorageWhileLocked (int previousLength);
 
+    /** Room for `samples`, up to the longest loop. Without the memory for it the looper
+        stays as long as it was. */
+    void growWhileLocked (double samples) noexcept;
+
     bool writeLayersToFile (const juce::File& file,
                             const juce::Array<int>& layerIndices) const;
 
     double sr = 44100.0;
-    int capacity = 0;
+    int capacity = 0;                 // written with the audio thread kept out
+    double preparedSeconds = 0.0;     // message thread
     bool lastLoadTruncated = false;   // message thread
 
     std::array<LoopLayer, kMaxLayers> layers;

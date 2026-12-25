@@ -502,8 +502,9 @@ void LuthierAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
     // ---- practice tools ------------------------------------------------------------
     metronome.prepare (sampleRate, samplesPerBlock);
 
-    // A short loop by default: the whole maximum is a quarter of a gigabyte per
-    // layer, and a user who wants four minutes can ask for it.
+    // How long a loop the player closes may get. The whole maximum is a tenth of a
+    // gigabyte per layer at 48 kHz: only a longer default length, or a longer loop from a
+    // file, takes it.
     looper.prepare (sampleRate, 30.0);
 
     backingTrack.prepare (sampleRate, samplesPerBlock);
@@ -591,7 +592,7 @@ void LuthierAudioProcessor::releaseResources()
     monitorMix.reset();
 
     metronome.reset();
-    looper.reset();
+    looper.stop();   // the host may stop rendering for a moment: the loop stays
     backingTrack.reset();
 
     bodyIr.reset();
