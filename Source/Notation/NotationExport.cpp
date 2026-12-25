@@ -1047,7 +1047,8 @@ namespace
                 case Type::artificialHarmonic: harmonic ("Artificial"); break;
                 case Type::tapHarmonic:        harmonic ("Tap"); break;
                 case Type::vibrato:            marks << "      <Vibrato>Slight</Vibrato>\n"; break;
-                case Type::letRing:            marks << "      <LetRing/>\n"; break;
+                // Guitar Pro 7 marks the note; the property is what this wrote before.
+                case Type::letRing:            marks << "      <LetRing/>\n"; enable ("LetRing"); break;
                 case Type::ghostNote:          marks << "      <AntiAccent>Normal</AntiAccent>\n"; break;
                 case Type::accent:             accents |= gpAccent; break;
                 case Type::staccato:           accents |= gpStaccato; break;
@@ -2786,7 +2787,8 @@ bool NotationImporter::readGpif (const juce::String& text, PerformanceScore& des
 
                         // A tied note goes on; it is not struck again.
                         if (auto* tie = note->getChildByName ("Tie"); tie != nullptr && tie->getBoolAttribute ("destination"))
-                            if (const auto open = lastOn.find (key); open != lastOn.end() && std::abs (found[open->second].end - start) < 1.0e-3)
+                            // Ends at the tie or, being shorter than the least length read, past it.
+                            if (const auto open = lastOn.find (key); open != lastOn.end() && found[open->second].end > start - 1.0e-3)
                             {
                                 found[open->second].end = end;
                                 readEnding (note, found[open->second]);

@@ -148,13 +148,17 @@ std::vector<GuitarProBar> GuitarProRhythm::plan (const ScoreTrack& track, int fi
         }
 
     // What rings over a bar line goes on in the voice of the next bar that leaves it
-    // the most room.
+    // the most room. A tie stays in its voice, so that voice takes its number.
     for (size_t b = 0; b < bars.size(); ++b)
     {
         std::array<bool, GuitarProBar::numVoices> taken {};
+        std::array<int, GuitarProBar::numVoices> becomes {};   // the next bar's voice that is renumbered to this one
+        becomes.fill (-1);
 
-        for (auto& voice : bars[b].voices)
+        for (int number = 0; number < GuitarProBar::numVoices; ++number)
         {
+            auto& voice = bars[b].voices[(size_t) number];
+
             if (voice.empty() || voice.back().end <= bars[b].ticks)
                 continue;
 
@@ -183,10 +187,30 @@ std::vector<GuitarProBar> GuitarProRhythm::plan (const ScoreTrack& track, int fi
                 continue;
 
             taken[(size_t) best] = true;
+            becomes[(size_t) number] = best;
             last.tiedOut = true;
             auto& next = bars[b + 1].voices[(size_t) best];
             next.insert (next.begin(), GuitarProBeat { 0, room, last.notes, true, false });
         }
+
+        if (b + 1 >= bars.size() || std::none_of (taken.begin(), taken.end(), [] (bool t) { return t; }))
+            continue;
+
+        for (const bool sameNumber : { true, false })
+            for (int number = 0; number < GuitarProBar::numVoices; ++number)
+                for (int v = 0; v < GuitarProBar::numVoices && becomes[(size_t) number] < 0; ++v)
+                    if (! taken[(size_t) v] && (v == number || ! sameNumber))
+                    {
+                        becomes[(size_t) number] = v;
+                        taken[(size_t) v] = true;
+                    }
+
+        auto renumbered = bars[b + 1].voices;
+
+        for (int number = 0; number < GuitarProBar::numVoices; ++number)
+            renumbered[(size_t) number] = std::move (bars[b + 1].voices[(size_t) becomes[(size_t) number]]);
+
+        bars[b + 1].voices = std::move (renumbered);
     }
 
     return bars;

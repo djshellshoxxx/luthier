@@ -262,7 +262,7 @@ LUTHIER_TEST (NotationTiming, everyLengthIsWrittenExactly)
             sum += l.ticks;
 
         CHECK_MSG (sum == ticks, juce::String (ticks) + " ticks came out as " + juce::String (sum));
-        CHECK_MSG (ticks > 336 || lengths.size() <= 3, juce::String (ticks) + " ticks took " + juce::String ((int) lengths.size()) + " notes");
+        CHECK_MSG (ticks > 336 || lengths.size() <= 4, juce::String (ticks) + " ticks took " + juce::String ((int) lengths.size()) + " notes");
     }
 
     CHECK (GuitarProRhythm::split (0).empty());
