@@ -80,8 +80,7 @@ namespace
 
             PlayEventQueue out;
 
-            // Four beats is one bar of the sixteenth grid every factory pattern
-            // is written on.
+            // Four beats is one bar, the length of every factory pattern.
             while (transport.ppqPosition < 4.0)
             {
                 out.clear();
