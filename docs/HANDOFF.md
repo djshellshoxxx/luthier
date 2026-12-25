@@ -42,6 +42,10 @@ kept and the duplicate dropped; see the merge commits for each decision.
 Owner decisions recorded: 3 seats per licence (licensing Q-L2); Free guitars and amps drawn at
 random (editions Q-3, `Source/Edition.h`). Deferred by the owner: support URL/email, licence server.
 
+Two branches hold pedalboard work found nowhere else (checked 2026-12-24). Do not delete them:
+`codex/luthier-pedalboard-state` (`a0733cf3`, looper audio kept full band across a sample-rate
+change) and `codex/luthier-pedalboard-dsp` (`40ed1621`, released-string decay cap).
+
 ## Architecture entry points
 spec/INDEX.md (map of all specs) · spec/engine.md (DSP rules: double precision,
 no audio-thread allocation, NaN guards, reset(), sample-rate independence) ·
