@@ -1139,12 +1139,12 @@ LUTHIER_TEST (MidiLearn, mapsAndUnmapsCleanly)
     if (auto* p = processor.apvts.getParameter (ParamIDs::macroDrive))
         CHECK_NEAR (p->getValue(), 1.0f, 0.01f);
 
-    // One CC controls one parameter: remapping replaces rather than duplicating.
+    // midi-learn.md 0.4, LEARN-08: one CC may drive several parameters.
     learn.addMapping (ParamIDs::macroTone, 21);
 
-    CHECK (learn.getNumMappings() == 1);
-    CHECK (learn.getCcForParameter (ParamIDs::macroDrive) == -1);
-    CHECK (learn.getParameterForCc (21) == ParamIDs::macroTone);
+    CHECK (learn.getNumMappings() == 2);
+    CHECK (learn.getCcForParameter (ParamIDs::macroDrive) == 21);
+    CHECK (learn.getCcForParameter (ParamIDs::macroTone) == 21);
 
     // Round trip.
     const auto saved = learn.toVar();

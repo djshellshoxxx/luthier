@@ -105,10 +105,12 @@ public:
     given, and the chord window is the setting that decides it, so it is here
     rather than on a tab of its own.
 */
-class MidiPage final : public OptionsPage
+class MidiPage final : public OptionsPage,
+                       private juce::ChangeListener
 {
 public:
     explicit MidiPage (LuthierAudioProcessor& processor);
+    ~MidiPage() override;
 
     void refresh() override;
     void paint (juce::Graphics&) override;
@@ -118,13 +120,40 @@ private:
     LuthierKnob chordWindow { "Chord Window" };
 
     juce::Label portNote, outNote, learnLabel;
-    juce::TextButton clearLearnButton { "Clear all MIDI mappings" };
+    juce::TextButton clearLearnButton { "Clear all MIDI mappings" }, cancelClearButton;
+    bool confirmingClear = false;
+    void setConfirmingClear (bool shouldConfirm);
+    void changeListenerCallback (juce::ChangeBroadcaster*) override { refresh(); }
 
     // SPEC-SWEEP (IR-14): program change mapping, "Bank + PC" or "PC only".
     juce::ToggleButton bankSelectToggle { "Bank Select (CC 0) chooses the preset (Bank + PC)" };
 
     // SPEC-SWEEP (IR-4): notes can be learned too (off: notes always play).
     juce::ToggleButton learnNotesToggle { "MIDI Learn can learn notes too" };
+
+    // midi-learn.md 3: every mapping, on the page rather than a header popover.
+    class MappingModel : public juce::ListBoxModel
+    {
+    public:
+        explicit MappingModel (MidiPage& o) : owner (o) {}
+
+        int getNumRows() override;
+        juce::String getNameForRow (int row) override;
+        void paintListBoxItem (int, juce::Graphics&, int, int, bool) override {}
+        juce::Component* refreshComponentForRow (int row, bool selected,
+                                                 juce::Component* existing) override;
+        void deleteKeyPressed (int lastRowSelected) override;
+
+    private:
+        MidiPage& owner;
+    };
+
+    juce::String targetName (const juce::String& parameterId) const;
+    juce::String describeMapping (int index) const;
+    void removeMapping (const juce::String& parameterId);
+
+    MappingModel mappingModel { *this };
+    juce::ListBox mappingList;
 };
 
 //==============================================================================

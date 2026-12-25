@@ -603,3 +603,19 @@ chosen") and `ambiguity-resolutions.md`.
   rejects. **Open (owner):** should VST3, AU and Standalone adopt the
   startup values too? Until decided they keep the declared, beta2-identical
   defaults.
+- **2026-12-24 - MIDI Learn: one source may move several parameters.** Learning
+  a source that is already in use adds a target instead of taking the source
+  away from the first one, up to 16 targets for each source. A parameter still
+  has one source. Global mappings (the ones kept for every session) can be
+  removed one at a time, Clear asks first, and a plain Reset keeps them,
+  because they belong to the user and not to the session. The hard reset
+  removes them too, as its dialog says.
+- **2026-12-24 - The shuffle patterns are written in eighths.** Swing delays
+  the odd steps of a pattern's grid. Five shuffle patterns were on a sixteenth
+  grid whose odd steps were all rests, so swing had nothing to move and they
+  played straight. They now use the eighth grid, on which the off-beats are the
+  odd steps. A session stores its pattern by value, so saved sessions keep
+  what they had; a tune or jam that names one of the five now swings.
+- **2026-12-24 - Standby mutes at once.** Going into standby fades in 20 ms;
+  coming out keeps the 8 s warm-up. Both directions used the warm-up time
+  before, so a muted amp went on sounding for several seconds.

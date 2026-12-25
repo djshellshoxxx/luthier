@@ -3551,6 +3551,7 @@ void LuthierAudioProcessor::resetEverything()
 void LuthierAudioProcessor::hardResetAndClearCaches()
 {
     resetEverything();
+    midiLearn.forgetAllMappings();   // the user's global file too: Reset itself keeps that
 
     // Remove the things a normal reset deliberately leaves alone.
     auto diagFolder = Diagnostics::getDiagnosticsFolder();
