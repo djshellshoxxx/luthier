@@ -176,6 +176,26 @@ public:
     void setStringGauge (StringGauge g);
     void setStringAge (StringAge a);
     StringAge getStringAge() const noexcept { return stringAge; }
+    /** Engine spec 5.6: a string the player mutes is held choked through whatever is
+        played on it, a panic, a reset and a prepare, until it is let go. Any thread;
+        heard from the next block. */
+    void setStringUserMuted (int stringIndex, bool shouldBeMuted) noexcept
+    {
+        if (! juce::isPositiveAndBelow (stringIndex, kMaxStrings))
+            return;
+
+        const auto bit = (juce::uint32) 1 << stringIndex;
+
+        if (shouldBeMuted) userMutedStrings.fetch_or (bit, std::memory_order_relaxed);
+        else               userMutedStrings.fetch_and (~bit, std::memory_order_relaxed);
+    }
+
+    bool isStringUserMuted (int stringIndex) const noexcept
+    {
+        return juce::isPositiveAndBelow (stringIndex, kMaxStrings)
+                 && ((userMutedStrings.load (std::memory_order_relaxed) >> stringIndex) & 1u) != 0;
+    }
+
     void setCustomStringGauge (int stringIndex, double inches);
     double getCustomStringGauge (int stringIndex) const noexcept
     {
@@ -1204,6 +1224,7 @@ private:
     std::atomic<int> swapState { swapIdle };
     std::atomic<juce::Thread::ThreadID> audioThreadId { nullptr };
     std::atomic<juce::uint32> lastProcessMs { 0 };
+    std::atomic<juce::uint32> userMutedStrings { 0 };   ///< one bit a string, setStringUserMuted
     std::atomic<bool> insideBlock { false };   ///< the audio thread is in processBlock
     double swapPhase = 1.0;          ///< audio thread; 1 = full level, 0 = silent
     int swapHold = -1;               ///< audio thread; silent samples before the fade in, -1 until it starts

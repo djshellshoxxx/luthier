@@ -1117,6 +1117,9 @@ void PresetManager::applyExtraState()
         engine.setCustomStringGauge (i, extra.customGaugeInches[(size_t) i]);
     }
 
+    for (int i = 0; i < kMaxStrings; ++i)
+        engine.setStringUserMuted (i, i < n && extra.stringMuted[(size_t) i]);
+
     tuningEngine.setCustomTemperament (extra.customTemperament);
     engine.refreshStringPhysics();
 }
@@ -1138,6 +1141,7 @@ void PresetManager::captureExtraState()
         extra.fineTuneCents[(size_t) i] = t.fineTuneCents - engine.getStringAging().computeNow (i).detuneCents;
         extra.openFrequencyHz[(size_t) i] = t.openFrequencyHz;
         extra.customGaugeInches[(size_t) i] = engine.getCustomStringGauge (i);
+        extra.stringMuted[(size_t) i] = engine.isStringUserMuted (i);
     }
 
     extra.customTemperament = tuningEngine.getCustomTemperament();

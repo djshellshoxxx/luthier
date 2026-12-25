@@ -113,7 +113,7 @@ void StringEngine::reset() noexcept
     // (BETA_TEST_REPORT B-08, loop cutoff 0.9% high on four strings).
     terminationBrightness = 1.0;
     sustainScale = 1.0;
-    couplingReceptivity = 1.0;
+    couplingReceptivity = userMuted ? 0.15 : 1.0;
     dampingReceptivity = 1.0;
     couplingSendScale = 1.0;
 
@@ -545,13 +545,28 @@ void StringEngine::setDamping (Damping d, double amount) noexcept
     updateReceptivity();
 }
 
+void StringEngine::setUserMuted (bool shouldBeMuted) noexcept
+{
+    if (userMuted == shouldBeMuted)
+        return;
+
+    userMuted = shouldBeMuted;
+    needsLoopUpdate = true;
+    updateReceptivity();
+
+    // Choked by the same hand and not played since: it hangs free again.
+    if (! userMuted && damping == Damping::Choked)
+        setDamping (Damping::Open, 1.0);
+}
+
 void StringEngine::updateReceptivity() noexcept
 {
+    const double own = userMuted ? juce::jmin (dampingReceptivity, 0.15) : dampingReceptivity;
+
     // harmonic-realism.md 2: while a finger touches the string it accepts
     // what a harmonic always did (0.35), and the damping state's value again
     // when it lifts.
-    couplingReceptivity = numActiveContacts > 0 ? juce::jmin (dampingReceptivity, 0.35)
-                                                : dampingReceptivity;
+    couplingReceptivity = numActiveContacts > 0 ? juce::jmin (own, 0.35) : own;
 }
 
 void StringEngine::setMutedDamping (double t60Seconds, double cutoffHz) noexcept
@@ -990,7 +1005,9 @@ void StringEngine::updateLoopCoefficients() noexcept
     double cutoff = open;
     double t60Scale = 1.0;
 
-    switch (damping)
+    const auto inForce = getDampingInForce();
+
+    switch (inForce)
     {
         case Damping::Open:
             break;
@@ -1086,17 +1103,17 @@ void StringEngine::updateLoopCoefficients() noexcept
 
     // Silenced is an absolute time: the E-Bow letting go (ambiguity-resolutions
     // 2.4) has to be inaudible in 200 ms on a string of any sustain.
-    if (damping == Damping::Silenced)
+    if (inForce == Damping::Silenced)
         t60 = 0.08;
 
     // muting-rhythm.md 1: a mute's decay is the hand's, not the string's.
-    if (damping == Damping::Muted)
+    if (inForce == Damping::Muted)
         t60 = mutedT60;
 
     /*  strum-dynamics 6.1: a chuck's decay is geometric between the note's own
         and 10 ms, so a light chuck shortens the note and a full one stops the
         loop within about a period of a low E - which is what takes the pitch. */
-    if (damping == Damping::Chuck)
+    if (inForce == Damping::Chuck)
         t60 = std::exp (juce::jmap (dampingAmount, std::log (juce::jmax (0.01, t60)), std::log (0.01)));
 
     /*  A lifted fingertip stops a string in a few hundred ms whatever its open
@@ -1110,7 +1127,7 @@ void StringEngine::updateLoopCoefficients() noexcept
         estimate. This is a stronger release target, not a hardware constant.
         Geometric interpolation preserves the release ramp (SUS 5.1); open and
         held notes, tuning and the other damping modes are unchanged. */
-    if (damping == Damping::Released)
+    if (inForce == Damping::Released)
         t60 = juce::jmin (t60, std::exp (juce::jmap (dampingAmount, std::log (juce::jmax (0.01, t60)), std::log (0.25))));
 
     t60 = juce::jlimit (0.01, 60.0, t60);

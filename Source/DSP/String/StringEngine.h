@@ -176,6 +176,17 @@ public:
     Damping getDamping() const noexcept { return damping; }
     double getDampingAmount() const noexcept { return dampingAmount; }
 
+    /** The player's own mute (engine spec 5.6): the string is held choked whatever
+        damping its notes ask for, until it is let go. Outlives reset() and prepare(). */
+    void setUserMuted (bool shouldBeMuted) noexcept;
+    bool isUserMuted() const noexcept { return userMuted; }
+
+    /** What the loop runs at: the note's damping, or the mute if that is firmer. */
+    Damping getDampingInForce() const noexcept
+    {
+        return userMuted && getT60For (Damping::Choked, 1.0) < getT60For (damping, dampingAmount) ? Damping::Choked : damping;
+    }
+
     /** The T60 a damping gives this string at its present pitch, in force or
         not: which of two hands on it is the firmer. The attack's fast stage
         (sustain-and-decay.md 3) is left out. */
@@ -408,6 +419,7 @@ private:
 
     // --- articulation state -------------------------------------------------
     Damping damping = Damping::Open;
+    bool userMuted = false;
 
     // touch() (MODEL-GAPS): a hand laid on the string, applied to what is in the loop.
     double touchGain = 1.0, touchDepthGain = 1.0, touchCoeff = 0.0;

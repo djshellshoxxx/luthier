@@ -217,9 +217,8 @@ public:
 private:
     int selectedString = 0;
 
-    std::array<bool, 12> muted {};
-
     // Live state, refreshed by the timer.
+    std::array<bool, 12> liveMuted {};
     std::array<double, 12> liveFret {};
     std::array<double, 12> liveLevel {};
     std::array<int, 12> liveNote {};

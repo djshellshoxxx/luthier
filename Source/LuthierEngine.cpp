@@ -3029,6 +3029,9 @@ void LuthierEngine::processSubBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     if (numSamples <= 0 || numChannels <= 0)
         return;
 
+    for (int s = 0; s < kMaxStrings; ++s)
+        strings[(size_t) s].setUserMuted (isStringUserMuted (s));
+
     auto boardHost = referenceTransport;
     if (boardHost.valid && boardHost.playing)
         boardHost.ppq += (double) subBlockOffset * boardHost.bpm / (60.0 * sr);
@@ -4090,7 +4093,7 @@ void LuthierEngine::publishSoundingNotes() noexcept
         m.pluckPosition = notePluckPosition[(size_t) s];
         m.fret = (float) currentFret[(size_t) s];
         m.exciteSample = noteStartSample[(size_t) s];
-        m.damping = (uint8_t) str.getDamping();
+        m.damping = (uint8_t) str.getDampingInForce();
         m.harmonicPartial = (uint8_t) juce::jlimit (0, 255, str.getHarmonicPartial());
         m.stopKind = underBar >= 0.0 ? (uint8_t) SoundingNotes::slide : noteStopKind[(size_t) s];
     }

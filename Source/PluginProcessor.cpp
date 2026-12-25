@@ -3632,9 +3632,17 @@ void LuthierAudioProcessor::applyEngineCommand (const EngineCommand& command) no
             break;
 
         case EngineCommand::Type::stringMute:
+            // The hand coming down on the string, or leaving it. That it stays down
+            // is the engine's (setStringUserMuted).
             if (juce::isPositiveAndBelow (command.index, numStrings))
-                engine.getString (command.index).setDamping (command.value > 0.5f ? StringEngine::Damping::Choked
-                                                                                   : StringEngine::Damping::Open, 1.0);
+            {
+                auto& string = engine.getString (command.index);
+
+                if (command.value > 0.5f)
+                    string.setDamping (StringEngine::Damping::Choked, 1.0);
+                else if (string.getDamping() == StringEngine::Damping::Choked)
+                    string.setDamping (StringEngine::Damping::Open, 1.0);
+            }
             break;
 
         case EngineCommand::Type::stringDetune:
@@ -3666,13 +3674,13 @@ void LuthierAudioProcessor::setStringMuted (int stringIndex, bool muted)
     if (! juce::isPositiveAndBelow (stringIndex, kMaxStrings))
         return;
 
-    stringMuted[(size_t) stringIndex].store (muted);
+    engine.setStringUserMuted (stringIndex, muted);
     postEngineCommand (EngineCommand::make (EngineCommand::Type::stringMute, stringIndex, muted ? 1.0f : 0.0f));
 }
 
 bool LuthierAudioProcessor::isStringMuted (int stringIndex) const noexcept
 {
-    return juce::isPositiveAndBelow (stringIndex, kMaxStrings) && stringMuted[(size_t) stringIndex].load();
+    return engine.isStringUserMuted (stringIndex);
 }
 
 void LuthierAudioProcessor::setAftertouchBends (bool shouldBend)

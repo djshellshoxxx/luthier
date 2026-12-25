@@ -58,7 +58,6 @@ FretboardComponent::FretboardComponent (LuthierAudioProcessor& p)
       animator (*this, p.getEngine().getSoundingNotes(),
                 [this] (StringMotionGeometry& g) { return fillMotionGeometry (g); })
 {
-    muted.fill (false);
     liveFret.fill (0.0);
     liveLevel.fill (0.0);
     liveNote.fill (-1);
@@ -124,8 +123,6 @@ void FretboardComponent::setStringMuted (int stringIndex, bool isMuted)
 {
     if (juce::isPositiveAndBelow (stringIndex, 12))
     {
-        muted[(size_t) stringIndex] = isMuted;
-
         // SPEC-SWEEP (UW-5): through the processor's command queue; the string
         // belongs to the audio thread.
         processor.setStringMuted (stringIndex, isMuted);
@@ -136,7 +133,7 @@ void FretboardComponent::setStringMuted (int stringIndex, bool isMuted)
 
 bool FretboardComponent::isStringMuted (int stringIndex) const
 {
-    return juce::isPositiveAndBelow (stringIndex, 12) && muted[(size_t) stringIndex];
+    return processor.isStringMuted (stringIndex);
 }
 
 void FretboardComponent::setSelectedString (int stringIndex)
@@ -220,6 +217,11 @@ void FretboardComponent::timerCallback()
         liveLevel[(size_t) s] = level;
         liveFret[(size_t) s] = fret;
         liveNote[(size_t) s] = note;
+
+        // Muted from the Strings column, or by a preset or an undo.
+        const bool nowMuted = isStringMuted (s);
+        changed = changed || nowMuted != liveMuted[(size_t) s];
+        liveMuted[(size_t) s] = nowMuted;
     }
 
     // ---- the slide bar ----------------------------------------------------------

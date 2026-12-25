@@ -584,7 +584,8 @@ public:
     }
     int getNumPendingEngineCommands() const noexcept;
 
-    /** String mute (the fretboard's per-string menu): choked, or open again. */
+    /** String mute (the fretboard's per-string menu): held choked, or open again. The
+        engine keeps it and presets carry it. */
     void setStringMuted (int stringIndex, bool muted);
     bool isStringMuted (int stringIndex) const noexcept;
 
@@ -1407,7 +1408,6 @@ public:
     void applyInboundLuthierEvent (const LuthierEvent& event);
 private:
     juce::MidiBuffer controllerScratch;
-    std::array<std::atomic<bool>, kMaxStrings> stringMuted {};
     std::atomic<bool> aftertouchBends { false };   // PT-23
     std::atomic<bool> bankSelectsPreset { true };  // IR-14
     juce::uint32 loggedClippedNotes = 0;           // CT-14
