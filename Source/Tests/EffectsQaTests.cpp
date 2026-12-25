@@ -24,7 +24,8 @@ namespace
         return -1;
     }
 
-    /** RMS of (processed - input), in dBFS, after a quarter-second settle. */
+    /** RMS of (processed - input), in dBFS, after a quarter-second settle. The input
+        is taken as late as the pedal says it is: its dry path is as long as its wet. */
     double zeroMixNullDb (Pedal& p)
     {
         p.reset();
@@ -41,8 +42,10 @@ namespace
 
         double e = 0.0;
 
+        const int late = p.getLatencySamples();
+
         for (int i = n / 4; i < n; ++i)
-            e += std::pow (l[(size_t) i] - in[(size_t) i], 2.0) + std::pow (r[(size_t) i] - in[(size_t) i], 2.0);
+            e += std::pow (l[(size_t) i] - in[(size_t) (i - late)], 2.0) + std::pow (r[(size_t) i] - in[(size_t) (i - late)], 2.0);
 
         return 10.0 * std::log10 (e / (1.5 * n) + 1.0e-30);
     }

@@ -166,6 +166,8 @@ public:
         mixSmooth.snapTo (mixTarget);
         bypassFade.prepare (sr, 0.010);
         lastBypassState = bypassed;
+        std::fill (dryL.begin(), dryL.end(), 0.0);
+        std::fill (dryR.begin(), dryR.end(), 0.0);
     }
 
     /** Mix between the pedal's output and its input, 0 to 1. */
@@ -176,7 +178,9 @@ public:
         Call this rather than process() from the chain. */
     void processWithBypass (double* left, double* right, int numSamples) noexcept;
 
-    /** Latency this pedal reports, in samples at the host rate. */
+    /** Latency of the pedal's own path, in samples at the host rate: 0 to
+        kMaxLatency. It must not depend on the bypass. The dry signal is held back
+        by as much, so the pedal is this late at any mix and when bypassed. */
     virtual int getLatencySamples() const noexcept { return 0; }
 
     /** SPEC-SWEEP (JUCE_CLAUDE_GUIDELINES JG-4): the nonlinear pedals oversample;
@@ -217,6 +221,8 @@ protected:
 
     void prepareBase (double sampleRate, int maxBlockSize);
 
+    static constexpr int kMaxLatency = 64;
+
     double sr = 44100.0;
     int maxBlock = 512;
     double tempoBpm = 120.0;
@@ -232,6 +238,7 @@ private:
     bool lastBypassState = false;
     bool stoodStill = false;   ///< Bypassed blocks have gone by unprocessed.
 
+    // The input, with the last kMaxLatency samples of the block before it in front.
     std::vector<double> dryL, dryR;
 };
 

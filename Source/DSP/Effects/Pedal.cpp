@@ -16,8 +16,8 @@ void Pedal::prepareBase (double sampleRate, int maxBlockSize)
     mixSmooth.prepare (sr, constants::kParamSmoothSeconds);
     mixSmooth.snapTo (mixTarget);
 
-    dryL.assign ((size_t) maxBlock, 0.0);
-    dryR.assign ((size_t) maxBlock, 0.0);
+    dryL.assign ((size_t) (kMaxLatency + maxBlock), 0.0);
+    dryR.assign ((size_t) (kMaxLatency + maxBlock), 0.0);
 
     mixSmooth.snapToTarget();
 
@@ -52,17 +52,49 @@ void Pedal::processWithBypass (double* left, double* right, int numSamples) noex
     const bool needsDry = (mixTarget < 0.999) || mixMoving || bypassFade.isActive()
                             || (bypassed != lastBypassState);
 
-    if (needsDry && (int) dryL.size() >= numSamples)
+    // A pedal that never called prepareBase() has no dry path to blend.
+    const bool hasDry = (int) dryL.size() >= kMaxLatency + numSamples;
+    const int latency = hasDry ? juce::jlimit (0, kMaxLatency, getLatencySamples()) : 0;
+
+    /*  Kept up on every block, wanted or not: the samples the dry path still
+        holds have to be the ones that came in, whenever it is heard next. */
+    struct DryHistory
     {
-        std::copy (left, left + numSamples, dryL.begin());
-        std::copy (right, right + numSamples, dryR.begin());
+        ~DryHistory()
+        {
+            if (count > 0)
+                for (auto* line : { l, r })
+                    std::memmove (line, line + count, sizeof (double) * (size_t) kMaxLatency);
+        }
+
+        double* l;
+        double* r;
+        int count;
+    };
+
+    const DryHistory history { dryL.data(), dryR.data(), hasDry ? numSamples : 0 };
+
+    if (hasDry)
+    {
+        std::copy (left, left + numSamples, dryL.begin() + kMaxLatency);
+        std::copy (right, right + numSamples, dryR.begin() + kMaxLatency);
     }
+
+    const double* const lateL = dryL.data() + (kMaxLatency - latency);
+    const double* const lateR = dryR.data() + (kMaxLatency - latency);
 
     if (bypassed && ! bypassFade.isActive())
     {
-        // Fully bypassed: costs nothing, and goes stale. See resumeFromBypass().
+        // Fully bypassed: the pedal stands still and goes stale. See resumeFromBypass().
         lastBypassState = bypassed;
         stoodStill = true;
+
+        if (latency > 0)
+        {
+            std::copy (lateL, lateL + numSamples, left);
+            std::copy (lateR, lateR + numSamples, right);
+        }
+
         return;
     }
 
@@ -74,7 +106,7 @@ void Pedal::processWithBypass (double* left, double* right, int numSamples) noex
 
     process (left, right, numSamples);
 
-    if (! needsDry || (int) dryL.size() < numSamples)
+    if (! needsDry || ! hasDry)
     {
         lastBypassState = bypassed;
         return;
@@ -98,8 +130,8 @@ void Pedal::processWithBypass (double* left, double* right, int numSamples) noex
             blend = 0.0;
         }
 
-        left[i]  = sanitise (dryL[(size_t) i] * (1.0 - blend) + left[i]  * blend);
-        right[i] = sanitise (dryR[(size_t) i] * (1.0 - blend) + right[i] * blend);
+        left[i]  = sanitise (lateL[i] * (1.0 - blend) + left[i]  * blend);
+        right[i] = sanitise (lateR[i] * (1.0 - blend) + right[i] * blend);
     }
 
     lastBypassState = bypassed;

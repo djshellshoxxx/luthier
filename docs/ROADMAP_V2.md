@@ -31,9 +31,9 @@ before they are final (see each spec's open questions).
 The order below is the order in which work can start. Items on one line may
 run in parallel.
 
-1. **Latency defect (PB-07).** `EffectsChain::getLatencySamples()` counts only
-   non-bypassed pedals. The fix is one function and a regression test. It has
-   no dependency and can ship as a v1.x patch before v2 starts.
+1. **Latency defect (PB-07). Done for the existing chain.** Every fitted pedal
+   counts, bypassed or not, and a pedal's dry path is held back by its latency
+   (`Pedal::processWithBypass`, `PedalDryPathTests.cpp`).
 2. **Pedalboard core**: `BoardModel`, `BoardCompiler`, `BoardProgram`, legacy
    adapter, migration and bit-identity (PB-M01). Everything in the board needs it.
 3. **Cable and pedal tiers, buffer, ground isolator, true-bypass pop**
