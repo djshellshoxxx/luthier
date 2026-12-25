@@ -36,6 +36,7 @@ namespace
         {
             "preset", "midiLearn", "ui", "setlist", "lockedParameters", "slotBActive",
             "routing", "modulation", "rhythm", "snapshots", "liveMode", "controllerProfile",
+            "controllerProfileData",
             "character", "stability", "toneMatch", "metronome", "clickToMain", "normalization",
             "referencePedals", "tune", "presetMorphPosition", "formatVersion", "savedBy",
             "aftertouchBends", "bankSelectsPreset",

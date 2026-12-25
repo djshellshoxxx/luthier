@@ -114,21 +114,22 @@ void Palette::remap (juce::Component& root, const PaletteColours& from, const Pa
 }
 
 //==============================================================================
+void LuthierLookAndFeel::drawKeyboardFocusRing (juce::Graphics& g, juce::Component& control)
+{
+    if (! control.hasKeyboardFocus (false))
+        return;
+    const auto ring = control.getLocalBounds().toFloat().reduced (3.5f);
+    if (ring.isEmpty())
+        return;
+    g.setColour (Palette::backgroundDeep);
+    g.drawRoundedRectangle (ring, 2.0f, 3.0f);
+    g.setColour (Palette::textPrimary);
+    g.drawRoundedRectangle (ring, 2.0f, 1.0f);
+}
+
+//==============================================================================
 namespace
 {
-    void drawKeyboardFocusRing (juce::Graphics& g, juce::Component& control)
-    {
-        if (! control.hasKeyboardFocus (false))
-            return;
-        const auto ring = control.getLocalBounds().toFloat().reduced (3.5f);
-        if (ring.isEmpty())
-            return;
-        g.setColour (Palette::backgroundDeep);
-        g.drawRoundedRectangle (ring, 2.0f, 3.0f);
-        g.setColour (Palette::textPrimary);
-        g.drawRoundedRectangle (ring, 2.0f, 1.0f);
-    }
-
     /** The typefaces shipped in Resources/Fonts (visual-polish.md 6.2), loaded once. */
     struct BundledFonts
     {

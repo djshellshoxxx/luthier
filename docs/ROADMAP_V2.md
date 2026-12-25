@@ -3,7 +3,7 @@
 The v2.0 to-do list: every item in the six v2 specs under
 `spec/roadmap/v2/`, with its estimate, dependency order, and four milestones
 from 2027-03-01. It covers scope and sequencing only; each spec owns its own
-physics, parameters and tests. The v1.x roadmap is in `docs/ROADMAP.md`.
+physics, parameters and tests. This repository has no `docs/ROADMAP.md`; the v1.x roadmap is not in it.
 
 Estimates are engineer-days (ED) for one engineer working with an AI pair.
 A week is 5 ED of focused work. Each spec's section 9 holds the breakdown;
@@ -31,9 +31,9 @@ before they are final (see each spec's open questions).
 The order below is the order in which work can start. Items on one line may
 run in parallel.
 
-1. **Latency defect (PB-07).** `EffectsChain::getLatencySamples()` counts only
-   non-bypassed pedals. The fix is one function and a regression test. It has
-   no dependency and can ship as a v1.x patch before v2 starts.
+1. **Latency defect (PB-07). Done for the existing chain.** Every fitted pedal
+   counts, bypassed or not, and a pedal's dry path is held back by its latency
+   (`Pedal::processWithBypass`, `PedalDryPathTests.cpp`).
 2. **Pedalboard core**: `BoardModel`, `BoardCompiler`, `BoardProgram`, legacy
    adapter, migration and bit-identity (PB-M01). Everything in the board needs it.
 3. **Cable and pedal tiers, buffer, ground isolator, true-bypass pop**

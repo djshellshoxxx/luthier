@@ -227,6 +227,10 @@ public:
     void renderBlock (int numSamples, const HostInfo& host,
                       juce::MidiBuffer& toEngine, juce::MidiBuffer& toMidiOut) noexcept;
 
+    /** What listens to the tune has let go of every note (a panic, a bypass):
+        the next block starts the ones the tune is still holding again. */
+    void resendHeldNotes() noexcept         { heldNotesDropped = true; }
+
     /** After renderBlock: where this block started, for the rhythm engine. */
     const BlockTransport& getBlockTransport() const noexcept { return blockTransport; }
 
@@ -366,6 +370,7 @@ private:
     double suppressBefore = -1.0e300;    ///< Events before this are not played (a count-in, a seek).
     double countInBeats = 0.0;           ///< The count-in running now, ending at suppressBefore.
     bool chasePending = false;
+    bool heldNotesDropped = false;
     double chaseAt = 0.0;
 
     // The block being rendered.

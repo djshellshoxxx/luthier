@@ -239,6 +239,13 @@ strings.
 | Transposing Tremolo | -12 / +5 st | chords stay in tune |
 | Vintage Vibrato | -1 / +0.5 st | gentle |
 
+The Whammy knob, and host automation of it, is where the bar rests. A MIDI
+controller (CC 2 as shipped) moves the bar from there, and the two together stop at
+the bar's ends. A controller at its centre leaves the knob in charge.
+
+**Transpose** locks a Transposing Tremolo at a whole number of semitones; the bar
+still moves from the new pitch. The other bridges have no such lock.
+
 The ranges are each bridge's usual travel; the **Down Range** and **Up Range**
 knobs set the actual range.
 
@@ -353,6 +360,9 @@ Defaults, all remappable in the preset.
 | 78 | Vibrato rate |
 | 79 | Humanize amount |
 
+CC 75 to 79 share their setting with a control on screen. Whichever moved last
+holds; loading a preset or a reset gives the setting back to the control.
+
 Aftertouch drives vibrato depth by default; it can be switched to bend (Options >
 Controllers, "Aftertouch bends the note").
 
@@ -399,7 +409,9 @@ pickups use. Per-string bend and pressure work natively.
 
 Turn **MPE** on for expressive controllers (or pick an MPE profile in Options >
 Controllers). Each note then gets its own channel, with per-note bend and
-pressure; notes on the zone's master channel are ignored, and a member channel
+pressure, which count from the note's first sample when the controller sends them
+ahead of it. The zone's master channel bends every string, over its own range (2
+semitones unless the profile says otherwise); notes on it are ignored, and a member channel
 keeps to the string it last played while that string can reach the note. CC 74,
 MPE's timbre dimension, is read per note but does not yet change the sound.
 

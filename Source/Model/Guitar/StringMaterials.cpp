@@ -133,6 +133,18 @@ double StringMaterials::getGaugeDiameterInches (StringGauge g, int stringIndex) 
     return last * std::pow (ratio, (double) (stringIndex - set.count + 1));
 }
 
+double StringMaterials::getTwelveStringDiameterInches (StringGauge g, int stringIndex) noexcept
+{
+    // Octave / main, high course to low: .008/.023, .012/.030, .018/.039, .027/.047.
+    // The top two courses are unisons (GuitarLibrary::twelveStringOctaveOffset).
+    static constexpr double kPartner[6] = { 1.0, 1.0, 8.0 / 23.0, 12.0 / 30.0, 18.0 / 39.0, 27.0 / 47.0 };
+
+    const int course = juce::jlimit (0, 5, stringIndex / 2);
+    const double main = getGaugeDiameterInches (g, course);
+
+    return stringIndex % 2 == 0 ? main : main * kPartner[course];
+}
+
 //==============================================================================
 StringSpec StringMaterials::computeSpec (StringMaterial material,
                                          StringGauge gauge,

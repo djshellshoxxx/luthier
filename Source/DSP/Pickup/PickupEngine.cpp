@@ -120,6 +120,7 @@ void PickupEngine::prepare (double sampleRate, int strings)
     specs[0] = PickupSpec::makeDefault (PickupType::SingleCoil, 0.13);
     specs[1] = PickupSpec::makeDefault (PickupType::SingleCoil, 0.25);
     specs[2] = PickupSpec::makeDefault (PickupType::SingleCoil, 0.40);
+    tapGlide.fill (1.0);
 
 
     blendAmount.prepare (sr, constants::kParamSmoothSeconds);
@@ -175,6 +176,9 @@ void PickupEngine::reset() noexcept
     for (auto& g : slotGain)
         g.snapToTarget();
 
+    for (int slot = 0; slot < kMaxPickups; ++slot)
+        settleCoilTap (slot);
+
     // Finish a selector crossfade too (prepare leaves it idle), so a render
     // after a preset that changed the selector does not open mid-fade.
     selectorFade.prepare (sr);
@@ -197,9 +201,57 @@ void PickupEngine::setPickupSpec (int slot, const PickupSpec& spec) noexcept
     if (! juce::isPositiveAndBelow (slot, kMaxPickups))
         return;
 
+    // A drag of the same pickup lets a tap under way finish.
+    const auto& old = specs[(size_t) slot];
+
+    if (old.type != spec.type || old.coilTapped != spec.coilTapped)
+        tapGlide[(size_t) slot] = restingGlide (spec);
+
     specs[(size_t) slot] = spec;
     updateCoil (slot, 0);
     updateCoil (slot, 1);
+}
+
+void PickupEngine::setCoilTapped (int slot, bool tapped) noexcept
+{
+    if (! juce::isPositiveAndBelow (slot, kMaxPickups) || specs[(size_t) slot].coilTapped == tapped)
+        return;
+
+    auto& glide = tapGlide[(size_t) slot];
+
+    // The second coil joins in where the first one is.
+    if (! tapped && glide <= -1.0)
+    {
+        auto& pair = coils[(size_t) slot];
+        pair[1].magnetEq = pair[0].magnetEq;
+        pair[1].coverEq = pair[0].coverEq;
+        glide = 0.0;
+    }
+
+    specs[(size_t) slot].coilTapped = tapped;
+}
+
+void PickupEngine::stepCoilTap (int slot) noexcept
+{
+    auto& glide = tapGlide[(size_t) slot];
+    const double step = 1.0 / juce::jmax (1.0, constants::kSwitchCrossfadeSeconds * sr);
+
+    glide = specs[(size_t) slot].coilTapped ? juce::jmax (-1.0, glide - step) : juce::jmin (1.0, glide + step);
+    placeCoil (slot, 0);
+    placeCoil (slot, 1);
+}
+
+void PickupEngine::settleCoilTap (int slot) noexcept
+{
+    auto& glide = tapGlide[(size_t) slot];
+    const double resting = restingGlide (specs[(size_t) slot]);
+
+    if (glide == resting)
+        return;
+
+    glide = resting;
+    placeCoil (slot, 0);
+    placeCoil (slot, 1);
 }
 
 const PickupSpec& PickupEngine::getPickupSpec (int slot) const noexcept
@@ -317,13 +369,22 @@ void PickupEngine::updateCoil (int slot, int coilIndex) noexcept
     coil.coverEq.setHighShelf (sr, juce::jmin (4000.0, sr * 0.45), 0.7,
                                2.0 * s.coverLossDbAt4k + gainToDb (juce::jlimit (0.5, 1.5, s.poleBrightness)));
 
+    placeCoil (slot, coilIndex);
+}
+
+void PickupEngine::placeCoil (int slot, int coilIndex) noexcept
+{
+    const auto& s = specs[(size_t) slot];
+    auto& coil = coils[(size_t) slot][(size_t) coilIndex];
+
     // ---- geometry -------------------------------------------------------------
     // The two coils of a humbucker sit either side of the nominal position. Their
     // spacing is expressed as a fraction of a 648 mm string.
     const double spacingFraction = s.coilSpacingMm / 648.0;
+    const double spread = juce::jlimit (0.0, 1.0, tapGlide[(size_t) slot]);
 
-    if (s.type == PickupType::Humbucker && ! s.coilTapped)
-        coil.positionOffset = (coilIndex == 0 ? -0.5 : 0.5) * spacingFraction;
+    if (s.type == PickupType::Humbucker)
+        coil.positionOffset = (coilIndex == 0 ? -0.5 : 0.5) * spacingFraction * spread;
     else
         coil.positionOffset = 0.0;
 
@@ -335,8 +396,8 @@ void PickupEngine::updateCoil (int slot, int coilIndex) noexcept
 
     // A humbucker's two coils are wound in opposite senses; summing them cancels
     // externally-induced hum while the string signal adds.
-    if (s.type == PickupType::Humbucker && ! s.coilTapped && coilIndex == 1)
-        coil.gain *= (s.reverseWound ? -1.0 : 1.0);
+    if (s.type == PickupType::Humbucker && s.reverseWound && coilIndex == 1)
+        coil.gain *= 1.0 - 2.0 * spread;
 }
 
 void PickupEngine::updateSelection() noexcept
@@ -517,6 +578,7 @@ double PickupEngine::processStrings (const double* stringOutputs,
                 for (int s = 0; s < n; ++s)
                     writeHistory (coil, s, stringOutputs[s]);
 
+            settleCoilTap (slot);
             continue;
         }
 
@@ -527,8 +589,18 @@ double PickupEngine::processStrings (const double* stringOutputs,
         if (spec.type == PickupType::Piezo || spec.type == PickupType::InternalMic)
             continue;
 
-        const bool dualCoil = (spec.type == PickupType::Humbucker && ! spec.coilTapped);
+        const bool humbucker = spec.type == PickupType::Humbucker;
+
+        if (humbucker && tapGlide[(size_t) slot] != restingGlide (spec))
+            stepCoilTap (slot);
+
+        const bool dualCoil = humbucker && tapGlide[(size_t) slot] > -1.0;
         const int coilCount = dualCoil ? 2 : 1;
+
+        // The coil a tap silences keeps listening, for when it comes back.
+        if (humbucker && ! dualCoil)
+            for (int s = 0; s < n; ++s)
+                writeHistory (coils[(size_t) slot][1], s, stringOutputs[s]);
 
         double slotSum = 0.0;
 
@@ -628,11 +700,12 @@ double PickupEngine::getSingleCoilShare() const noexcept
         const auto& spec = specs[(size_t) slot];
         const bool hums = (spec.type == PickupType::SingleCoil
                            || spec.type == PickupType::P90
-                           || spec.type == PickupType::MagneticSoundhole
-                           || (spec.type == PickupType::Humbucker && spec.coilTapped));
+                           || spec.type == PickupType::MagneticSoundhole);
 
         if (hums)
             singleCoilShare += g;
+        else if (spec.type == PickupType::Humbucker)
+            singleCoilShare += g * (1.0 - juce::jlimit (0.0, 1.0, tapGlide[(size_t) slot]));   // a tapped one hums
     }
 
     return (totalShare > 1.0e-6 && singleCoilShare > 1.0e-6) ? singleCoilShare / totalShare : 0.0;

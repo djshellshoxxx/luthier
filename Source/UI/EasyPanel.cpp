@@ -184,7 +184,7 @@ EasyPanel::EasyPanel (LuthierAudioProcessor& p)
 
     // The whammy display, shown only when the bridge has an arm (3.3).
     addChildComponent (whammyKnob);
-    whammyKnob.attachTo (processor, ParamIDs::whammyPos, "The whammy arm's position.");
+    whammyKnob.attachTo (processor, ParamIDs::whammyPos, "Where the whammy arm rests. A MIDI controller moves it from there.");
 
     addAndMakeVisible (playingModeSelector);
 

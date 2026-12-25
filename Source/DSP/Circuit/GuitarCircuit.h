@@ -91,8 +91,14 @@ public:
 
     /*  Takes a new set of components and rebuilds the discrete network if
         anything changed. No allocation: callable from the audio thread between
-        blocks, which is where the parameter bridge runs. */
+        blocks, which is where the parameter bridge runs.
+
+        While the network carries a signal, volume and tone glide to their new
+        positions over 20 ms (engine.md rule 4) and end on them exactly; at rest,
+        and for every other component, the change is immediate. */
     void setComponents (const CircuitComponents& components) noexcept;
+
+    /** What the network is built from now: mid-glide, not yet what was asked for. */
     const CircuitComponents& getComponents() const noexcept { return parts; }
 
     /** One sample of pickup EMF in, one sample at the amp input out. */
@@ -136,8 +142,11 @@ private:
     /*  The netlist, independent of how it is solved. Node -1 is ground. */
     struct Netlist
     {
+        /** Which part of the guitar an element is, wherever the netlist puts it. */
+        enum class Role { coil, coilCap, toneCap, bleedCap, cable };
+
         struct Resistor { int a, b; double ohms; };
-        struct Reactive { int a, b; double value; bool inductor; };
+        struct Reactive { int a, b; double value; bool inductor; Role role; };
 
         std::array<Resistor, 8> resistors {};
         std::array<Reactive, kMaxReactive> reactives {};
@@ -148,7 +157,7 @@ private:
         int outputNode = 0;
 
         void addResistor (int a, int b, double ohms) noexcept;
-        void addReactive (int a, int b, double value, bool inductor) noexcept;
+        void addReactive (int a, int b, double value, bool inductor, Role role) noexcept;
     };
 
     static Netlist buildPassiveNetlist (const CircuitComponents& parts) noexcept;
@@ -158,15 +167,31 @@ private:
 
     void rebuild() noexcept;
 
+    /** Hands what the previous network was holding to the one just built. */
+    void carryState (const Netlist& previous, const std::array<double, kMaxReactive>& previousConductance,
+                     bool previousBuffered, double previousGain) noexcept;
+
     //==========================================================================
     double sr = 48000.0;
     CircuitComponents parts;
     bool built = false;
 
+    // The volume and tone glide: each step is one rebuild, so their number is
+    // fixed in time, not in samples.
+    static constexpr int kGlideSteps = 128;
+    CircuitComponents target;
+    double volumeStep = 0.0, toneStep = 0.0;
+    int stepsLeft = 0, samplesToStep = 0, samplesPerStep = 1;
+
+    bool isAtRest() const noexcept;
+    void stepGlide() noexcept;
+
     Netlist net;
     std::array<std::array<double, kNodes>, kNodes> inverse {};
     std::array<double, kMaxReactive> conductance {};
     std::array<double, kMaxReactive> history {};
+    std::array<double, kMaxReactive> voltage {};   ///< across each element, at the last sample
+    std::array<double, kNodes> node {};            ///< each node, at the last sample
 
     // Active mode: level after the buffer and the tone control's one-pole.
     bool activePath = false;

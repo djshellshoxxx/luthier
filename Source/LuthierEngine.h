@@ -17,6 +17,7 @@
 */
 
 #include "Support/SoundingNotes.h"   // animated-strings.md 4.1
+#include "Support/DeferredEngineMidi.h"
 #include "DSP/String/StringEngine.h"
 #include "DSP/Coupling/CouplingMatrix.h"
 #include "DSP/Body/BodyEngine.h"
@@ -37,6 +38,7 @@
 #include "Model/Workshop/PartAcoustics.h"
 #include "DSP/Effects/EffectsChain.h"
 #include "ReferencePedals/Board.h"
+#include "ReferencePedals/DelayLine.h"
 #include "DSP/Effects/Saturation.h"
 #include "DSP/Effects/SecretEffect.h"
 #include "DSP/Amp/AmpEngine.h"
@@ -95,9 +97,11 @@ public:
         out over 5 ms, then renders silence without touching the engine while
         the message thread rebuilds it, and fades back in over 5 ms when the
         scope ends. That also keeps the rebuild off an engine the audio thread
-        is inside. With no audio thread running - not processing lately, or
-        the caller is the audio thread itself, as in the offline renderer and
-        the tests - the change just applies. Message thread; nests. */
+        is inside. With no audio thread running lately there is nothing to fade
+        or wait for, but the engine is parked all the same, so a block that
+        starts meanwhile is silent too. When the caller is the audio thread
+        itself, as in the offline renderer and the tests, the change just
+        applies. Message thread; nests. */
     class ScopedStructuralChange
     {
     public:
@@ -108,6 +112,24 @@ public:
         LuthierEngine& engine;
         JUCE_DECLARE_NON_COPYABLE (ScopedStructuralChange)
     };
+
+    /*  Opened by the message thread while it holds the lock the audio thread
+        try-locks around processBlock (ParameterBridge::getEngineLock). No block
+        can run then, so none can park either: a structural change inside one
+        applies at once instead of waiting out the park's 250 ms. */
+    class ScopedAudioExclusion
+    {
+    public:
+        explicit ScopedAudioExclusion (LuthierEngine& e) noexcept : engine (e) { ++engine.audioExclusions; }
+        ~ScopedAudioExclusion() { --engine.audioExclusions; }
+
+    private:
+        LuthierEngine& engine;
+        JUCE_DECLARE_NON_COPYABLE (ScopedAudioExclusion)
+    };
+
+    /** Times a structural change slept waiting for the audio thread, for the tests. */
+    int getStructuralWaitCount() const noexcept { return structuralWaits; }
 
     /** The fade either side of a structural change, each way. */
     static constexpr double kSwapFadeSeconds = 0.005;
@@ -154,6 +176,26 @@ public:
     void setStringGauge (StringGauge g);
     void setStringAge (StringAge a);
     StringAge getStringAge() const noexcept { return stringAge; }
+    /** Engine spec 5.6: a string the player mutes is held choked through whatever is
+        played on it, a panic, a reset and a prepare, until it is let go. Any thread;
+        heard from the next block. */
+    void setStringUserMuted (int stringIndex, bool shouldBeMuted) noexcept
+    {
+        if (! juce::isPositiveAndBelow (stringIndex, kMaxStrings))
+            return;
+
+        const auto bit = (juce::uint32) 1 << stringIndex;
+
+        if (shouldBeMuted) userMutedStrings.fetch_or (bit, std::memory_order_relaxed);
+        else               userMutedStrings.fetch_and (~bit, std::memory_order_relaxed);
+    }
+
+    bool isStringUserMuted (int stringIndex) const noexcept
+    {
+        return juce::isPositiveAndBelow (stringIndex, kMaxStrings)
+                 && ((userMutedStrings.load (std::memory_order_relaxed) >> stringIndex) & 1u) != 0;
+    }
+
     void setCustomStringGauge (int stringIndex, double inches);
     double getCustomStringGauge (int stringIndex) const noexcept
     {
@@ -163,6 +205,10 @@ public:
     /** Recomputes every string's physics from the current material, gauge, age,
         scale length and tuning. Called whenever any of those change. */
     void refreshStringPhysics();
+
+    /** One string from the guitar as it stands: its spec, its checks and its physics. A
+        live part swap calls it on the audio thread, so nothing here allocates or waits. */
+    const StringSpec& fitString (int i, double openHz) noexcept;
 
     /** Loads the body IR that matches the current body configuration. If none
         is available the body engine is switched to modal synthesis, so the
@@ -184,6 +230,9 @@ public:
     BodyEngine&      getBodyEngine() noexcept      { return body; }
     PickupEngine&    getPickupEngine() noexcept    { return pickups; }
     WhammyEngine&    getWhammyEngine() noexcept    { return whammy; }
+
+    /** Where the bar rests, -1 to +1; a controller's movement adds to it. Audio thread. */
+    void setWhammyKnob (double position) noexcept  { whammyKnob = juce::jlimit (-1.0, 1.0, position); }
     GuitarCircuit&   getGuitarCircuit() noexcept   { return circuit; }
     PlayingNoise&    getPlayingNoise() noexcept    { return playingNoise; }
     const PlayingNoise& getPlayingNoise() const noexcept { return playingNoise; }
@@ -197,7 +246,7 @@ public:
     /*  Starts a note now, bypassing MIDI interpretation and scheduling. For the
         tests and the offline renderer, which need a note on a named string at
         a named fret. Audio thread. */
-    void triggerNoteNow (const NoteOnEvent& e) noexcept { triggerNote (e); }
+    void triggerNoteNow (const NoteOnEvent& e) noexcept { firingSequence = ++lastSequence; triggerNote (e); }
 
     /*  fret-buzz.md: the setup. The scale length and string count are the
         guitar's and are filled in here; the rest comes from the parameters. */
@@ -223,8 +272,10 @@ public:
         those, when no audio thread is running elsewhere (the change is then
         simply applied by applyWorkshopGuitar), or when the audio thread did
         not take it within 250 ms. The caller then uses applyWorkshopGuitar.
-        Message thread; waits for the block boundary, bounded. */
-    bool swapPartsAtBlockBoundary (const DerivedAcoustics& derived, GuitarType standsFor = GuitarType::Custom);
+        `played` is the body to sound, where the controls make it another than
+        the parts' own. Message thread; waits for the block boundary, bounded. */
+    bool swapPartsAtBlockBoundary (const DerivedAcoustics& derived, GuitarType standsFor = GuitarType::Custom,
+                                   const BodyConfig* played = nullptr);
 
     /** Whether a swap from the current guitar to `derived` keeps its structure (above). */
     bool partSwapKeepsStructure (const DerivedAcoustics& derived) const;
@@ -400,7 +451,7 @@ public:
     void setNoiseAmounts (double slide, double fret, double release, double bodyKnock, double pickAttack) noexcept;
     void setAmpBuzzAmount (double amount) noexcept;
 
-    void setVibratoRate (double hz) noexcept { vibratoRate = juce::jlimit (0.5, 12.0, hz); }
+    void setVibratoRate (double hz) noexcept { midi.setVibratoRate (hz); }   // CC 78 moves it too
     void setVibratoShape (Lfo::Shape s) noexcept;
     void setVibratoDepthCents (double cents) noexcept { vibratoDepthCents = juce::jlimit (0.0, 100.0, cents); }
 
@@ -569,6 +620,11 @@ public:
 
     /** Re-designs the bank from the body, the bridge and the strings. Message thread. */
     void rebuildBodyCoupling();
+
+    /** The same body at other dimensions, without parking the audio: the modes,
+        the bridge's view of them and an impulse response of its own if it has one
+        are built here and taken at the audio thread's next block. Message thread. */
+    void restageBody (const BodyConfig& cfg);
     void applyRealismStringInfo (int stringIndex, const StringSpec& spec) noexcept;   // REALISM-A
 
     /** The bridge the bank was last designed with. */
@@ -635,7 +691,8 @@ public:
 
         Read-only, and valid for getLastSubBlockNumSamples() samples after a
         render. When the host oversteps its promised block size the engine splits
-        the block, and this then describes the last slice only. */
+        the block, and this then describes the last slice only. While a body IR
+        slot is engaged it is as late as that IR hears it. */
     const double* getPreBodyBuffer() const noexcept { return stringSumBuffer.data(); }
     int getLastSubBlockNumSamples() const noexcept { return lastSubBlockNumSamples; }
 
@@ -712,7 +769,7 @@ public:
     void setHarmonicTouch (const HarmonicTouchSettings& s) noexcept { harmonicTouch = s; }
 
     /** Ends a note now, as triggerNoteNow starts one (tests, offline renderer). Audio thread. */
-    void releaseNoteNow (const NoteOffEvent& e) noexcept { applyNoteOff (e); }
+    void releaseNoteNow (const NoteOffEvent& e) noexcept { firingSequence = ++lastSequence; applyNoteOff (e); }
     const HarmonicTouchSettings& getHarmonicTouch() const noexcept { return harmonicTouch; }
 
     /** string-interaction.md 7. */
@@ -876,8 +933,7 @@ private:
         int64_t absoluteSample = 0;
         bool fingerAlternated = false;   ///< bass-techniques 6: already given its finger's timing
         bool fromRiff = false;           ///< riff-library 5.3: a riff audition event
-        bool staggered = false;   ///< REALISM-B: string-interaction.md 4 delayed this note-off
-        bool cancelled = false;   ///< REALISM-B: a new note on the string took it first
+        int64_t sequence = 0;            ///< the order it was played in, across every queue
 
         int kind = 0;                    ///< FEAT-ASSIST: kDampingLift is auto-articulation.md 3.6's mute lift
         juce::uint32 serial = 0;         ///< FEAT-ASSIST: the note the lift belongs to
@@ -888,6 +944,15 @@ private:
     static constexpr int kMaxScheduledEvents = 192;
     std::array<ScheduledEvent, kMaxScheduledEvents> scheduled {};
     int numScheduled = 0;
+
+    /*  A strum, jitter, the bass's middle finger and the release stagger all
+        move an event's sample, so on one string two can pass each other. The
+        order they were played in decides: a note-on takes the string from every
+        older event still waiting for it (overtake), and a note-off waits for
+        the note it ends (applyNoteOff). */
+    int64_t lastSequence = 0;     ///< the newest event played
+    int64_t firingSequence = 0;   ///< the event being fired
+    void overtake (int s) noexcept;
 
     // --- instrument ----------------------------------------------------------
     std::array<StringEngine, kMaxStrings> strings;
@@ -902,6 +967,8 @@ private:
     BodyEngine body;
     PickupEngine pickups;
     WhammyEngine whammy;
+    double whammyKnob = 0.0;        // audio thread; where the bar rests
+    bool whammyStarted = false;     // false until the first block after a reset
 
     // --- signal chain ---------------------------------------------------------
     GuitarCircuit circuit;
@@ -1004,6 +1071,8 @@ private:
     std::vector<float> eqMatchScratch;
     std::array<int, 13> pendingBassTechnique { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };   // SPEC-SWEEP BT-12
     std::vector<float> bodyIrInput;         // SPEC-SWEEP TM-6: the body's excitation, kept for the IR
+    reference::DelayLine bodyIrDelay;       // ... as late as the body model answers it
+    std::array<reference::DelayLine, 4> directDelays;   // the paths summed with it: piezo, magnetic, squeak, strings
     juce::int64 hostBlockStart = 0;
     ChordSymbol lastCapturedChord;
     double lastCapturedBarFret = -2.0;
@@ -1029,6 +1098,10 @@ private:
     bool techniqueNoteOff (int s) noexcept;
     double techniqueFret (int s) const noexcept;
     double techniqueBendCents (int s, double interpreterBend) noexcept;
+
+    /** What bends a string right now beyond its fret: the wheel or the technique
+        that stands in for it, and the bar. */
+    double onsetBendCents (int s) noexcept;
     void playTapEvent (const TapEvent& e) noexcept;
 
     /** Applies one of the slap's due actions (a strike, a palm slap, a body tap). */
@@ -1105,7 +1178,7 @@ private:
     double slideNoise = 0.35, fretNoise = 0.35, releaseNoise = 0.3;
     double bodyKnockAmount = 0.0, pickAttackNoise = 0.3;
 
-    double vibratoRate = 5.2;
+    bool slideGuitarHeld = false;   ///< the technique's slide-guitar mode, as last given to the bar
     double vibratoDepthCents = 22.0;
 
     EBowDriver ebowDriver;
@@ -1118,6 +1191,10 @@ private:
     std::atomic<double> inputGainTarget { 1.0 }, outputMixTarget { 1.0 }, widthTarget { 1.0 };
     double inputGainNow = 1.0, outputMixNow = 1.0, widthNow = 1.0;
     std::vector<double> dryBuffer;
+    reference::DelayLine dryDelay;   ///< holds the DI back by the rig's latency
+
+    /** What the stages between the DI tap and the wet/dry mix add. */
+    int getRigLatencySamples (int boardLatency) const noexcept;
 
     double bodyAmount = 0.22;
     int    oversamplingFactor = 4;
@@ -1147,6 +1224,8 @@ private:
     std::atomic<int> swapState { swapIdle };
     std::atomic<juce::Thread::ThreadID> audioThreadId { nullptr };
     std::atomic<juce::uint32> lastProcessMs { 0 };
+    std::atomic<juce::uint32> userMutedStrings { 0 };   ///< one bit a string, setStringUserMuted
+    std::atomic<bool> insideBlock { false };   ///< the audio thread is in processBlock
     double swapPhase = 1.0;          ///< audio thread; 1 = full level, 0 = silent
     int swapHold = -1;               ///< audio thread; silent samples before the fade in, -1 until it starts
     double swapHoldStep = 0.0;
@@ -1158,6 +1237,7 @@ private:
     {
         DerivedAcoustics derived;
         GuitarType standsFor = GuitarType::Custom;
+        BodyConfig played;
     };
 
     std::atomic<PendingPartSwap*> pendingPartSwap { nullptr };
@@ -1175,13 +1255,18 @@ private:
     void markAudioStopped() noexcept { lastProcessMs.store (0, std::memory_order_relaxed); }
 
     int structuralDepth = 0;         ///< message thread
-    bool structuralParked = false;   ///< message thread: this scope parked the audio thread
+    int stateAfterChange = -1;       ///< message thread: the SwapState this scope leaves; -1 = never parked
+    int audioExclusions = 0;         ///< message thread: open ScopedAudioExclusions
+    int structuralWaits = 0;         ///< message thread
 
     /*  MIDI that arrives while parked is kept and played at the start of the
-        first block after it (DECISIONS C-09), not dropped. Bounded: past the
-        reserve, further events wait for nothing and are lost. */
-    static constexpr int kParkedMidiBytes = 16384;
-    juce::MidiBuffer parkedMidi;
+        first block after it, ahead of that block's own (DECISIONS C-09), not
+        dropped. Bounded: past the reserve it becomes all notes off. */
+    DeferredEngineMidi parkedMidi;
+
+    /*  panic() may run on the message thread, inside a structural change, while
+        the audio thread is adding to parkedMidi: it asks, the next block clears. */
+    std::atomic<bool> forgetParkedMidi { false };
 
     std::atomic<double> cpuEstimate { 0.0 };
 
@@ -1262,6 +1347,8 @@ private:
     };
     std::array<BorrowedDamping, kMaxStrings> borrowed {};
 
+    void rememberOwnDamping (int s) noexcept;
+    void ownDampingChanged (int s) noexcept { if (borrowed[(size_t) s].held) rememberOwnDamping (s); }
     void borrowDamping (int s, StringEngine::Damping d, double amount) noexcept;
     void releaseBorrowIfFree (int s) noexcept;
     void clearBorrowed (int s) noexcept;
@@ -1277,7 +1364,7 @@ private:
 
     // Release stagger (string-interaction.md 4).
     RtRandom staggerRng { 0x57A66E5ull };
-    int stageNoteOffs (const PlayEventQueue& queue, std::array<int64_t, PlayEventQueue::kCapacity>& due) noexcept;
+    void stageNoteOffs (const PlayEventQueue& queue, std::array<int64_t, PlayEventQueue::kCapacity>& due) noexcept;
 
     // Crosstalk (string-interaction.md 5).
     bool crosstalkWasBent = false;

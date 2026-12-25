@@ -95,10 +95,7 @@ public:
     /** qa-polish QA-48: Luthier is an instrument with no main input, so "bypassed
         output bit-identical to no plugin" means silence, not whatever the buffer
         already held. */
-    void processBlockBypassed (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) override
-    {
-        buffer.clear();
-    }
+    void processBlockBypassed (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
 
     /** RT-SAFETY: invalid host clock fields replaced, and MIDI events a bounded
         copy trimmed (both 0 in a well-behaved session). */
@@ -587,7 +584,8 @@ public:
     }
     int getNumPendingEngineCommands() const noexcept;
 
-    /** String mute (the fretboard's per-string menu): choked, or open again. */
+    /** String mute (the fretboard's per-string menu): held choked, or open again. The
+        engine keeps it and presets carry it. */
     void setStringMuted (int stringIndex, bool muted);
     bool isStringMuted (int stringIndex) const noexcept;
 
@@ -611,6 +609,11 @@ public:
     // bridge carries them instead of overwriting them.
     void applyControllerProfile (const ControllerProfile& profile);
     juce::String getControllerProfileId() const { return controllerStage.getProfileId(); }
+    ControllerProfile getControllerProfile() const { return controllerStage.getProfile(); }
+
+    /** The Controllers page's latency, dead zone and minimum note: heard at once
+        and saved with the session, leaving the bend range, MPE and CC map alone. */
+    void setControllerCalibration (const ControllerProfile& edited);
     ControllerStage& getControllerStage() noexcept { return controllerStage; }
 
     /** SPEC-SWEEP (CT-11): while the latency wizard listens, the metronome
@@ -911,10 +914,15 @@ private:
         sources. Called before the engine consumes the buffer. */
     void feedModulationSources (const juce::MidiBuffer& midi) noexcept;
 
-    /** Measures the block the matrix's envelope followers watch. */
-    void buildModBlockContext (const juce::AudioBuffer<float>& output,
-                               int numSamples, ModBlockContext& context,
+    /** restoreState's controller profile (controllers.md, CT-2). */
+    void restoreControllerProfile (const juce::DynamicObject& root, bool presetLoaded, RestoreScope scope);
+
+    /** What the matrix needs to know about the block it is about to modulate. */
+    void buildModBlockContext (ModBlockContext& context,
                                const juce::Optional<HostClockGuard::PositionInfo>& hostPosition) noexcept;
+
+    /** Measures the finished slice for the next one's envelope followers. */
+    void measureFollowerLevels (const juce::AudioBuffer<float>& mainOut, int numSamples, bool engineRendered) noexcept;
 
     //==========================================================================
     juce::AudioProcessorValueTreeState apvts;
@@ -1096,7 +1104,13 @@ private:
         constructor still loads the file and writes its parameter defaults, but
         does not build the same engine twice before the first audio block. */
     void applyCurrentGuitarToEngine();
-    void writeGuitarParameters (const DerivedAcoustics& derived);
+    /** `forAudition` hands the values to the bridge alone; no parameter moves. */
+    void writeGuitarParameters (const DerivedAcoustics& derived, bool forAudition = false);
+
+    /** `parts` at the size, thickness and age the controls have, or will have once
+        writeGuitarParameters has put the parts' own in them (`written`). */
+    BodyConfig bodyAsPlayed (const BodyConfig& parts, bool written) const;
+    double topThicknessToWrite (const BodyConfig& body) const;
     bool guitarLoadKeepsHostWrites = false;   ///< only a type load defers to the host's writes
 
     /** strum-dynamics 4 / bass-techniques 8: moves the strum parameters still on
@@ -1173,9 +1187,17 @@ private:
         thread, but acting on either can allocate - a snapshot recall walks the
         parameter tree, and a preset load reads a file. The audio thread records
         the request and the timer carries it out, which keeps the callback free
-        of both. -1 means nothing pending. */
-    std::atomic<int> pendingSnapshotRecall { -1 };
-    std::atomic<int> pendingPresetSelect { -1 };
+        of both. One word, so the timer never sees half of a bank + program
+        pair. 0 means nothing pending. */
+    struct LiveSelect
+    {
+        static constexpr juce::uint32 presetMask = 0xffu;               // CC 0's value + 1
+        static constexpr int snapshotShift = 8;                         // the program number + 1
+        static constexpr juce::uint32 snapshotMask = 0xffu << snapshotShift;
+        static constexpr juce::uint32 snapshotIsNewer = 1u << 16;       // the program change came after the CC 0
+    };
+
+    std::atomic<juce::uint32> pendingLiveSelect { 0 };
 
     UiState uiState;
 
@@ -1220,7 +1242,20 @@ private:
     std::array<int, ParamIDs::kNumMacros> macroParamIndex {};   // SPEC-SWEEP: MM-29, index into getParameters()
 
     int referenceHostSliceOffset = 0;
+
+    /** The MIDI bytes the host's buffer is known to hold without growing. */
+    int hostMidiReserve (const juce::MidiBuffer&) const noexcept;
+
+    // Host bypass, audio thread only.
+    bool bypassed = false;                  ///< the last callback was a bypassed one
+    bool bypassNotesOffPending = false;     ///< MIDI out has yet to be told
+    bool panicEngineAfterBypass = false;    ///< held until the engine's lock is
+    bool sendBypassNotesOff (juce::MidiBuffer&, int hostMidiBytes) noexcept;
     void processSlice (juce::AudioBuffer<float>&, juce::MidiBuffer&);
+
+    /** Offline renders only: waits for a structural edit to let go of the engine. */
+    static constexpr double kOfflineEngineWaitMs = 2000.0;
+    static void waitForEngineOffline (const juce::ScopedTryLock& engineLock) noexcept;
     std::atomic<int> reportedLatency { 0 };
 
     /*  gui-integration 15: "Sample rate changed to 96 kHz, IRs and circuit filters
@@ -1373,7 +1408,6 @@ public:
     void applyInboundLuthierEvent (const LuthierEvent& event);
 private:
     juce::MidiBuffer controllerScratch;
-    std::array<std::atomic<bool>, kMaxStrings> stringMuted {};
     std::atomic<bool> aftertouchBends { false };   // PT-23
     std::atomic<bool> bankSelectsPreset { true };  // IR-14
     juce::uint32 loggedClippedNotes = 0;           // CT-14
@@ -1405,6 +1439,13 @@ private:
     std::atomic<uint32_t> referencePositionGestures { 0 };
 
     EngineRenderContinuity engineContinuity;
+
+    /*  What the 'main output' and 'pickup' followers read: the last slice's
+        levels. The buffer a host hands in is not Luthier's output - it is
+        silence in the standalone app, the sidechain where one is connected.
+        Audio thread, and prepare / release. */
+    struct FollowerLevel { double peak = 0.0, meanSquare = 0.0; };
+    FollowerLevel lastMainLevel, lastPickupLevel;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LuthierAudioProcessor)
 };

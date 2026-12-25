@@ -4,6 +4,7 @@
 #include "../Support/UntrustedText.h"
 #include "../Export/MidiProfiles.h"   // SPEC-SWEEP MX-25
 
+#include <algorithm>
 #include <cstring>
 
 namespace luthier
@@ -25,12 +26,34 @@ const char* getLayerModeName (LayerMode mode) noexcept
 }
 
 //==============================================================================
+namespace
+{
+    /*  A cleared stereo buffer, written once so that its pages are there: the audio
+        thread must not be the one to fault them in. Throws if there is no memory. */
+    juce::AudioBuffer<float> loopStorage (int samples, const juce::AudioBuffer<float>* keep = nullptr)
+    {
+        juce::AudioBuffer<float> fresh (2, samples);
+        fresh.clear();
+
+        if (keep != nullptr)
+            for (int ch = 0; ch < juce::jmin (2, keep->getNumChannels()); ++ch)
+                fresh.copyFrom (ch, 0, *keep, ch, 0, juce::jmin (samples, keep->getNumSamples()));
+
+        return fresh;
+    }
+}
+
 void LoopLayer::prepare (int maxSamples)
 {
-    capacity = juce::jmax (1, maxSamples);
+    reserve (maxSamples);
+    ensureStorage();
+}
 
-    audio.setSize (2, capacity, false, true, false);
-    audio.clear();
+void LoopLayer::reserve (int maxSamples)
+{
+    capacity = juce::jmax (1, maxSamples);
+    stored.store (false, std::memory_order_release);
+    audio = {};
 
     // Undo and redo hold a whole layer each - three times the memory per layer.
     // performance-budget.md 3 / 5.1: they are sized on first use instead of
@@ -40,6 +63,72 @@ void LoopLayer::prepare (int maxSamples)
     redoBuffer.setSize (0, 0);
 
     reset();
+}
+
+bool LoopLayer::ensureStorage() noexcept
+{
+    if (hasStorage())
+        return true;
+
+    if (capacity <= 0)
+        return false;
+
+    try
+    {
+        audio = loopStorage (capacity);
+    }
+    catch (const std::bad_alloc&)
+    {
+        return false;
+    }
+
+    stored.store (true, std::memory_order_release);
+    return true;
+}
+
+bool LoopLayer::growTo (int maxSamples) noexcept
+{
+    if (maxSamples <= capacity)
+        return true;
+
+    try
+    {
+        // An empty layer gives its memory back and takes the larger one when it is used.
+        juce::AudioBuffer<float> take, undoTake, redoTake;
+        const bool keepTake = hasStorage() && hasContent();
+
+        if (keepTake)
+            take = loopStorage (maxSamples, &audio);
+
+        if (undoFilled)
+            undoTake = loopStorage (maxSamples, &undoBuffer);
+
+        if (redoFilled)
+            redoTake = loopStorage (maxSamples, &redoBuffer);
+
+        audio = std::move (take);
+        undoBuffer = std::move (undoTake);
+        redoBuffer = std::move (redoTake);
+        stored.store (keepTake, std::memory_order_release);
+    }
+    catch (const std::bad_alloc&)
+    {
+        return false;
+    }
+
+    capacity = maxSamples;
+    return true;
+}
+
+void LoopLayer::discardTake()
+{
+    if (hasContent())
+        audio.clear();
+
+    midi.clear();
+    recordedSamples = 0;
+    readPosition = 0.0;
+    playedOnce = false;
 }
 
 void LoopLayer::reset() noexcept
@@ -81,7 +170,7 @@ void LoopLayer::clearKeepingUndo()
 
 void LoopLayer::setRecordedSamples (int samples) noexcept
 {
-    recordedSamples = juce::jlimit (0, capacity, samples);
+    recordedSamples = juce::jlimit (0, hasStorage() ? capacity : 0, samples);
 }
 
 //==============================================================================
@@ -120,7 +209,7 @@ void LoopLayer::prepareFilters (double sampleRate) noexcept
 void LoopLayer::record (const float* left, const float* right,
                         int position, int numSamples, int wrapLength) noexcept
 {
-    if (capacity <= 0 || left == nullptr)
+    if (! hasStorage() || left == nullptr)
         return;
 
     auto* destL = audio.getWritePointer (0);
@@ -159,7 +248,7 @@ void LoopLayer::record (const float* left, const float* right,
 void LoopLayer::playInto (float* left, float* right, int position, int numSamples,
                           int loopLength) noexcept
 {
-    if (capacity <= 0 || recordedSamples <= 0 || left == nullptr || right == nullptr)
+    if (! hasStorage() || recordedSamples <= 0 || left == nullptr || right == nullptr)
         return;
 
     if (isMuted())
@@ -258,7 +347,7 @@ void LoopLayer::ensureHistoryBuffers()
 
 void LoopLayer::pushUndo()
 {
-    if (capacity <= 0)
+    if (! ensureStorage())
         return;
 
     ensureHistoryBuffers();
@@ -273,20 +362,17 @@ void LoopLayer::pushUndo()
 
 bool LoopLayer::undo()
 {
-    if (! undoFilled || capacity <= 0)
+    if (! undoFilled || ! ensureStorage())
         return false;
 
     ensureHistoryBuffers();
 
-    for (int channel = 0; channel < 2; ++channel)
-        redoBuffer.copyFrom (channel, 0, audio, channel, 0, capacity);
-
+    // Traded, not copied: a loop can be four minutes long and the audio thread waits
+    // outside meanwhile.
+    std::swap (redoBuffer, audio);
+    std::swap (audio, undoBuffer);
     redoSamples = recordedSamples;
     redoFilled = true;
-
-    for (int channel = 0; channel < 2; ++channel)
-        audio.copyFrom (channel, 0, undoBuffer, channel, 0, capacity);
-
     recordedSamples = undoSamples;
     undoFilled = false;
 
@@ -295,20 +381,14 @@ bool LoopLayer::undo()
 
 bool LoopLayer::redo()
 {
-    if (! redoFilled || capacity <= 0)
+    if (! redoFilled || ! ensureStorage())
         return false;
 
     ensureHistoryBuffers();
-
-    for (int channel = 0; channel < 2; ++channel)
-        undoBuffer.copyFrom (channel, 0, audio, channel, 0, capacity);
-
+    std::swap (undoBuffer, audio);
+    std::swap (audio, redoBuffer);
     undoSamples = recordedSamples;
     undoFilled = true;
-
-    for (int channel = 0; channel < 2; ++channel)
-        audio.copyFrom (channel, 0, redoBuffer, channel, 0, capacity);
-
     recordedSamples = redoSamples;
     redoFilled = false;
 
@@ -366,20 +446,30 @@ void Looper::prepare (double sampleRate, double maxSeconds)
 {
     const double newSampleRate = juce::jmax (1.0, sampleRate);
     const double seconds = juce::jlimit (kMinLoopSeconds, kMaxLoopSeconds, maxSeconds);
-    const int newCapacity = (int) (seconds * newSampleRate);
-    const bool preserveTake = (sr == newSampleRate && capacity == newCapacity && capacity > 0);
+    const bool preserveTake = (sr == newSampleRate && preparedSeconds == seconds && capacity > 0);
     const int preservedLoopLength = preserveTake ? loopLength.load (std::memory_order_relaxed) : 0;
 
-    sr = newSampleRate;
-    capacity = newCapacity;
+    if (! preserveTake)
+    {
+        // The default length is so many seconds of music, whatever the rate.
+        defaultLengthSamples.store ((int) std::round (defaultLengthSamples.load (std::memory_order_relaxed)
+                                                        * (newSampleRate / sr)),
+                                    std::memory_order_relaxed);
+        sr = newSampleRate;
+        preparedSeconds = seconds;
+        capacity = (int) (seconds * newSampleRate);
+    }
 
     for (auto& layer : layers)
     {
         if (! preserveTake)
-            layer.prepare (capacity);
+            layer.reserve (capacity);
 
         layer.prepareFilters (sr);
     }
+
+    // The first take always starts in the first layer; the others wait to be used.
+    layers.front().ensureStorage();
 
     reset();
     if (preserveTake)
@@ -404,6 +494,20 @@ void Looper::clearStorageWhileLocked (int previousLength)
 
     if (previousLength > 0)
         clearedLoopLength = previousLength;
+}
+
+void Looper::growWhileLocked (double samples) noexcept
+{
+    const int wanted = (int) juce::jmin (samples, kMaxLoopSeconds * sr);
+
+    if (wanted <= capacity)
+        return;
+
+    for (auto& layer : layers)
+        if (! layer.growTo (wanted))
+            return;
+
+    capacity = wanted;
 }
 
 void Looper::clear()
@@ -434,6 +538,34 @@ bool Looper::restoreCleared()
     return restored;
 }
 
+bool Looper::undoOrRedoLayer (int index)
+{
+    AudioStorageGuard storageAccess (*this);
+    auto& layer = getLayer (index);
+
+    // A take that Clear had removed needs its loop back, or it cannot be played and the
+    // next Record would throw it away.
+    if (layer.undo())
+    {
+        if (layer.hasContent() && clearedLoopLength > 0 && loopLength.load (std::memory_order_relaxed) <= 0)
+            loopLength.store (clearedLoopLength, std::memory_order_relaxed);
+
+        return true;
+    }
+
+    if (! layer.redo())
+        return false;
+
+    // And the same button takes it away again: only redoing a Clear leaves no take at all.
+    if (std::none_of (layers.begin(), layers.end(), [] (const LoopLayer& l) { return l.hasContent(); }))
+    {
+        clearedLoopLength = loopLength.load (std::memory_order_relaxed);
+        reset();
+    }
+
+    return true;
+}
+
 LoopLayer& Looper::getLayer (int index) noexcept
 {
     return layers[(size_t) juce::jlimit (0, kMaxLayers - 1, index)];
@@ -446,7 +578,14 @@ const LoopLayer& Looper::getLayer (int index) const noexcept
 
 void Looper::setActiveLayer (int index) noexcept
 {
-    activeLayer.store (juce::jlimit (0, kMaxLayers - 1, index), std::memory_order_relaxed);
+    index = juce::jlimit (0, kMaxLayers - 1, index);
+    const auto now = getState();
+
+    // A take that is running goes on in the new layer, which needs its memory first.
+    if ((now == State::recordingFirst || now == State::overdubbing) && ! layers[(size_t) index].ensureStorage())
+        return;
+
+    activeLayer.store (index, std::memory_order_relaxed);
 }
 
 int Looper::getNumRecordedLayers() const noexcept
@@ -475,6 +614,21 @@ void Looper::press() noexcept
             }
             else
             {
+                {
+                    // With no loop there is nothing to add to: a take stopped before it was
+                    // closed must not sound under this one.
+                    AudioStorageGuard storageAccess (*this);
+                    drainPendingMidi();
+
+                    for (auto& layer : layers)
+                        layer.discardTake();
+
+                    growWhileLocked (defaultLengthSamples.load (std::memory_order_relaxed));
+
+                    if (! layers[(size_t) getActiveLayer()].ensureStorage())
+                        break;
+                }
+
                 playPosition.store (0, std::memory_order_relaxed);
                 state.store ((int) State::recordingFirst, std::memory_order_relaxed);
             }
@@ -502,6 +656,9 @@ void Looper::press() noexcept
                 }
             }
 
+            if (! layers[(size_t) next].ensureStorage())
+                break;
+
             setActiveLayer (next);
             state.store ((int) State::overdubbing, std::memory_order_relaxed);
             break;
@@ -526,12 +683,12 @@ void Looper::stop() noexcept
 //==============================================================================
 void Looper::processBlock (juce::AudioBuffer<float>& buffer, int numSamples) noexcept
 {
-    if (capacity <= 0 || buffer.getNumChannels() < 2 || numSamples <= 0)
+    if (buffer.getNumChannels() < 2 || numSamples <= 0)
         return;
 
     detail::StorageAccessGate::CallbackAccess callbackAccess (storageGate);
 
-    if (! callbackAccess)
+    if (! callbackAccess || capacity <= 0)
         return;
 
     const auto currentState = getState();
@@ -757,6 +914,108 @@ void Looper::drainPendingMidi()
 //==============================================================================
 namespace
 {
+    // The layer audio a saved loop's manifest names, plain file names only.
+    juce::StringArray layerFilesNamedBy (const juce::File& manifest)
+    {
+        juce::StringArray names;
+
+        if (! manifest.existsAsFile())
+            return names;
+
+        const auto parsed = juce::JSON::parse (UntrustedText::loadFile (manifest));
+
+        if (const auto* layers = parsed.getProperty ("layers", {}).getArray())
+            for (const auto& layer : *layers)
+            {
+                const auto name = layer.getProperty ("audio", {}).toString();
+
+                if (name.startsWithIgnoreCase ("layer") && name.endsWithIgnoreCase (".wav")
+                    && ! name.containsAnyOf ("/\\"))
+                    names.add (name);
+            }
+
+        return names;
+    }
+
+    /*  `outputCount` samples of a loop at another rate. `ratio` is input
+        samples per output sample; the source low-passes when reducing. */
+    juce::AudioBuffer<float> resampleLoop (juce::AudioBuffer<float>& input, double ratio, int outputCount)
+    {
+        juce::AudioBuffer<float> output (2, juce::jmax (0, outputCount));
+
+        if (outputCount <= 0)
+            return output;
+
+        juce::MemoryAudioSource source (input, false, true);
+        juce::ResamplingAudioSource resampler (&source, false, 2);
+        resampler.setResamplingRatio (ratio);
+        resampler.prepareToPlay (512, 1.0);
+
+        // Run the filter in on the loop's own tail, so the seam has no fade-in.
+        const int preroll = 1024;
+        const auto lead = (juce::int64) std::llround (preroll * ratio) % input.getNumSamples();
+        source.setNextReadPosition ((input.getNumSamples() - lead) % input.getNumSamples());
+
+        juce::AudioBuffer<float> discarded (2, preroll);
+        resampler.getNextAudioBlock (juce::AudioSourceChannelInfo (discarded));
+        resampler.getNextAudioBlock (juce::AudioSourceChannelInfo (output));
+        return output;
+    }
+
+    /*  The events from `start` on, re-timed to it. What was held or set
+        before it (notes, controllers, pitch wheel, program) is restated at 0. */
+    juce::MidiMessageSequence midiFrom (const juce::MidiMessageSequence& all, double start)
+    {
+        if (start <= 0.0)
+            return all;
+
+        std::vector<std::pair<int, juce::MidiMessage>> state;   // in the order last set
+
+        auto forget = [&state] (int key)
+        {
+            state.erase (std::remove_if (state.begin(), state.end(),
+                                         [key] (const auto& s) { return s.first == key; }),
+                         state.end());
+        };
+
+        juce::MidiMessageSequence out;
+        int i = 0;
+
+        for (; i < all.getNumEvents() && all.getEventTime (i) < start; ++i)
+        {
+            const auto& m = all.getEventPointer (i)->message;
+            const int channel = m.getChannel() << 8;
+            int key = -1;
+
+            if (m.isNoteOnOrOff())                                  key = 0x10000 | channel | m.getNoteNumber();
+            else if (m.isController() && m.getControllerNumber() < 120) key = 0x20000 | channel | m.getControllerNumber();
+            else if (m.isProgramChange())                           key = 0x30000 | channel;
+            else if (m.isPitchWheel())                              key = 0x40000 | channel;
+            else if (m.isAllNotesOff() || m.isAllSoundOff())
+                for (int note = 0; note < 128; ++note)
+                    forget (0x10000 | channel | note);
+
+            if (key < 0)
+                continue;
+
+            forget (key);
+
+            if (! m.isNoteOff())
+                state.emplace_back (key, m);
+        }
+
+        // Settings first, so the held notes sound with them.
+        for (const bool notes : { false, true })
+            for (const auto& s : state)
+                if (s.second.isNoteOn() == notes)
+                    out.addEvent (s.second, -s.second.getTimeStamp());
+
+        for (; i < all.getNumEvents(); ++i)
+            out.addEvent (all.getEventPointer (i)->message, -start);
+
+        return out;
+    }
+
     bool writeWav (const juce::File& file, const juce::AudioBuffer<float>& buffer,
                    int numSamples, double sampleRate)
     {
@@ -826,7 +1085,7 @@ bool Looper::exportStems (const juce::File& directory) const
 
     directory.createDirectory();
 
-    bool wroteAny = false;
+    bool wroteAny = false, failed = false;
 
     for (int i = 0; i < kMaxLayers; ++i)
     {
@@ -838,9 +1097,11 @@ bool Looper::exportStems (const juce::File& directory) const
 
         if (writeLayersToFile (directory.getChildFile ("Layer " + juce::String (i + 1) + ".wav"), one))
             wroteAny = true;
+        else
+            failed = true;
     }
 
-    return wroteAny;
+    return wroteAny && ! failed;
 }
 
 //==============================================================================
@@ -917,6 +1178,21 @@ bool Looper::save (const juce::File& file) const
 
     juce::Array<juce::var> layerArray;
 
+    /*  A loop already saved here stays whole until the new manifest is
+        published: its audio is never written over, only replaced by name. */
+    const auto manifest = folder.getChildFile ("loop.json");
+    const auto previous = layerFilesNamedBy (manifest);
+    juce::StringArray superseded;
+    juce::Array<juce::File> created;
+
+    auto abandon = [&created]
+    {
+        for (const auto& added : created)
+            added.deleteFile();
+
+        return false;
+    };
+
     for (int i = 0; i < kMaxLayers; ++i)
     {
         auto& snapshot = snapshots[(size_t) i];
@@ -927,11 +1203,33 @@ bool Looper::save (const juce::File& file) const
 
         if (snapshot.hasContent)
         {
-            const auto audioName = "layer" + juce::String (i + 1) + ".wav";
+            const auto stem = "layer" + juce::String (i + 1);
+            auto audioName = stem + ".wav";
+            auto target = folder.getChildFile (audioName);
 
-            if (! writeWav (folder.getChildFile (audioName), snapshot.audio,
-                            snapshot.audio.getNumSamples(), sr))
-                return false;
+            if (target.exists() && ! target.existsAsFile())
+                return abandon();
+
+            if (target.existsAsFile() && previous.contains (audioName, true))
+                for (int n = 2; target.exists(); ++n)
+                {
+                    audioName = stem + "-" + juce::String (n) + ".wav";
+                    target = folder.getChildFile (audioName);
+                }
+
+            const bool isNew = ! target.existsAsFile();
+
+            if (! writeWav (target, snapshot.audio, snapshot.audio.getNumSamples(), sr))
+                return abandon();
+
+            if (isNew)
+                created.add (target);
+
+            // Only a file this layer now replaces is deleted.
+            for (const auto& old : previous)
+                if (old.equalsIgnoreCase (stem + ".wav") || old.startsWithIgnoreCase (stem + "-"))
+                    if (! old.equalsIgnoreCase (audioName))
+                        superseded.add (old);
 
             entry->setProperty ("audio", audioName);
 
@@ -960,8 +1258,18 @@ bool Looper::save (const juce::File& file) const
 
     root->setProperty ("layers", layerArray);
 
-    return folder.getChildFile ("loop.json")
-             .replaceWithText (juce::JSON::toString (document, false));
+    const auto text = juce::JSON::toString (document, false);
+
+    if (! MidiFileWriter::replaceWith (manifest, [&text] (juce::OutputStream& out)
+                                       {
+                                           return out.writeText (text, false, false, "\r\n");
+                                       }))
+        return abandon();
+
+    for (const auto& old : superseded)
+        folder.getChildFile (old).deleteFile();
+
+    return true;
 }
 
 int Looper::importLayer (int layerIndex, const juce::AudioBuffer<float>& source)
@@ -971,6 +1279,8 @@ int Looper::importLayer (int layerIndex, const juce::AudioBuffer<float>& source)
 
     stop();
     AudioStorageGuard storageAccess (*this);
+
+    growWhileLocked (source.getNumSamples());
 
     auto& layer = getLayer (layerIndex);
     const int count = juce::jmin (capacity, source.getNumSamples(), layer.getAudio().getNumSamples());
@@ -995,6 +1305,7 @@ int Looper::importLayer (int layerIndex, const juce::AudioBuffer<float>& source)
 }
 
 bool Looper::load (const juce::File& file)
+try
 {
     const auto folder = file.isDirectory()
                           ? file
@@ -1012,24 +1323,79 @@ bool Looper::load (const juce::File& file)
     if (root == nullptr)
         return false;
 
+    // A loop keeps its pitch and length in seconds at any session rate.
+    double storedRate = (double) root->getProperty ("sampleRate");
+
+    if (! std::isfinite (storedRate) || storedRate <= 0.0)
+        storedRate = sr;
+
+    const bool retime = std::abs (storedRate - sr) >= 0.5;
+    const double timeScale = retime ? sr / storedRate : 1.0;
+    const double wantedLength = juce::jmax (0, (int) root->getProperty ("loopLength")) * timeScale;
+
+    const auto* layerArray = root->getProperty ("layers").getArray();
+    const int numEntries = layerArray != nullptr ? juce::jmin (kMaxLayers, layerArray->size()) : 0;
+
+    // Decoded and resampled before the current loop is touched.
     AudioStorageGuard storageAccess (*this);
+    growWhileLocked (std::round (wantedLength));
+
+    const int length = (int) juce::jmin ((double) capacity, std::round (wantedLength));
+    bool truncated = wantedLength > (double) capacity + 0.5;
+    std::array<juce::AudioBuffer<float>, kMaxLayers> decoded;
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+
+    for (int i = 0; i < numEntries; ++i)
+    {
+        const auto audioName = (*layerArray)[i].getProperty ("audio", {}).toString();
+
+        if (audioName.isEmpty())
+            continue;
+
+        std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (folder.getChildFile (audioName)));
+
+        if (reader == nullptr)
+            continue;
+
+        const double fileRate = reader->sampleRate > 0.0 ? reader->sampleRate : storedRate;
+        const double scaled = (double) reader->lengthInSamples * sr / fileRate;
+        truncated = truncated || scaled > (double) capacity + 0.5;
+
+        if (std::abs (fileRate - sr) < 0.5)
+        {
+            const int count = (int) juce::jmin ((juce::int64) capacity, reader->lengthInSamples);
+            decoded[(size_t) i].setSize (2, count);
+            reader->read (&decoded[(size_t) i], 0, count, 0, true, true);
+            continue;
+        }
+
+        const int inputCount = (int) juce::jmin ((double) reader->lengthInSamples,
+                                                 std::ceil (capacity * fileRate / sr) + 1.0);
+        if (inputCount <= 0)
+            continue;
+
+        juce::AudioBuffer<float> input (2, inputCount);
+        reader->read (&input, 0, inputCount, 0, true, true);
+
+        // A layer that spans the loop gets exactly the loop's new length,
+        // so rounding leaves no gap at the seam.
+        const bool wholeLoop = length > 0 && scaled + 1.5 >= wantedLength;
+        const int outputCount = wholeLoop ? length : (int) juce::jmin ((double) capacity, std::round (scaled));
+        decoded[(size_t) i] = resampleLoop (input, fileRate / sr, outputCount);
+    }
+
     const int previousLength = loopLength.load (std::memory_order_relaxed);
     reset();
     clearStorageWhileLocked (previousLength);
 
-    const int length = juce::jlimit (0, capacity, (int) root->getProperty ("loopLength"));
     loopLength.store (length, std::memory_order_relaxed);
-
-
-    const auto* layerArray = root->getProperty ("layers").getArray();
+    lastLoadTruncated = truncated;
 
     if (layerArray == nullptr)
         return length > 0;
 
-    juce::AudioFormatManager formats;
-    formats.registerBasicFormats();
-
-    for (int i = 0; i < juce::jmin (kMaxLayers, layerArray->size()); ++i)
+    for (int i = 0; i < numEntries; ++i)
     {
         auto& layer = getLayer (i);
 
@@ -1040,21 +1406,16 @@ bool Looper::load (const juce::File& file)
         if (entry == nullptr)
             continue;
 
-        const auto audioName = entry->getProperty ("audio").toString();
+        const auto& audio = decoded[(size_t) i];
 
-        if (audioName.isNotEmpty())
+        if (audio.getNumSamples() > 0)
         {
-            const auto audioFile = folder.getChildFile (audioName);
+            const int count = juce::jmin (audio.getNumSamples(), layer.getAudio().getNumSamples());
 
-            if (std::unique_ptr<juce::AudioFormatReader> reader (
-                    formats.createReaderFor (audioFile));
-                reader != nullptr)
-            {
-                const int count = juce::jmin (capacity, (int) reader->lengthInSamples);
+            for (int ch = 0; ch < juce::jmin (2, layer.getAudio().getNumChannels()); ++ch)
+                layer.getAudio().copyFrom (ch, 0, audio, ch, 0, count);
 
-                reader->read (&layer.getAudio(), 0, count, 0, true, true);
-                layer.setRecordedSamples (count);
-            }
+            layer.setRecordedSamples (count);
         }
 
         if (const auto* events = entry->getProperty ("midi").getArray())
@@ -1072,14 +1433,22 @@ bool Looper::load (const juce::File& file)
                 if (bytes.getSize() == 0)
                     continue;
 
+                double time = (double) midiEntry->getProperty ("t");
+
+                if (retime)
+                    time = juce::jlimit (0.0, (double) juce::jmax (0, length - 1), std::round (time * timeScale));
+
                 layer.getMidi().addEvent (
-                    juce::MidiMessage (bytes.getData(), (int) bytes.getSize(),
-                                       (double) midiEntry->getProperty ("t")));
+                    juce::MidiMessage (bytes.getData(), (int) bytes.getSize(), time));
             }
         }
     }
 
     return true;
+}
+catch (const std::bad_alloc&)
+{
+    return false;
 }
 
 //==============================================================================
@@ -1146,11 +1515,17 @@ bool Looper::loadLayerAudio (int layerIndex, const juce::AudioBuffer<float>& sou
 
     if (length <= 0)
     {
+        growWhileLocked (source.getNumSamples());
         length = juce::jmin (capacity, source.getNumSamples());
-        loopLength.store (length, std::memory_order_relaxed);
     }
 
     auto& layer = layers[(size_t) layerIndex];
+
+    if (! layer.ensureStorage())
+        return false;
+
+    loopLength.store (length, std::memory_order_relaxed);
+
     const auto mode = layer.getMode();
     layer.setMode (LayerMode::replace);
 
@@ -1177,6 +1552,7 @@ void SessionRecorder::reset() noexcept
 
 void SessionRecorder::resetWhileExclusive() noexcept
 {
+    resetCount.fetch_add (1);
     writePosition.store (0, std::memory_order_relaxed);
     recorded.store (0, std::memory_order_relaxed);
     samplesSeen.store (0, std::memory_order_relaxed);
@@ -1343,6 +1719,8 @@ bool SessionRecorder::saveLastTake (const juce::File& directory, double seconds,
                                     const MidiExportOptions* midiOptions) const
 {
     lastSaved.clear();
+    missedAudio = missedMidi = false;
+    ++saveSerial;
 
     // Snapshot audio and MIDI under the same admission barrier. File writing
     // happens after release, so slow storage never suspends capture for disk I/O.
@@ -1373,15 +1751,23 @@ bool SessionRecorder::saveLastTake (const juce::File& directory, double seconds,
                     readAt = 0;
             }
         }
+        savedMidiCount = midi.getNumEvents();
+        savedResetCount = resetCount.load();
+        // The MIDI is cut to the span of the audio beside it, on its clock.
         if (isRecordingMidi())
-            midiTake = midi;
+            midiTake = wanted > 0 ? midiFrom (midi, (double) (samplesSeen.load (std::memory_order_relaxed) - wanted))
+                                  : midi;
     }
     const bool haveAudio = wanted > 0;
     const bool haveMidi = midiTake.getNumEvents() > 0;
     if (! haveAudio && ! haveMidi)
         return false;
     if (directory.createDirectory().failed())
+    {
+        missedAudio = haveAudio;
+        missedMidi = haveMidi;
         return false;
+    }
     const auto stamp = juce::Time::getCurrentTime().formatted ("%Y%m%d-%H%M%S");
 
     // Each instance can save into the same folder during the same clock tick.
@@ -1437,6 +1823,9 @@ bool SessionRecorder::saveLastTake (const juce::File& directory, double seconds,
 
     if (wroteMidi)
         lastSaved.add (midiTarget);
+
+    missedAudio = haveAudio && ! wroteAudio;
+    missedMidi = haveMidi && ! wroteMidi;
 
     return wroteAudio || wroteMidi;
 }

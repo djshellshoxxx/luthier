@@ -16,6 +16,7 @@
 #include "../Common/DspCommon.h"
 #include "../Common/ConvolutionInstaller.h"
 #include "../Common/LiveConvolution.h"
+#include "../../ReferencePedals/DelayLine.h"
 #include "../../Support/QualityProfile.h"
 #include "RoomEngine.h"
 #include <atomic>
@@ -155,6 +156,9 @@ public:
 
     int getLatencySamples() const noexcept;
 
+    /** The most that can be until the next prepare, whatever is loaded. */
+    int getMaxLatencySamples() const noexcept { return juce::jmax (pathA.convolution.getLatency(), pathB.convolution.getLatency()); }
+
     /** cpu-quality-modes 2.3: each mic's IR variant for the level. Audio thread. */
     void setQualityLevel (const QualityProfile& profile, bool hard) noexcept;
 
@@ -217,6 +221,12 @@ private:
         std::unique_ptr<SlewedDelayLine> tof;
         bool userIrBypass = false;
 
+        /*  What a user IR in this mic's place hears: the cabinet's input, as
+            late as this mic's own response answers it. The IR itself runs
+            without latency, so the two then blend, and leave, together. */
+        reference::DelayLine userIrDelay;
+        std::vector<float> userIrInput;
+
         void prepareFallback (double sr, const CabinetConfig& cfg) noexcept;
         void resetFallback() noexcept;
         inline double processFallback (double x) noexcept
@@ -260,7 +270,6 @@ private:
 
     IrSlot* userSlotA = nullptr;          // SPEC-SWEEP TM-7
     IrSlot* userSlotB = nullptr;
-    std::vector<float> micInput;          // the mono feed, kept for a user slot
 
     // Set at the end of processBlock, cleared when the cabinet is bypassed, so a
     // caller can never read a stale or never-written mic buffer.

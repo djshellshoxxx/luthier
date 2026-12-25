@@ -62,7 +62,7 @@ juce::MidiFile JamMidiExport::build (const std::vector<JamCaptureEvent>& capture
         start = juce::jmin (start, e.ppq);
 
     const double barLength = (double) juce::jmax (1, events.front().barLengthQuarters);
-    start = std::floor (start / barLength + 1.0e-9) * barLength;
+    start = options.keepPosition ? 0.0 : std::floor (start / barLength + 1.0e-9) * barLength;
 
     auto tickOf = [&] (double ppq) { return juce::jmax (0.0, std::round ((ppq - start) * options.ticksPerQuarter)); };
 

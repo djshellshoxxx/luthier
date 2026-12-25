@@ -94,10 +94,14 @@ w(d) = 1                                  d <= W/2
 At block rate in `LuthierEngine::updatePerBlockModulation`, while
 `TechniqueEngine::getPalmMuteAmount() = P > 0.05`, every string not
 struck this block whose damping is `Open` or `Released` is set to
-`Damping::PalmMute` with amount `P w(d)` and flagged `spreadMuted`.
+`Damping::PalmMute` with amount `P w(d)` and flagged `spreadMuted`, if
+that shortens its T60: a palm only adds damping, and a `Released`
+string (0.25 s at most) usually stops sooner than a palm would stop it.
 When `P` falls below 0.05, flagged strings return to the state they had
-(`Open` rings on with whatever energy survives). `Choked`, `Silenced`
-and `Chuck` are never overridden. Default 35 mm: `W` = 3.3 on an
+(`Open` rings on with whatever energy survives), or to what their own
+note-off has made of it since: a note let go under the palm stays
+released when the palm lifts. `Choked`, `Silenced` and `Chuck` are never
+overridden. Default 35 mm: `W` = 3.3 on an
 electric, so a chord on strings 3-5 fully damps 3, 4 and 5, damps
 string 2 at 0.75 and leaves 0 and 1 alone.
 
@@ -116,7 +120,9 @@ fingers precisely to avoid it.
 each neighbour `s - 1` (underside, weight 1.0) and `s + 1` (tip, weight
 0.5) that has no held note (`stringMidiNote == -1`) gets
 `Damping::Chuck` with amount `a = adjacent_mute_amount x weight x
-style`. Chuck is the right model: strum-dynamics 6.1 defines it as the
+style`, unless what is already on the string stops it sooner (a string
+just let go does, for most amounts).
+Chuck is the right model: strum-dynamics 6.1 defines it as the
 fretting hand lying on the string, and its T60 is geometric between the
 note's own and 10 ms, `T60 = T60_note^(1-a) x 0.01^a`. At the default
 (`a` = 0.6) an open B's 3.2 s becomes about 0.1 s. `style` is 1.0

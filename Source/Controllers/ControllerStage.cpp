@@ -17,6 +17,7 @@ ControllerRtSettings ControllerRtSettings::fromProfile (const ControllerProfile&
 
     s.bendSemis = (profile.mode == ControllerMode::mpe) ? profile.memberPitchBendSemis
                                                         : profile.pitchBendSemis;
+    s.masterBendSemis = profile.pitchBendSemis;
     s.ccMap = profile.ccMap;
     s.pitchDeadZoneCents = profile.pitchDeadZoneCents;
     s.minimumNoteDurationMs = profile.minimumNoteDurationMs;
@@ -39,6 +40,8 @@ ControllerRtSettings ControllerRtSettings::fromProfile (const ControllerProfile&
         s.bendSemis = profile.memberPitchBendSemis;
     }
 
+    s.mpeEnabled = s.mode == ControllerMode::mpe;
+
     // CT-10: the curve, resampled into a fixed table the interpreter can copy.
     if (profile.pitchCurve.size() >= 2)
     {
@@ -56,14 +59,17 @@ void ControllerRtSettings::applyTo (MidiInterpreter& interpreter) const noexcept
     switch (mode)
     {
         case ControllerMode::mpe:
-            interpreter.setMpeEnabled (true);
-            interpreter.setPlayingMode (PlayingMode::GuitarController);
+            // With the switch off (a restored session), this mode would read the
+            // member channels as string numbers: the parameter's mode stands.
+            if (mpeEnabled)
+                interpreter.setPlayingMode (PlayingMode::GuitarController);
+
             interpreter.setPitchBendRange (bendSemis);
+            interpreter.setMasterBendRange (masterBendSemis);
             interpreter.resetChannelMap();
             break;
 
         case ControllerMode::perChannel:
-            interpreter.setMpeEnabled (false);
             interpreter.setPlayingMode (PlayingMode::GuitarController);
             interpreter.setPitchBendRange (bendSemis);
 
@@ -79,7 +85,6 @@ void ControllerRtSettings::applyTo (MidiInterpreter& interpreter) const noexcept
         case ControllerMode::standard:
         case ControllerMode::numModes:
         default:
-            interpreter.setMpeEnabled (false);
             interpreter.setPitchBendRange (bendSemis);
             interpreter.resetChannelMap();
 
@@ -87,6 +92,8 @@ void ControllerRtSettings::applyTo (MidiInterpreter& interpreter) const noexcept
             // play, so the playing mode is deliberately left alone here.
             break;
     }
+
+    interpreter.setMpeEnabled (mpeEnabled);
 
     // The CC map is replaced wholesale rather than merged, so that switching
     // profiles cannot leave a mapping behind from the previous one.
@@ -111,19 +118,46 @@ ControllerStage::ControllerStage()
 
 void ControllerStage::setProfile (const ControllerProfile& profile)
 {
+    setProfile (profile, ControllerRtSettings::fromProfile (profile));
+}
+
+void ControllerStage::setProfile (const ControllerProfile& profile, const ControllerRtSettings& rt)
+{
     const juce::ScopedLock sl (writeLock);
 
-    profileId = profile.id;
-    const auto rt = ControllerRtSettings::fromProfile (profile);
+    profileInUse = profile;
     latencyMs.store (rt.latencyMs, std::memory_order_relaxed);
+    deadZoneCents.store (rt.pitchDeadZoneCents, std::memory_order_relaxed);
+    minimumNoteMs.store (rt.minimumNoteDurationMs, std::memory_order_relaxed);
     settings.write (rt);
     publishedGeneration.fetch_add (1, std::memory_order_release);
+}
+
+void ControllerStage::setCalibration (const ControllerProfile& edited)
+{
+    const juce::ScopedLock sl (writeLock);
+
+    if (! profileInUse.isValid())
+        profileInUse = edited;
+
+    profileInUse.latencyMsMeasured = edited.latencyMsMeasured;
+    profileInUse.pitchDeadZoneCents = edited.pitchDeadZoneCents;
+    profileInUse.minimumNoteDurationMs = edited.minimumNoteDurationMs;
+    latencyMs.store (juce::jmax (0.0, edited.getEffectiveLatencyMs()), std::memory_order_relaxed);
+    deadZoneCents.store (edited.pitchDeadZoneCents, std::memory_order_relaxed);
+    minimumNoteMs.store (edited.minimumNoteDurationMs, std::memory_order_relaxed);
+}
+
+ControllerProfile ControllerStage::getProfile() const
+{
+    const juce::ScopedLock sl (writeLock);
+    return profileInUse;
 }
 
 juce::String ControllerStage::getProfileId() const
 {
     const juce::ScopedLock sl (writeLock);
-    return profileId;
+    return profileInUse.id;
 }
 
 void ControllerStage::applyPending (MidiInterpreter& interpreter) noexcept
@@ -135,6 +169,8 @@ void ControllerStage::applyPending (MidiInterpreter& interpreter) noexcept
 
     appliedGeneration = generation;
     settings.acquire().applyTo (interpreter);
+    interpreter.setPitchDeadZoneCents (deadZoneCents.load (std::memory_order_relaxed));
+    interpreter.setMinimumNoteDurationMs (minimumNoteMs.load (std::memory_order_relaxed));
 }
 
 void ControllerStage::compensateLatency (juce::MidiBuffer& midi, int numSamples, double sampleRate,

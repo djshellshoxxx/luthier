@@ -166,6 +166,8 @@ public:
         mixSmooth.snapTo (mixTarget);
         bypassFade.prepare (sr, 0.010);
         lastBypassState = bypassed;
+        std::fill (dryL.begin(), dryL.end(), 0.0);
+        std::fill (dryR.begin(), dryR.end(), 0.0);
     }
 
     /** Mix between the pedal's output and its input, 0 to 1. */
@@ -176,7 +178,9 @@ public:
         Call this rather than process() from the chain. */
     void processWithBypass (double* left, double* right, int numSamples) noexcept;
 
-    /** Latency this pedal reports, in samples at the host rate. */
+    /** Latency of the pedal's own path, in samples at the host rate: 0 to
+        kMaxLatency. It must not depend on the bypass. The dry signal is held back
+        by as much, so the pedal is this late at any mix and when bypassed. */
     virtual int getLatencySamples() const noexcept { return 0; }
 
     /** SPEC-SWEEP (JUCE_CLAUDE_GUIDELINES JG-4): the nonlinear pedals oversample;
@@ -207,7 +211,17 @@ protected:
     /** Called whenever a parameter changes, with the value in real units. */
     virtual void parameterChanged (int index, double value) = 0;
 
+    /** Called on the audio thread before the first process() after a spell of
+        being fully bypassed. The pedal stood still meanwhile, so whatever it
+        still holds would play as an echo of the past. A pedal with too much
+        memory to clear in one block hides the old audio instead. One that only
+        runs a gain or a biased clipper keeps its state: cleared, the gain would
+        jump, or the bias thump as the DC blocker settles again. */
+    virtual void resumeFromBypass() noexcept { reset(); }
+
     void prepareBase (double sampleRate, int maxBlockSize);
+
+    static constexpr int kMaxLatency = 64;
 
     double sr = 44100.0;
     int maxBlock = 512;
@@ -222,7 +236,9 @@ private:
     SwitchCrossfade bypassFade;
     ExpSmoother mixSmooth;
     bool lastBypassState = false;
+    bool stoodStill = false;   ///< Bypassed blocks have gone by unprocessed.
 
+    // The input, with the last kMaxLatency samples of the block before it in front.
     std::vector<double> dryL, dryR;
 };
 

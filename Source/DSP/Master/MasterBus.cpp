@@ -263,9 +263,9 @@ void MasterBus::processBlock (juce::AudioBuffer<float>& buffer) noexcept
       - The limiter runs whatever limiter_on says, detecting the 4x true peak
         of the incoming sample against a ceiling that glides (300 ms) from
         -0.3 dBFS to -1.0 dBTP while normalization is on, and back.
-      - With limiter_on off, today's loop has no lookahead delay, so entering
-        and leaving this path crossfades between the undelayed and the
-        delayed signal over 2 x the lookahead instead of jumping 1.5 ms.
+      - With limiter_on off, today's loop plays the lookahead line as it is,
+        so entering and leaving this path crossfades between that and the
+        limited line over 2 x the lookahead. Both are the same samples late.
     Attack, release, lookahead and the backstop clamp are unchanged. */
 void MasterBus::processBlockNormalized (juce::AudioBuffer<float>& buffer) noexcept
 {
@@ -295,13 +295,21 @@ void MasterBus::processBlockNormalized (juce::AudioBuffer<float>& buffer) noexce
 
         if (! limiterEnabled)
         {
-            // The lookahead holds stale audio from whenever the limiter last ran.
-            std::fill (lookL.begin(), lookL.end(), 0.0f);
-            std::fill (lookR.begin(), lookR.end(), 0.0f);
+            // The lookahead keeps running while the limiter is off, so it goes on
+            // from where it is; the peaks in it that this path's detector never
+            // saw leave under the fade.
             limiterEnv = 1.0;
             bypassFadeIn = true;
             bypassFade = bypassFadeLength;
         }
+    }
+
+    // Switched back on while the exit fade runs: turn it round from where it is.
+    // Left to finish, it would rest on the unlimited output until the next exit.
+    if (! bypassFadeIn && normalizer.isActive())
+    {
+        bypassFadeIn = true;
+        bypassFade = bypassFadeLength - bypassFade;
     }
 
     const double ceilingTargetDb = normalizer.isEnabled() ? -1.0 : kCeilingDb;
@@ -387,8 +395,11 @@ void MasterBus::processBlockNormalized (juce::AudioBuffer<float>& buffer) noexce
         releasedEnv = limiterEnv;
 
         const int readIndex = (lookIndex - lookDelay) & mask;
-        double dl = (double) lookL[(size_t) readIndex] * limiterEnv;
-        double dr = (double) lookR[(size_t) readIndex] * limiterEnv;
+        // Today's limiter-off output: the line itself, unlimited and unclamped.
+        const double ul = (double) lookL[(size_t) readIndex];
+        const double ur = (double) lookR[(size_t) readIndex];
+        double dl = ul * limiterEnv;
+        double dr = ur * limiterEnv;
 
         lookIndex = (lookIndex + 1) & mask;
 
@@ -403,13 +414,11 @@ void MasterBus::processBlockNormalized (juce::AudioBuffer<float>& buffer) noexce
 
         if (bypassFade > 0)
         {
-            // Between today's undelayed limiter-off output and the delayed one.
+            // Between today's limiter-off output and the limited one.
             const double t = (double) bypassFade / (double) bypassFadeLength;
-            const double wDelayed = bypassFadeIn ? 1.0 - t : t;
-            const double ul = juce::jlimit (-ceilingLin, ceilingLin, l);
-            const double ur = juce::jlimit (-ceilingLin, ceilingLin, r);
-            dl = ul * (1.0 - wDelayed) + dl * wDelayed;
-            dr = ur * (1.0 - wDelayed) + dr * wDelayed;
+            const double wLimited = bypassFadeIn ? 1.0 - t : t;
+            dl = ul * (1.0 - wLimited) + dl * wLimited;
+            dr = ur * (1.0 - wLimited) + dr * wLimited;
 
             if (--bypassFade == 0 && ! bypassFadeIn)
             {
@@ -420,8 +429,8 @@ void MasterBus::processBlockNormalized (juce::AudioBuffer<float>& buffer) noexce
         }
         else if (! bypassFadeIn)
         {
-            dl = l;
-            dr = r;
+            dl = ul;
+            dr = ur;
         }
 
         left[i] = (float) dl;
@@ -448,7 +457,7 @@ void MasterBus::processBlockNormalized (juce::AudioBuffer<float>& buffer) noexce
         buffer.copyFrom (ch, 0, buffer, ch % 2, 0, numSamples);
 
     // Leaving: once the gain rests at 0 dB and the ceiling is back at -0.3.
-    // With the limiter off, first fade back to the undelayed signal.
+    // With the limiter off, first fade back to its unlimited output.
     if (! normalizer.isActive() && ceilingNowDb == kCeilingDb && bypassFade == 0)
     {
         if (! limiterEnabled && bypassFadeIn)

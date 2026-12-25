@@ -1292,11 +1292,18 @@ WorkshopPanel::WorkshopPanel (LuthierAudioProcessor& p)
         window->addTextEditor ("name", part->name + " (mine)");
         window->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
         window->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
-        window->enterModalState (true, juce::ModalCallbackFunction::create ([this, window, slot] (int result)
+        savePartWindow = window;
+
+        // The dialog is its own top-level window, so it can be answered after the editor has gone.
+        window->enterModalState (true, juce::ModalCallbackFunction::create (
+            [safe = juce::Component::SafePointer<WorkshopPanel> (this), window, slot] (int result)
         {
+            if (safe == nullptr)
+                return;
+
             if (result == 1)
-                processor.savePartAs (slot, window->getTextEditorContents ("name"));
-            refreshAll();
+                safe->processor.savePartAs (slot, window->getTextEditorContents ("name"));
+            safe->refreshAll();
         }), true);
     };
 
@@ -1346,6 +1353,9 @@ WorkshopPanel::~WorkshopPanel()
 {
     stopTimer();
     bench.endAudition();
+
+    if (auto* window = savePartWindow.getComponent())
+        window->exitModalState (0);
 }
 
 juce::StringArray WorkshopPanel::drawerCategories()
@@ -1939,15 +1949,23 @@ void WorkshopPanel::mouseDown (const juce::MouseEvent& e)
             fieldEditor->setText (inspectorLines[i].fromFirstOccurrenceOf (": ", false, false), false);
             fieldEditor->selectAll();
             fieldEditor->grabKeyboardFocus();
+            // reset() destroys the running callback and its captures: copy to locals first.
             fieldEditor->onReturnKey = [this]
             {
-                const auto text = fieldEditor->getText();
-                const auto field = editingField;
-                fieldEditor.reset();
-                editInspectorField (field, text);
+                auto* const self = this;
+                const auto text = self->fieldEditor->getText();
+                const auto field = self->editingField;
+                self->fieldEditor.reset();
+                self->editInspectorField (field, text);
             };
-            fieldEditor->onEscapeKey = [this] { fieldEditor.reset(); repaint(); };
-            fieldEditor->onFocusLost = [this] { fieldEditor.reset(); repaint(); };
+            const auto dismiss = [this]
+            {
+                auto* const self = this;
+                self->fieldEditor.reset();
+                self->repaint();
+            };
+            fieldEditor->onEscapeKey = dismiss;
+            fieldEditor->onFocusLost = dismiss;
             return;
         }
     }

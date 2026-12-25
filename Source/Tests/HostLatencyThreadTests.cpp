@@ -85,3 +85,34 @@ LUTHIER_TEST (HostLatencyThread, timerNotifiesTheHostFromThePublishedAudioSnapsh
     CHECK (routing.getReportedLatency() == engineLatency);
     processor.releaseResources();
 }
+
+LUTHIER_TEST (HostLatencyThread, aStoppedHostHearsAboutALatencyChange)
+{
+    LuthierAudioProcessor processor;
+    processor.prepareToPlay (48000.0, 64);
+    auto* oversampling = dynamic_cast<juce::AudioParameterChoice*> (processor.getState().getParameter (ParamIDs::oversample));
+    CHECK (oversampling != nullptr);
+    if (oversampling == nullptr)
+        return;
+
+    int changed = 0;
+    for (int choice = 0; choice < oversampling->choices.size(); ++choice)
+    {
+        const int before = processor.getLatencySamples();
+        // A preset or a session load while the transport is stopped: the
+        // structure is applied, and no audio block follows.
+        oversampling->setValueNotifyingHost (oversampling->convertTo0to1 ((float) choice));
+        processor.getParameterBridge().applyAllNow();
+        const int expected = processor.getEngine().getLatencySamples();
+        changed += expected != before ? 1 : 0;
+        CHECK (processor.getRouting().getReportedLatency() == expected);
+        for (int attempt = 0; attempt < 20 && processor.getLatencySamples() != expected; ++attempt)
+        {
+            juce::Thread::sleep (25);
+            juce::Timer::callPendingTimersSynchronously();
+        }
+        CHECK (processor.getLatencySamples() == expected);
+    }
+    CHECK (changed >= 1);
+    processor.releaseResources();
+}

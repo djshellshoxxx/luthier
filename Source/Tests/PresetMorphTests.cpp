@@ -127,6 +127,24 @@ LUTHIER_TEST (PresetMorph, theEndsAreThePresetsThemselves)
     }
 }
 
+/*  The morph starts from the sound the player has, and what is muted or retuned by hand
+    is part of it. */
+LUTHIER_TEST (PresetMorph, turningItOnKeepsWhatWasSetByHand)
+{
+    LuthierAudioProcessor processor;
+    processor.prepareToPlay (kSr, kBlock);
+    processor.setStringMuted (2, true);
+    processor.getEngine().getTuningEngine().setDetuneCents (3, 12.0);
+
+    processor.getPresetMorph().setEnabled (true);
+    processor.updatePresetMorph();
+
+    for (int s = 0; s < 6; ++s)
+        CHECK_MSG (processor.isStringMuted (s) == (s == 2), "string " + juce::String (s));
+
+    CHECK_NEAR (processor.getEngine().getTuningEngine().getStringTuning (3).detuneCents, 12.0, 1.0e-6);
+}
+
 LUTHIER_TEST (PresetMorph, theMidpointSwitchesDiscretesAndHalvesTheRest)
 {
     Morph morph;
@@ -349,4 +367,21 @@ LUTHIER_TEST (PresetMorph, theBrowserMorphRowFillsTheSelectedSlot)
     press (*toggle);
     CHECK (! processor->getPresetMorph().isEnabled());
     CHECK (! slotA->isVisible() && ! slider->isVisible());
+}
+
+LUTHIER_TEST (PresetMorph, crossingTheMiddleKeepsTheOpenColumnFolding)
+{
+    Morph morph;
+    setPosition (morph.processor, 0.0f);
+    auto& folds = morph.processor.getPresetManager().getColumnSections();
+    folds.setCollapsed (AdvancedSection::microphones, true);
+    folds.setCollapsed (AdvancedSection::body, true);
+    const int mask = folds.getMask();
+    CHECK (mask != 0);
+
+    for (const float position : { 0.75f, 0.25f, 1.0f })
+    {
+        setPosition (morph.processor, position);
+        CHECK_MSG (folds.getMask() == mask, "the morph at " + juce::String (position, 2) + " changed the folded sections");
+    }
 }

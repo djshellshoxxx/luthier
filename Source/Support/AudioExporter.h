@@ -101,6 +101,9 @@ public:
     /** Bit depths a format supports. */
     static juce::Array<int> getSupportedBitDepths (Format f);
 
+    /** An imported file's own first tempo, or `fallback` when it states none. */
+    static double tempoFromMidiFile (const juce::MidiFile& file, double fallback);
+
     /** "48 kHz / 24-bit WAV, stereo" - shown in the success message. */
     static juce::String describeQuality (const Options& o);
 

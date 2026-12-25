@@ -929,6 +929,10 @@ void SearchNavigator::describeParameter (const juce::String& parameterId, juce::
     inEasy = inAdvanced = false;
     juce::Component* preferred = nullptr;
 
+    // The header shows in both modes, so chooseControl always lands there: it
+    // names the place ahead of an Advanced panel that repeats the control.
+    auto inHeader = [this] (const juce::Component& c) { return editor.header.isParentOf (&c); };
+
     if (auto it = controlMap.find (parameterId); it != controlMap.end())
     {
         for (auto* c : it->second)
@@ -939,7 +943,8 @@ void SearchNavigator::describeParameter (const juce::String& parameterId, juce::
             inAdvanced = inAdvanced || mode != Mode::easy;
 
             // The canonical control (Advanced) names the place (4.2 step 1).
-            if (preferred == nullptr || (mode == Mode::advanced && modeOf (*preferred) != Mode::advanced))
+            if (preferred == nullptr || inHeader (*c)
+                  || (mode == Mode::advanced && modeOf (*preferred) != Mode::advanced && ! inHeader (*preferred)))
                 preferred = c;
         }
     }
@@ -1125,7 +1130,7 @@ SearchNavigator::Outcome SearchNavigator::goToParameterControl (const SearchItem
         if(!board.isShowing())
         {
             const auto ui=reference::BoardUiState::read(processor.getEngine().getReferencePedals().model().getBoardSettings().ui);
-            if(ui.windowMode=="popout"||editor.getHeight()<840)editor.popoutReferenceBoard();else editor.dockReferenceBoard();
+            if(ui.windowMode=="popout")editor.popoutReferenceBoard();else editor.dockReferenceBoard();
         }
         juce::Component::SafePointer<juce::Component> target=board.revealHostControl(id);
         if(!target||!target->isEnabled()||!isOnScreen(*target)){outcome.status=Outcome::Status::refused;outcome.warning=true;outcome.message="Pedalboard control is unavailable. Open or enlarge the pedalboard and try again.";last.message=outcome.message;return outcome;}

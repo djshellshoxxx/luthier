@@ -483,9 +483,9 @@ void IrSlot::setMaxSeconds (double seconds)
 
 int IrSlot::getLatencySamples() const noexcept
 {
-    // tone-match 0.4: a user IR reports the same latency as the built-in
-    // cabinet convolution, whatever its own length. The convolution runs in
-    // zero-latency mode, so there is nothing to add.
+    // The convolution runs in zero-latency mode, whatever the response's
+    // length. The built-in responses do not, so tone-match 0.4's equal latency
+    // comes from the caller's delayed input (see processReplacing).
     return 0;
 }
 

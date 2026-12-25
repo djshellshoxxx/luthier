@@ -49,6 +49,9 @@ public:
     void setPosition (double normalised) noexcept;
     double getPosition() const noexcept { return positionSmooth.getTarget(); }
 
+    /** The same without the travel: where a bar already is when a render begins. */
+    void snapPosition (double normalised) noexcept;
+
     /** Range in semitones for a full dive and a full pull-up. */
     void setRange (double downSemitones, double upSemitones) noexcept;
     double getDownRange() const noexcept { return downRange; }
@@ -77,6 +80,10 @@ public:
     /** Cent offset for one string this block. Add to the tuning engine's bend. */
     double getCentOffset (int stringIndex) const noexcept;
 
+    /** The same without the transpose lock, which is a place the bridge rests at
+        and not a bar being held. */
+    double getBarCents (int stringIndex) const noexcept { return getCentOffset (stringIndex) - lockCents; }
+
     /** Frequency ratio for one string. Equivalent to the cent offset; handy for
         the TransTrem tests. */
     double getRatio (int stringIndex) const noexcept;
@@ -100,6 +107,7 @@ private:
 
     int transposeLock = 0;
     bool transposeLockEnabled = false;
+    double lockCents = 0.0;
 
     ExpSmoother positionSmooth;
     std::array<ExpSmoother, kMaxStrings> stringSmooth {};

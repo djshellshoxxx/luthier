@@ -57,8 +57,7 @@ void LuthierEngine::prepare (double sampleRate, int maxBlockSize)
     taps.prepare (maxBlock);
     stringActivity.clear();
 
-    parkedMidi.clear();
-    parkedMidi.ensureSize ((size_t) kParkedMidiBytes);
+    parkedMidi.prepare();
 
     dryBuffer.assign ((size_t) maxBlock, 0.0);
 
@@ -99,7 +98,7 @@ void LuthierEngine::prepare (double sampleRate, int maxBlockSize)
         strings[(size_t) i].prepare (sr, maxBlock);
         vibratoLfo[(size_t) i].prepare (sr);
         vibratoLfo[(size_t) i].setShape (Lfo::Shape::FingerVibrato);
-        vibratoLfo[(size_t) i].setRate (vibratoRate);
+        vibratoLfo[(size_t) i].setRate (midi.getVibratoRate());
 
         // Offsetting the phases stops six strings from wobbling in lockstep,
         // which no two fingers ever do.
@@ -173,7 +172,15 @@ void LuthierEngine::prepare (double sampleRate, int maxBlockSize)
     directSlice.ensureSize (2048);
     sliceMidi.ensureSize (2048);
     bodyIrInput.assign ((size_t) maxBlock, 0.0f);       // SPEC-SWEEP TM-6
+    bodyIrDelay.prepare (body.getMaxLatencySamples());
+
+    for (auto& line : directDelays)
+        line.prepare (body.getMaxLatencySamples());
+
     eqMatchScratch.assign ((size_t) maxBlock, 0.0f);    // SPEC-SWEEP TM-28
+    // Every stage getRigLatencySamples counts, at the most it can be.
+    dryDelay.prepare (cabinet.getMaxLatencySamples() + reference::kMaxLatencySamp
+                      + (2 * EffectsChain::kNumSlots + 1) * Oversampler::latencyFor (8));
     bodyBuffer.setSize (1, maxBlock, false, true, true);
     workBuffer.setSize (2, maxBlock, false, true, true);
     wetDryBuffer.setSize (2, maxBlock, false, true, true);
@@ -200,6 +207,7 @@ void LuthierEngine::reset() noexcept
     body.reset();
     pickups.reset();
     whammy.reset();
+    whammyStarted = false;
     playingNoise.reset();
     fretBuzzModel.reset();
     slide.reset();
@@ -238,6 +246,11 @@ void LuthierEngine::reset() noexcept
     secret.reset();
     master.reset();
     freezeOverlay.reset();
+    dryDelay.reset();
+    bodyIrDelay.reset();
+
+    for (auto& line : directDelays)
+        line.reset();
 
     technique.reset();
     voicer.reset();
@@ -503,7 +516,7 @@ bool LuthierEngine::isAudioRunningElsewhere() const noexcept
     const auto last = lastProcessMs.load (std::memory_order_relaxed);
     const auto since = juce::Time::getMillisecondCounter() - last;
 
-    return last != 0 && since < 200
+    return audioExclusions == 0 && last != 0 && since < 200
         && audioThreadId.load (std::memory_order_relaxed) != juce::Thread::getCurrentThreadId();
 }
 
@@ -525,7 +538,7 @@ bool LuthierEngine::partSwapKeepsStructure (const DerivedAcoustics& d) const
     return IrLibrary::findBodyIr (partsBody) == IrLibrary::findBodyIr (d.body);
 }
 
-bool LuthierEngine::swapPartsAtBlockBoundary (const DerivedAcoustics& d, GuitarType standsFor)
+bool LuthierEngine::swapPartsAtBlockBoundary (const DerivedAcoustics& d, GuitarType standsFor, const BodyConfig* played)
 {
     if (structuralDepth > 0 || ! isAudioRunningElsewhere() || ! partSwapKeepsStructure (d))
         return false;
@@ -537,9 +550,10 @@ bool LuthierEngine::swapPartsAtBlockBoundary (const DerivedAcoustics& d, GuitarT
     // before the swap is published. applyPartSwapLive then only adopts it (a
     // bounded copy, no lock, no allocation) at the block boundary. The handoff's
     // release store below publishes the staged bank to the audio thread.
-    body.stageBodyConfig (d.body);
+    const auto& staged = played != nullptr ? *played : d.body;
+    body.stageBodyConfig (staged);
 
-    auto* swap = new PendingPartSwap { d, standsFor };
+    auto* swap = new PendingPartSwap { d, standsFor, staged };
     delete pendingPartSwap.exchange (swap, std::memory_order_acq_rel);   // one never taken
 
     // The block boundary: bounded, like the park, so a stalled host cannot hang the UI.
@@ -547,7 +561,10 @@ bool LuthierEngine::swapPartsAtBlockBoundary (const DerivedAcoustics& d, GuitarT
 
     while (pendingPartSwap.load (std::memory_order_acquire) != nullptr
            && juce::Time::getMillisecondCounter() - start < 250)
+    {
+        ++structuralWaits;
         juce::Thread::sleep (1);
+    }
 
     // Not taken: take it back, and let the caller apply it the old way.
     if (auto* untaken = pendingPartSwap.exchange (nullptr, std::memory_order_acq_rel))
@@ -561,6 +578,17 @@ bool LuthierEngine::swapPartsAtBlockBoundary (const DerivedAcoustics& d, GuitarT
     return true;
 }
 
+namespace
+{
+    /*  The gauge a string is given over its set's, or 0 to read the set by string
+        number. The sets are cut for single strings; a 12-string reads them by course. */
+    double gaugeOverrideInches (const GuitarSpec& spec, double custom, int s) noexcept
+    {
+        return custom <= 0.0 && spec.twelveString ? StringMaterials::getTwelveStringDiameterInches (spec.stringGauge, s)
+                                                  : custom;
+    }
+}
+
 void LuthierEngine::applyPartSwapLive (const PendingPartSwap& swap) noexcept
 {
     const auto& d = swap.derived;
@@ -569,7 +597,11 @@ void LuthierEngine::applyPartSwapLive (const PendingPartSwap& swap) noexcept
     spec = d.spec;
 
     for (int i = 0; i < kMaxStrings; ++i)
+    {
         customGauges[(size_t) i] = i < (int) d.gaugesIn.size() ? d.gaugesIn[(size_t) i] : 0.0;
+        partsStringMaterial[(size_t) i] = i < (int) d.stringMaterialOverride.size() ? d.stringMaterialOverride[(size_t) i] : -1;
+        partsStringWound[(size_t) i] = i < (int) d.stringWoundOverride.size() ? d.stringWoundOverride[(size_t) i] : -1;
+    }
 
     partsBody = d.body;
 
@@ -615,31 +647,22 @@ void LuthierEngine::applyPartSwapLive (const PendingPartSwap& swap) noexcept
     coupling.setAmount (spec.couplingAmount);
 
     for (int i = 0; i < numStrings; ++i)
-    {
-        const double openHz = tuning.getEffectiveOpenFrequency (i);
-        auto s = StringMaterials::computeSpec (spec.stringMaterial, spec.stringGauge, StringAge::Fresh, i, openHz,
-                                               spec.scaleLengthMm, customGauges[(size_t) i]);
-
-        bool accepted = true;
-        s.tensionNewtons = validator.checkTension (i, s.tensionNewtons, spec.scaleLengthMm, samplePosition, accepted);
-        s.sustainSeconds = validator.checkDamping (i, s.sustainSeconds, openHz, samplePosition);
-        stringSpecs[(size_t) i] = s;
-
-        strings[(size_t) i].setPhysical (StringMaterials::toPhysical (s, spec.scaleLengthMm));
-        strings[(size_t) i].setNoiseAmount (slideNoise * s.squeak * aging.getFactors (i).squeakScale, fretNoise);
-        strings[(size_t) i].setFretBuzz (fretless ? 0.0 : fretBuzzAmount, fretActionMm);
-        applyRealismStringInfo (i, s);   // REALISM-A, as refreshStringPhysics
-    }
+        applyRealismStringInfo (i, fitString (i, tuning.getEffectiveOpenFrequency (i)));   // REALISM-A, as refreshStringPhysics
 
     aging.markDirty();
 
     // CODEX-RTSAFETY P0: adopt the bank stageBodyConfig already built on the
     // message thread. No rebuild, lock or allocation on the audio thread here.
-    body.commitStagedConfig (partsBody);
+    body.commitStagedConfig (swap.played);
     body.setAmount (bodyAmount);
 
     for (int i = 0; i < PickupEngine::kMaxPickups; ++i)
-        pickups.setPickupSpec (i, i < 3 ? partsPickups[(size_t) i] : GuitarLibrary::makePickupSpec (spec, i));
+    {
+        // The bridge has already spoken for this block, so the tap is kept here.
+        auto pickup = i < 3 ? partsPickups[(size_t) i] : GuitarLibrary::makePickupSpec (spec, i);
+        pickup.coilTapped = pickups.getPickupSpec (i).coilTapped;
+        pickups.setPickupSpec (i, pickup);
+    }
 
     refreshStabilityHardware();   // tuning-stability.md 5 (REALISM-C), as applySpec
     slap.setInstrument (spec.numStrings, spec.scaleLengthMm, spec.maxFrets, spec.category == GuitarCategory::Bass);
@@ -743,7 +766,7 @@ void LuthierEngine::rebuildBodyCoupling()
     for (int s = 0; s < numStrings; ++s)
         z0[(size_t) s] = strings[(size_t) s].getPhysical().waveImpedance;
 
-    const auto& cfg = body.getBodyConfig();
+    const auto& cfg = body.getStagedBodyConfig();
     const auto chambering = chamberingFor (cfg.shape);
 
     bridgeCoupling = hasPartsOverride
@@ -753,6 +776,18 @@ void LuthierEngine::rebuildBodyCoupling()
 
     bodyCoupling.stage (bodyCoupling.design (cfg, chambering, bridgeCoupling, z0.data(), numStrings));
     environment.setChambering (chambering);
+}
+
+void LuthierEngine::restageBody (const BodyConfig& cfg)
+{
+    body.stageBodyConfig (cfg);
+    rebuildBodyCoupling();
+
+    // Size and age choose between a body's responses, and most moves stay on the
+    // one that is loaded.
+    if (body.getMode() == BodyEngine::Mode::Convolution || body.getMode() == BodyEngine::Mode::Hybrid)
+        if (const auto file = IrLibrary::findBodyIr (cfg); file.existsAsFile())
+            body.loadImpulseResponse (file);
 }
 
 BodyCouplingScaling LuthierEngine::getBodyCouplingScaling() const noexcept
@@ -946,6 +981,40 @@ void LuthierEngine::applyRealismStringInfo (int i, const StringSpec& s) noexcept
 }
 
 //==============================================================================
+const StringSpec& LuthierEngine::fitString (int i, double openHz) noexcept
+{
+    // workshop-ui.md 3.3: a parts guitar may override one string's material or winding.
+    // string-aging.md 5: the spec is always Fresh; the set's age comes
+    // from StringAging, per string, as multipliers on the string.
+    const int materialOverride = partsStringMaterial[(size_t) i];
+    const auto material = materialOverride >= 0 ? (StringMaterial) materialOverride : spec.stringMaterial;
+
+    auto s = StringMaterials::computeSpec (material, spec.stringGauge, StringAge::Fresh, i, openHz, spec.scaleLengthMm,
+                                           gaugeOverrideInches (spec, customGauges[(size_t) i], i), partsStringWound[(size_t) i]);
+
+    // Validator check 1: a tuning that would need an impossible tension is
+    // corrected, and the correction is logged.
+    bool accepted = true;
+    s.tensionNewtons = validator.checkTension (i, s.tensionNewtons, spec.scaleLengthMm, samplePosition, accepted);
+
+    // Validator check 3: the decay envelope has to be plausible for the pitch.
+    s.sustainSeconds = validator.checkDamping (i, s.sustainSeconds, openHz, samplePosition);
+
+    stringSpecs[(size_t) i] = s;
+
+    auto physical = StringMaterials::toPhysical (s, spec.scaleLengthMm);
+
+    // sustain-and-decay.md 7: the core, the tension and the material's
+    // stiffness, for the tension pitch and the longitudinal ping.
+    physical.coreDiameterMm = s.coreDiameterMm;
+    physical.tensionNewtons = s.tensionNewtons;
+    physical.youngsModulus = StringMaterials::get (material).youngsModulusPa;
+    strings[(size_t) i].setPhysical (physical);
+    strings[(size_t) i].setNoiseAmount (slideNoise * s.squeak * aging.getFactors (i).squeakScale, fretNoise);
+    strings[(size_t) i].setFretBuzz (fretless ? 0.0 : fretBuzzAmount, fretActionMm);
+    return stringSpecs[(size_t) i];
+}
+
 void LuthierEngine::refreshStringPhysics()
 {
     // string-aging.md 3.1: the seed's per-string jitter, before the detune
@@ -956,41 +1025,8 @@ void LuthierEngine::refreshStringPhysics()
     {
         const double openHz = tuning.getEffectiveOpenFrequency (i);
 
-        // workshop-ui.md 3.3: a parts guitar may override one string's material or winding.
-        // string-aging.md 5: the spec is always Fresh; the set's age comes
-        // from StringAging, per string, as multipliers on the string.
-        const int materialOverride = partsStringMaterial[(size_t) i];
+        const auto& s = fitString (i, openHz);
 
-        auto s = StringMaterials::computeSpec (materialOverride >= 0 ? (StringMaterial) materialOverride : spec.stringMaterial,
-                                               spec.stringGauge,
-                                               StringAge::Fresh,
-                                               i,
-                                               openHz,
-                                               spec.scaleLengthMm,
-                                               customGauges[(size_t) i],
-                                               partsStringWound[(size_t) i]);
-
-        // Validator check 1: a tuning that would need an impossible tension is
-        // corrected, and the correction is logged.
-        bool accepted = true;
-        s.tensionNewtons = validator.checkTension (i, s.tensionNewtons, spec.scaleLengthMm,
-                                                  samplePosition, accepted);
-
-        // Validator check 3: the decay envelope has to be plausible for the pitch.
-        s.sustainSeconds = validator.checkDamping (i, s.sustainSeconds, openHz, samplePosition);
-
-        stringSpecs[(size_t) i] = s;
-
-        auto physical = StringMaterials::toPhysical (s, spec.scaleLengthMm);
-
-        // sustain-and-decay.md 7: the core, the tension and the material's
-        // stiffness, for the tension pitch and the longitudinal ping.
-        physical.coreDiameterMm = s.coreDiameterMm;
-        physical.tensionNewtons = s.tensionNewtons;
-        physical.youngsModulus = StringMaterials::get (spec.stringMaterial).youngsModulusPa;
-        strings[(size_t) i].setPhysical (physical);
-        strings[(size_t) i].setNoiseAmount (slideNoise * s.squeak * aging.getFactors (i).squeakScale, fretNoise);
-        strings[(size_t) i].setFretBuzz (fretless ? 0.0 : fretBuzzAmount, fretActionMm);
         // A silent string sits at its open pitch. A ringing one keeps the pitch it
         // is playing: snapping a fretted note to open and gliding it back on the
         // next block (the per-block retune) is a 2 ms pitch jump mid-note, which
@@ -1143,7 +1179,7 @@ void LuthierEngine::runStability (int numSamples) noexcept
     {
         levels[(size_t) s] = strings[(size_t) s].getLevel();
         bends[(size_t) s] = midi.getStringBendCents (s);
-        whammyCents[(size_t) s] = whammy.getCentOffset (s);
+        whammyCents[(size_t) s] = whammy.getBarCents (s);
         capo[(size_t) s] = tuning.getCapoFretFor (s);
     }
 
@@ -1326,13 +1362,25 @@ void LuthierEngine::panic() noexcept
     room.reset();
     master.reset();
     freezeOverlay.reset();
+    dryDelay.reset();
+    bodyIrDelay.reset();
+
+    for (auto& line : directDelays)
+        line.reset();
+
     stringOutputs.fill (0.0);
 
     feedbackLoop.reset();
     ebowDriver.reset();
+    acMic.reset();   // the way from the strings to the external mics is a delay too
     scrape.stopAll();
     slap.reset();
+
+    // A tap waiting for its note-off, a keyswitch or a pedal still down.
+    techniqueTriggers.reset();
+    techniqueLayer.tap.reset();
     numScheduled = 0;
+    forgetParkedMidi.store (true, std::memory_order_release);
 
     // qa-polish.md 2.3 (the state fuzz): a playing-noise voice and the
     // sympathetic coupling's memory outlived a panic and kept the strings
@@ -1386,6 +1434,20 @@ void LuthierEngine::reseedCouplingPitches() noexcept
 }
 
 //==============================================================================
+namespace
+{
+    /*  character-wear 3 and 7: how far a worn crown and the saddle's height put a
+        stopped note off pitch. A string open at the nut has neither, a fretless
+        neck no crowns. */
+    double intonationOffsetCents (const CharacterEngine& character, bool fretless, int s, double fret) noexcept
+    {
+        if (fret <= 0.0)
+            return 0.0;
+
+        return (fretless ? 0.0 : character.getFretDetuneCents (fret)) + character.getSaddleIntonationCents (s, fret);
+    }
+}
+
 void LuthierEngine::triggerNote (const NoteOnEvent& e) noexcept
 {
     const int s = juce::jlimit (0, numStrings - 1, e.stringIndex);
@@ -1467,6 +1529,7 @@ void LuthierEngine::triggerNote (const NoteOnEvent& e) noexcept
                 later.absoluteSample = blockStartSample + activeSampleOffset + delay;
                 later.fingerAlternated = true;
                 later.fromRiff = firingRiff;
+                later.sequence = firingSequence;
                 scheduled[(size_t) numScheduled++] = later;
                 return;
             }
@@ -1514,24 +1577,14 @@ void LuthierEngine::triggerNote (const NoteOnEvent& e) noexcept
     // never reported as a note.
     if (! e.deadStrike)
     {
+        overtake (s);
         stringMidiNote[(size_t) s] = e.midiNote;
 
         // Routing-io 6: what is actually ringing, at the sample it started.
         stringActivity.push ({ activeSampleOffset, s, e.midiNote, (float) e.velocity, true, firingRiff });
 
-        // REALISM-B: this note's own hand replaces any other's on the string;
-        // a staggered note-off still owed to it would end the new note.
+        // REALISM-B: this note's own hand replaces any other's on the string.
         onRealismBNoteOn (s);
-
-        // (Marked, not removed: this runs inside fireScheduledEvents' loop.)
-        for (int i = 0; i < numScheduled; ++i)
-        {
-            auto& ev = scheduled[(size_t) i];
-
-            if (! ev.isNoteOn && ev.staggered && ev.noteOff.stringIndex == s
-                && ev.absoluteSample > blockStartSample + activeSampleOffset)
-                ev.cancelled = true;
-        }
 
         lastNoteOnSample = blockStartSample + activeSampleOffset;
         lastNoteOnString = s;
@@ -1570,7 +1623,7 @@ void LuthierEngine::triggerNote (const NoteOnEvent& e) noexcept
         }
         else
         {
-            str.setGlideTime (e.slideSeconds);
+            str.startSlide (e.slideSeconds);
         }
     }
     else
@@ -1615,8 +1668,7 @@ void LuthierEngine::triggerNote (const NoteOnEvent& e) noexcept
         // A worn crown alters the effective string length by a few cents.
         // SPEC-SWEEP: CW-22 - and the saddle's height variation moves the
         // fretted intonation (character-wear 7).
-        const double detune = character.getFretDetuneCents (fret)
-                              + character.getSaddleIntonationCents (s, fret);
+        const double detune = underBar ? 0.0 : intonationOffsetCents (character, fretless, s, fret);
 
         if (detune != 0.0)
             str.setTargetFrequency (e.pitchHz * std::pow (2.0, detune / 1200.0));
@@ -1672,6 +1724,32 @@ void LuthierEngine::triggerNote (const NoteOnEvent& e) noexcept
 
     // TECHNIQUES: muting-rhythm.md 4 (the strike's mute), microtonal-bends 4, cascade.
     techniqueStrike (e, s, slapStrike.strike);
+
+    // The note's pitch is the interpreter's. The bar and a technique's bend are added
+    // at the next block, so a note struck under either started without them.
+    if (! slide.isUnderBar (s))
+    {
+        const double interpreted = midi.getStringBendCents (s);
+        const double cents = onsetBendCents (s);
+        const double missing = cents - (firingRiff ? 0.0 : interpreted);   // a riff's note has no wheel in it
+
+        if (e.slideFromFret >= 0.0 && e.slideSeconds > 0.0)
+        {
+            if (cents != interpreted || missing != 0.0)
+            {
+                const double target = str.getTargetFrequency();
+                str.snapToFrequency (tuning.computeFrequency (s, e.slideFromFret, cents));
+                str.startSlide (e.slideSeconds);
+                str.setTargetFrequency (target * centsToRatio (missing));
+            }
+        }
+        else if (missing != 0.0)
+        {
+            const double target = str.getTargetFrequency();
+            str.snapToFrequency (e.pitchHz * centsToRatio (missing));
+            str.setTargetFrequency (target * centsToRatio (missing));
+        }
+    }
 
     // ---- build the excitation ---------------------------------------------------
     // strum-dynamics 5: a strum's striker stands in for the pick on this
@@ -2125,6 +2203,41 @@ void LuthierEngine::setPickMaterialAndFingers (Excitation::Material material, bo
 }
 
 //==============================================================================
+void LuthierEngine::overtake (int s) noexcept
+{
+    // The riff player's events are numbered after the live ones of the same block,
+    // whichever sound first, so between the two a number does not say which is
+    // older. A note the other has waiting stays, and so does the note-off that
+    // ends it; a note-off for what it has already played goes.
+    int64_t theirs = std::numeric_limits<int64_t>::max();
+
+    for (int i = 0; i < numScheduled; ++i)
+        if (const auto& ev = scheduled[(size_t) i];
+            ev.isNoteOn && ev.fromRiff != firingRiff && ev.noteOn.stringIndex == s && ! ev.noteOn.deadStrike)
+            theirs = juce::jmin (theirs, ev.sequence);
+
+    for (int i = numScheduled; --i >= 0;)
+    {
+        const auto& ev = scheduled[(size_t) i];
+
+        if (ev.kind != 0 || ev.sequence >= firingSequence
+            || (ev.isNoteOn ? ev.noteOn.stringIndex : ev.noteOff.stringIndex) != s)
+            continue;
+
+        if (ev.fromRiff != firingRiff && (ev.isNoteOn || ev.sequence > theirs))
+            continue;
+
+        // The old note ends here instead: MIDI out still has to hear of it.
+        if (! ev.isNoteOn && stringMidiNote[(size_t) s] >= 0)
+        {
+            stringActivity.push ({ activeSampleOffset, s, stringMidiNote[(size_t) s], 0.0f, false, ev.fromRiff });
+            stringMidiNote[(size_t) s] = -1;
+        }
+
+        scheduled[(size_t) i] = scheduled[(size_t) (--numScheduled)];
+    }
+}
+
 void LuthierEngine::applyNoteOff (const NoteOffEvent& e) noexcept
 {
     const int s = juce::jlimit (0, numStrings - 1, e.stringIndex);
@@ -2133,28 +2246,41 @@ void LuthierEngine::applyNoteOff (const NoteOffEvent& e) noexcept
     // sounding, not the -1 that replaces it.
     const int soundingNote = stringMidiNote[(size_t) s];
 
-    if (soundingNote >= 0)
-        stringActivity.push ({ activeSampleOffset, s, soundingNote, 0.0f, false, firingRiff });
-
-    /*  bass-techniques 6 (MODEL-GAPS): a middle-finger note still waiting for
-        its finger has not started yet; its note-off waits until just after it,
-        so the note is not left ringing. */
+    /*  The note it ends may not have sounded yet: a strum still crossing, timing
+        jitter or a bass's middle finger can put a note after its own key-up. The
+        note-off then waits until the note has had the chord window's 10 ms to
+        speak, or it would ring on with no key down. */
     for (int i = 0; i < numScheduled; ++i)
     {
-        const auto& pending = scheduled[(size_t) i];
+        auto& pending = scheduled[(size_t) i];
 
-        if (pending.isNoteOn && pending.fingerAlternated && pending.noteOn.stringIndex == s
-            && pending.absoluteSample > blockStartSample + activeSampleOffset
-            && numScheduled < kMaxScheduledEvents)
+        if (! pending.isNoteOn || pending.noteOn.deadStrike || pending.noteOn.stringIndex != s
+            || pending.sequence > firingSequence || pending.fromRiff != firingRiff)
+            continue;
+
+        if (numScheduled < kMaxScheduledEvents)
         {
             ScheduledEvent off;
             off.isNoteOn = false;
             off.noteOff = e;
-            off.absoluteSample = pending.absoluteSample + 1;
+            off.absoluteSample = pending.absoluteSample + (int64_t) (0.010 * sr);
+            off.fromRiff = firingRiff;
+            off.sequence = firingSequence;
             scheduled[(size_t) numScheduled++] = off;
-            return;
+
+            if (soundingNote < 0)
+                return;
         }
+        else
+        {
+            pending = scheduled[(size_t) (--numScheduled)];   // no room to wait: unplayed beats unended
+        }
+
+        break;   // whatever still sounds on the string has no key down either: it stops now
     }
+
+    if (soundingNote >= 0)
+        stringActivity.push ({ activeSampleOffset, s, soundingNote, 0.0f, false, firingRiff });
 
     if (soundingNote >= 0 && perfCapture != nullptr)
         perfCapture->noteOff (captureOffset(), s, e.letRing);
@@ -2175,6 +2301,9 @@ void LuthierEngine::applyNoteOff (const NoteOffEvent& e) noexcept
     // sustain-and-decay.md 5: open strings, a bar and a fretless neck do not sag.
     const double releaseFret = (fretless || slide.isUnderBar (s)) ? 0.0 : currentFret[(size_t) s];
     strings[(size_t) s].release (e.letRing || ebowHolds, releaseFret);
+
+    if (! e.letRing && ! ebowHolds)
+        ownDampingChanged (s);   // REALISM-B: a palm lifting later gives back this, not the held note
 
     // string-squeak.md 2.2: where the finger left, for a shift to the next chord.
     this->releaseSample[(size_t) s] = blockStartSample + activeSampleOffset;
@@ -2247,6 +2376,7 @@ void LuthierEngine::scheduleEvents (const PlayEventQueue& queue, int numSamples)
                                                  e.absoluteSample - blockStartSample);
 
         firingRiff = e.fromRiff;
+        firingSequence = e.sequence;
 
         if (e.isNoteOn)
             triggerNote (e.noteOn);
@@ -2256,6 +2386,9 @@ void LuthierEngine::scheduleEvents (const PlayEventQueue& queue, int numSamples)
         firingRiff = false;
     };
 
+    const int64_t base = lastSequence + 1;   // for order 0: older than the rest of the queue, newer than the last one
+    lastSequence = base + queue.getLastOrder();
+
     for (int i = 0; i < queue.getNumNoteOns(); ++i)
     {
         ScheduledEvent e;
@@ -2263,12 +2396,20 @@ void LuthierEngine::scheduleEvents (const PlayEventQueue& queue, int numSamples)
         e.noteOn = queue.getNoteOn (i);
         e.absoluteSample = samplePosition + e.noteOn.sampleOffset;
         e.fromRiff = schedulingRiff;
+        e.sequence = base + e.noteOn.order;
         push (e);
     }
 
+    if (queue.getAllNotesOffOrder() > 0)
+        for (int i = numScheduled; --i >= 0;)
+            if (const auto& ev = scheduled[(size_t) i];
+                ev.isNoteOn && ! ev.fromRiff && ev.sequence < base + queue.getAllNotesOffOrder()
+                && ev.absoluteSample > samplePosition + queue.getAllNotesOffSample())
+                scheduled[(size_t) i] = scheduled[(size_t) (--numScheduled)];
+
     // REALISM-B: string-interaction.md 4, a chord's fingers leave one by one.
     std::array<int64_t, PlayEventQueue::kCapacity> offDue {};
-    const int staggered = stageNoteOffs (queue, offDue);
+    stageNoteOffs (queue, offDue);
 
     for (int i = 0; i < queue.getNumNoteOffs(); ++i)
     {
@@ -2276,37 +2417,49 @@ void LuthierEngine::scheduleEvents (const PlayEventQueue& queue, int numSamples)
         e.isNoteOn = false;
         e.noteOff = queue.getNoteOff (i);
         e.absoluteSample = offDue[(size_t) i];
-        e.staggered = staggered > 0 && offDue[(size_t) i] != samplePosition + e.noteOff.sampleOffset;
         e.fromRiff = schedulingRiff;
+        e.sequence = base + e.noteOff.order;
         push (e);
     }
 }
 
 void LuthierEngine::fireScheduledEvents (int64_t absoluteSample) noexcept
 {
-    for (int i = 0; i < numScheduled;)
+    for (;;)
     {
-        auto& e = scheduled[(size_t) i];
+        // The next due event: the earliest, and of two on one sample the one
+        // played first (a repeated note's off and on often share one). Looked
+        // up afresh each time, because firing one adds to and takes from the
+        // schedule.
+        int next = -1;
 
-        if (e.absoluteSample > absoluteSample)
+        for (int i = 0; i < numScheduled; ++i)
         {
-            ++i;
-            continue;
+            const auto& e = scheduled[(size_t) i];
+
+            if (e.absoluteSample > absoluteSample)
+                continue;
+
+            if (next < 0 || e.absoluteSample < scheduled[(size_t) next].absoluteSample
+                || (e.absoluteSample == scheduled[(size_t) next].absoluteSample
+                    && e.sequence < scheduled[(size_t) next].sequence))
+                next = i;
         }
+
+        if (next < 0)
+            return;
+
+        const auto fired = scheduled[(size_t) next];
+        scheduled[(size_t) next] = scheduled[(size_t) (--numScheduled)];
 
         // Where in this block the event landed, for MIDI out's string-activity
         // stream. An event scheduled in an earlier block is already overdue and
         // fires on this block's first sample, which is what the clamp expresses.
         activeSampleOffset = (int) juce::jlimit ((int64_t) 0, (int64_t) taps.getMaxBlockSize(),
-                                                 e.absoluteSample - blockStartSample);
-
-        // bass-techniques 6: a middle-finger note plays with its finger's
-        // tone and is not alternated a second time. Copied first: triggerNote
-        // may append to the schedule.
-        const auto fired = e;
-        scheduled[(size_t) i] = scheduled[(size_t) (--numScheduled)];
+                                                 fired.absoluteSample - blockStartSample);
 
         firingRiff = fired.fromRiff;   // riff-library 5.3: kept off live MIDI out
+        firingSequence = fired.sequence;
 
         if (fired.kind == kDampingLift)
         {
@@ -2314,19 +2467,18 @@ void LuthierEngine::fireScheduledEvents (int64_t absoluteSample) noexcept
         }
         else if (fired.isNoteOn)
         {
+            // bass-techniques 6: a middle-finger note plays with its finger's
+            // tone and is not alternated a second time.
             firingAlternated = fired.fingerAlternated;
             triggerNote (fired.noteOn);
             firingAlternated = false;
         }
-        else if (! fired.cancelled)   // REALISM-B: a new note on the string took it first
+        else
         {
             applyNoteOff (fired.noteOff);
         }
 
         firingRiff = false;
-
-        // Swap-removed above: order within a single sample does not matter,
-        // and it keeps the cost at O(1) per event.
     }
 }
 
@@ -2412,24 +2564,36 @@ void LuthierEngine::advanceRealism (int numSamples) noexcept
 //==============================================================================
 void LuthierEngine::updatePerBlockModulation (int numSamples) noexcept
 {
-    whammy.setPosition (midi.getWhammyPosition());
+    // S12: the knob is where the bar rests, a controller moves it from there. A
+    // render starts with the bar where it is, not on its way there.
+    const double bar = juce::jlimit (-1.0, 1.0, whammyKnob + midi.getWhammyPosition());
+
+    if (std::exchange (whammyStarted, true))
+        whammy.setPosition (bar);
+    else
+        whammy.snapPosition (bar);
+
     whammy.updateBlock (numSamples);
 
     runStability (numSamples);   // tuning-stability.md 5
 
     // string-scraping.md 2: while the mod wheel or aftertouch sweeps a scrape,
     // it is the pick's, not the vibrato's.
-    const double vibratoDepthFromCc = scrape.ownsVibratoControllers() ? 0.0 : midi.getVibratoDepth();
+    const bool vibratoIsTheScrapes = scrape.ownsVibratoControllers();
+
+    // By elapsed time, not per call: hosts choose the block size. 0.53 s is what
+    // 2 % a block came to at 512 samples and 48 kHz.
+    const double vibratoRamp = 1.0 - std::exp (-(double) numSamples / (0.528 * sr));
 
     for (int s = 0; s < numStrings; ++s)
     {
-        vibratoLfo[(size_t) s].setRate (vibratoRate);
+        vibratoLfo[(size_t) s].setRate (midi.getVibratoRate());
 
         // Vibrato depth comes from the mod wheel or aftertouch, and it ramps in
         // rather than appearing instantly: a player's hand takes a moment to start
         // shaking the string.
-        const double target = vibratoDepthFromCc * vibratoDepthCents;
-        vibratoAmount[(size_t) s] += (target - vibratoAmount[(size_t) s]) * 0.02;
+        const double target = vibratoIsTheScrapes ? 0.0 : midi.getStringVibratoDepth (s) * vibratoDepthCents;
+        vibratoAmount[(size_t) s] += (target - vibratoAmount[(size_t) s]) * vibratoRamp;
 
         double vib = 0.0;
 
@@ -2474,9 +2638,15 @@ void LuthierEngine::updatePerBlockModulation (int numSamples) noexcept
         }
         else
         {
+            // A note struck under the bar keeps the bar's intonation when Slide Mode is
+            // switched off beneath it.
+            const double intonation = noteStopKind[(size_t) s] == SoundingNotes::slide
+                                        ? 0.0 : intonationOffsetCents (character, fretless, s, techniqueFret (s));
+
             hz = tuning.computeFrequency (s, techniqueFret (s),   // TECHNIQUES: a held tap sets the length
                                           bend + whammyCents + vib + magnetDetuneCents + scrape.getPitchOffsetCents (s)
-                                            + environment.fretCents (s, currentFret[(size_t) s]));   // environment.md 2.5
+                                            + environment.fretCents (s, currentFret[(size_t) s])   // environment.md 2.5
+                                            + intonation);
 
             slideStopFret[(size_t) s] = -1.0;           // animated-strings.md 4.1
             fingerBendCents[(size_t) s] = bend + vib;   // finger bend and vibrato only (2.4)
@@ -2553,6 +2723,15 @@ void LuthierEngine::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
 {
     const int numSamples = buffer.getNumSamples();
 
+    // Set before swapState is read: beginStructuralChange's other half.
+    struct InsideBlock
+    {
+        explicit InsideBlock (std::atomic<bool>& f) noexcept : flag (f) { flag.store (true); }
+        ~InsideBlock() { flag.store (false, std::memory_order_release); }
+        std::atomic<bool>& flag;
+    };
+    const InsideBlock inside (insideBlock);
+
     audioThreadId.store (juce::Thread::getCurrentThreadId(), std::memory_order_relaxed);
     referenceMidiOut.clear();
     hostBlockStart = samplePosition;   // MODEL-GAPS: the capture's offsets count from here
@@ -2565,13 +2744,18 @@ void LuthierEngine::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
     sidechainReadOffset = 0;
     playingNoise.getPool().beginBlockTriggers();
 
+    if (forgetParkedMidi.exchange (false, std::memory_order_acq_rel))
+        parkedMidi.reset();
+
     // Parked behind a structural change: the message thread owns the engine.
     // Incoming MIDI is kept for the first block after (DECISIONS C-09).
-    if (swapState.load (std::memory_order_acquire) == swapParked)
+    if (swapState.load() == swapParked)
     {
-        for (const auto metadata : midiMessages)
-            if (parkedMidi.data.size() + metadata.numBytes + 8 <= kParkedMidiBytes)
-                parkedMidi.addEvent (metadata.data, metadata.numBytes, 0);
+        // Whatever the fade was doing, the sound comes back from this silence.
+        swapPhase = 0.0;
+        fadeInCounter = 0;
+
+        parkedMidi.defer (midiMessages);
 
         // Direct notes are not kept: the tune player restarts what is held
         // after a swap. The pointer must not outlive this call either.
@@ -2581,11 +2765,7 @@ void LuthierEngine::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
         return;
     }
 
-    if (! parkedMidi.isEmpty())
-    {
-        midiOverflowDrops.fetch_add (BoundedMidi::addEvents (midiMessages, BoundedMidi::kReserveBytes, parkedMidi, 0, -1, 0), std::memory_order_relaxed);
-        parkedMidi.clear();
-    }
+    auto& played = parkedMidi.take (midiMessages);
 
     // worklist item 6e (MODEL-GAPS): a part swap built on the message thread lands here,
     // at the block boundary, and is handed back for the message thread to free.
@@ -2600,7 +2780,7 @@ void LuthierEngine::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
     {
         subBlockOffset = 0;
         directForSubBlock = directMidi;
-        processSubBlock (buffer, midiMessages);
+        processSubBlock (buffer, played);
         directMidi = nullptr;
         directForSubBlock = nullptr;
         applySwapFade (buffer);
@@ -2626,7 +2806,7 @@ void LuthierEngine::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
         // Sized once, outside the loop, so splitting never allocates per slice.
         sliceMidi.clear();
 
-        for (const auto metadata : midiMessages)
+        for (const auto metadata : played)
         {
             const int position = metadata.samplePosition;
 
@@ -2671,8 +2851,8 @@ void LuthierEngine::applySwapFade (juce::AudioBuffer<float>& buffer) noexcept
     if (state == swapIdle && swapPhase >= 1.0)
         return;
 
-    // Idle with a fade in progress only happens when a change applied without
-    // parking (no audio running then); the fade-in finishes regardless.
+    // Idle with a fade in progress only happens when a change found no audio
+    // running and a block then met it parked; the fade-in finishes regardless.
     const bool out = state == swapFadingOut;
     const double step = 1.0 / juce::jmax (1.0, nextSwapFade.load (std::memory_order_relaxed) * sr);   // SPEC-SWEEP UW-25
 
@@ -2742,27 +2922,44 @@ void LuthierEngine::beginStructuralChange()
     if (structuralDepth++ > 0)
         return;
 
-    structuralParked = false;
+    stateAfterChange = -1;
 
-    /*  Only park an audio thread that is actually running, and never the
-        caller's own thread: waiting for yourself to render is a deadlock. */
-    const auto since = juce::Time::getMillisecondCounter() - lastProcessMs.load (std::memory_order_relaxed);
-    const bool audioRunning = lastProcessMs.load (std::memory_order_relaxed) != 0 && since < 200
-                           && audioThreadId.load (std::memory_order_relaxed) != juce::Thread::getCurrentThreadId();
-
-    if (! audioRunning)
+    // Never park the caller's own thread: waiting for yourself to render is a
+    // deadlock. Under an exclusion no block can run at all.
+    if (audioExclusions > 0 || audioThreadId.load (std::memory_order_relaxed) == juce::Thread::getCurrentThreadId())
         return;
-
-    swapState.store (swapFadingOut, std::memory_order_release);
-    structuralParked = true;
 
     // Bounded: a stalled host must not hang the UI. 250 ms covers the largest
     // buffer sizes; past it the change goes ahead as it always used to.
-    const auto start = juce::Time::getMillisecondCounter();
+    const auto waitWhile = [this] (auto&& busy)
+    {
+        const auto start = juce::Time::getMillisecondCounter();
 
-    while (swapState.load (std::memory_order_acquire) != swapParked
-           && juce::Time::getMillisecondCounter() - start < 250)
-        juce::Thread::sleep (1);
+        while (busy() && juce::Time::getMillisecondCounter() - start < 250)
+        {
+            ++structuralWaits;
+            juce::Thread::sleep (1);
+        }
+    };
+
+    if (isAudioRunningElsewhere())
+    {
+        swapState.store (swapFadingOut, std::memory_order_release);
+        stateAfterChange = swapFadingIn;
+        waitWhile ([this] { return swapState.load (std::memory_order_acquire) != swapParked; });
+    }
+
+    /*  With nobody rendering, or a host that stopped during that wait, the park
+        is made here, so a block that starts before the change is done stays out
+        of it. A block that read swapState just before set insideBlock first and
+        is waited out; both sides are sequentially consistent, or each could
+        miss the other. */
+    const int before = swapState.exchange (swapParked);
+
+    if (stateAfterChange < 0)
+        stateAfterChange = before;
+
+    waitWhile ([this] { return insideBlock.load(); });
 }
 
 void LuthierEngine::endStructuralChange()
@@ -2772,13 +2969,13 @@ void LuthierEngine::endStructuralChange()
 
     structuralDepth = 0;
 
-    if (structuralParked)
+    if (stateAfterChange >= 0)
     {
         swapEpoch.fetch_add (1, std::memory_order_acq_rel);
-        swapState.store (swapFadingIn, std::memory_order_release);
+        swapState.store (stateAfterChange, std::memory_order_release);
     }
 
-    structuralParked = false;
+    stateAfterChange = -1;
 }
 
 void LuthierEngine::setPickupPlacementLive (int slot, double position, double heightMm) noexcept
@@ -2808,7 +3005,13 @@ void LuthierEngine::applyLivePickupPlacements() noexcept
 
         partsPickups[(size_t) slot].position = livePickupPosition[(size_t) slot].load (std::memory_order_relaxed);
         partsPickups[(size_t) slot].heightMm = livePickupHeight[(size_t) slot].load (std::memory_order_relaxed);
-        pickups.setPickupSpec (slot, partsPickups[(size_t) slot]);
+
+        // Only its place moves: the tap, and a type or magnet picked over the
+        // part's, are the player's until the edit commits.
+        auto live = pickups.getPickupSpec (slot);
+        live.position = partsPickups[(size_t) slot].position;
+        live.heightMm = partsPickups[(size_t) slot].heightMm;
+        pickups.setPickupSpec (slot, live);
     }
 }
 
@@ -2825,6 +3028,9 @@ void LuthierEngine::processSubBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
     if (numSamples <= 0 || numChannels <= 0)
         return;
+
+    for (int s = 0; s < kMaxStrings; ++s)
+        strings[(size_t) s].setUserMuted (isStringUserMuted (s));
 
     auto boardHost = referenceTransport;
     if (boardHost.valid && boardHost.playing)
@@ -2931,6 +3137,15 @@ void LuthierEngine::processSubBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     assistSetContext (rhythm.isEnabled() && rhythm.isDriving());   // FEAT-ASSIST: 5's explicit rows
     midi.processBlock (played, numSamples, samplePosition, events);
 
+    // CC 75 picks the bar up, or puts it down, for the notes of its own block too.
+    if (const bool held = technique.isSlideGuitarMode(); held != slideGuitarHeld)
+    {
+        slideGuitarHeld = held;
+        auto settings = slide.getSettings();
+        settings.enabled = held;
+        slide.setSettings (settings);
+    }
+
     // easter-egg: the player just performed the Dueling Banjos opening motif.
     // Re-voice the strings as a banjo in place (a coefficient change under the
     // ringing strings - allocation-free, no park). Idempotent via banjoActive.
@@ -2951,9 +3166,10 @@ void LuthierEngine::processSubBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
     // When rhythm stops, its string releases still reach the audio scheduler.
     // MIDI output resolves those releases against its own actually-held pitches.
+    // First: a live note in this block takes its string after the strum let go.
     if (! rhythmDriving)
         for (int i = 0; i < rhythmEvents.getNumNoteOffs(); ++i)
-            events.addNoteOff (rhythmEvents.getNoteOff (i));
+            events.addNoteOff (rhythmEvents.getNoteOff (i), true);
     techniqueStampEvents (rhythmDriving ? rhythmEvents : events, rhythmDriving);
     scheduleEvents (rhythmDriving ? rhythmEvents : events, numSamples);
 
@@ -3314,12 +3530,31 @@ void LuthierEngine::processSubBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     const bool bodyActive = (body.getMode() != BodyEngine::Mode::Bypassed);
     validator.checkBodyCoupling (bodyActive, samplePosition);
 
-    // SPEC-SWEEP TM-6: an engaged body IR hears what the body model hears.
-    const bool bodyIrEngaged = bodyIrSlot != nullptr && bodyIrSlot->isEngaged()
-                               && numSamples <= (int) bodyIrInput.size();
+    // SPEC-SWEEP TM-6: an engaged body IR hears what the body model hears, as
+    // late as the model answers it. The line runs with the slot off too, so
+    // engaging it starts on the audio playing now.
+    const bool haveBodyIrInput = bodyIrSlot != nullptr && numSamples <= (int) bodyIrInput.size();
+    const bool bodyIrEngaged = haveBodyIrInput && bodyIrSlot->isEngaged();
 
-    if (bodyIrEngaged)
-        std::copy (bodyData, bodyData + numSamples, bodyIrInput.begin());
+    if (haveBodyIrInput)
+    {
+        const int bodyLatency = body.hasImpulseResponse() ? body.getLatencySamples() : 0;
+        const int bodyLatencyFade = juce::jmax (1, (int) (0.010 * sr));
+
+        for (int i = 0; i < numSamples; ++i)
+            bodyIrInput[(size_t) i] = (float) bodyIrDelay.processCrossfade ((double) bodyData[i], bodyLatency, bodyLatencyFade);
+
+        // The pickups, the squeak and the external mics' string send are summed
+        // with the body below, so they wait for an engaged IR or it is their
+        // echo. The body model alone keeps its own offset from them: it is in
+        // the sound of every guitar as shipped.
+        const int directLatency = bodyIrEngaged ? bodyLatency : 0;
+        std::vector<double>* const direct[] = { &piezoSumBuffer, &magneticBuffer, &squeakAirBuffer, &stringSumBuffer };
+
+        for (size_t d = 0; d < directDelays.size(); ++d)
+            for (int i = 0; i < numSamples; ++i)
+                (*direct[d])[(size_t) i] = directDelays[d].processCrossfade ((*direct[d])[(size_t) i], directLatency, bodyLatencyFade);
+    }
 
     {
         juce::dsp::AudioBlock<float> block (bodyBuffer);
@@ -3638,12 +3873,16 @@ void LuthierEngine::processSubBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
     /*  The tone strip's width and wet/dry (gui-integration.md 3.4), ahead of the
         master bus so its limiter still guards the ceiling whatever the blend
-        (DECISIONS). Width is mid/side; dry is the DI, centred. */
+        (DECISIONS). Width is mid/side; dry is the DI, centred, and as late as
+        the rig it is blended with - at every mix, so the knob never reaches
+        history that was not kept. */
     {
         auto* ol = buffer.getWritePointer (0);
         auto* orr = numChannels > 1 ? buffer.getWritePointer (1) : nullptr;
         const double mixTarget = outputMixTarget.load (std::memory_order_relaxed);
         const double wTarget = widthTarget.load (std::memory_order_relaxed);
+        const int rigLatency = getRigLatencySamples (referencePedals.getPathLatencySamples());
+        const int rigLatencyFade = juce::jmax (1, (int) (0.010 * sr));
 
         for (int i = 0; i < numSamples; ++i)
         {
@@ -3655,7 +3894,8 @@ void LuthierEngine::processSubBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             l = mid + side;
             r = mid - side;
 
-            const double dry = i < (int) dryBuffer.size() ? dryBuffer[(size_t) i] : 0.0;
+            const double dry = dryDelay.processCrossfade (i < (int) dryBuffer.size() ? dryBuffer[(size_t) i] : 0.0,
+                                                          rigLatency, rigLatencyFade);
             l = l * outputMixNow + dry * (1.0 - outputMixNow);
             r = r * outputMixNow + dry * (1.0 - outputMixNow);
 
@@ -3710,16 +3950,17 @@ void LuthierEngine::processSubBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 }
 
 //==============================================================================
+int LuthierEngine::getRigLatencySamples (int boardLatency) const noexcept
+{
+    return boardLatency + preEffects.getLatencySamples() + amp.getLatencySamples()
+             + postEffects.getLatencySamples() + cabinet.getLatencySamples();
+}
+
 int LuthierEngine::getLatencySamples() const noexcept
 {
-    int latency = 0;
+    int latency = getRigLatencySamples (referencePedals.getLatencySamples());
 
-    latency += referencePedals.getLatencySamples();
     latency += body.getLatencySamples();
-    latency += cabinet.getLatencySamples();
-    latency += preEffects.getLatencySamples();
-    latency += postEffects.getLatencySamples();
-    latency += amp.getLatencySamples();
     latency += midi.getLatencySamples();
     latency += master.getLatencySamples();   // performance-budget.md 10.6: the limiter's lookahead
                                              // (SPEC-SWEEP EN-95 added the same term; merged to one)
@@ -3861,7 +4102,7 @@ void LuthierEngine::publishSoundingNotes() noexcept
         m.pluckPosition = notePluckPosition[(size_t) s];
         m.fret = (float) currentFret[(size_t) s];
         m.exciteSample = noteStartSample[(size_t) s];
-        m.damping = (uint8_t) str.getDamping();
+        m.damping = (uint8_t) str.getDampingInForce();
         m.harmonicPartial = (uint8_t) juce::jlimit (0, 255, str.getHarmonicPartial());
         m.stopKind = underBar >= 0.0 ? (uint8_t) SoundingNotes::slide : noteStopKind[(size_t) s];
     }

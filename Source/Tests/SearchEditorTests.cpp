@@ -1647,3 +1647,22 @@ LUTHIER_TEST(SearchEditor, scopedPresetRootRestoresAfterProcessorTeardownAndFail
     }
     CHECK(PresetManager::getUserPresetFolder()==original);
 }
+
+LUTHIER_TEST (SearchEditor, aHeaderControlIsNamedWhereSearchLands)
+{
+    Win w;
+    const auto* found = w.item ("param:" + juce::String (ParamIDs::guitarType));
+    CHECK (found != nullptr);
+    if (found == nullptr)
+        return;
+
+    // The Workshop repeats the guitar selector; Enter still goes to the header's.
+    const auto item = *found;
+    CHECK_MSG (! item.breadcrumb.contains ("Workshop"), "breadcrumb: " + item.breadcrumb);
+    CHECK (item.inEasy && item.inAdvanced);
+
+    w.nav->activate (item, ActivationKind::goOnly, false);
+    const auto last = w.nav->getLastNavigation();
+    CHECK (last.ok);
+    CHECK (last.control != nullptr && w.header().isParentOf (last.control.getComponent()));
+}

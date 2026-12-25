@@ -219,6 +219,7 @@ void TuningEngine::randomiseRealismDetune (double maxCents, uint64_t seed) noexc
 {
     RtRandom rng { seed };
     const double limit = juce::jlimit (0.0, 20.0, maxCents);
+    realismDetuneLimit = limit;
 
     for (int i = 0; i < kMaxStrings; ++i)
     {

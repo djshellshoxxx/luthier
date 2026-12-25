@@ -788,17 +788,22 @@ public:
         used after a preset load. */
     void applyAllNow();
 
-    /** Message-thread timer. Posting a JUCE message can block, so only the
-        message thread schedules the deferred rebuild. The audio thread publishes
-        selections under the engine lock and sets the pending flag. */
+    /** Message-thread timer, or an offline render. Posting a JUCE message can
+        block, so the real-time audio thread never schedules the deferred rebuild:
+        it publishes selections under the engine lock and sets the pending flag. */
     void schedulePendingStructuralUpdate()
     {
         if (structuralPending.load (std::memory_order_acquire))
             triggerAsyncUpdate();
+        else
+            followBodyControls();
     }
 
     /** True while a structural change is pending. */
     bool isStructuralChangePending() const noexcept { return structuralPending.load(); }
+
+    /** True while the message that applies it is on its way. */
+    bool isStructuralUpdatePosted() const noexcept { return isUpdatePending(); }
 
     /*  Held by the message thread while it rebuilds engine structure (a guitar,
         a pedal, a body IR) and try-locked by the audio thread around the block.
@@ -821,7 +826,24 @@ public:
         cancelPendingUpdate();
         if (structuralPending.load (std::memory_order_acquire))
             handleAsyncUpdate();
+
+        followBodyControls();
     }
+
+    /** Lays every parameter, the structural ones included, over an engine that has
+        just been given a guitar directly: building one resets the tuning, the rig
+        and the pickups to its own. Message thread, holding getEngineLock(), with
+        the engine parked. */
+    void applyOverGuitar();
+
+    /*  An auditioned guitar's own values (workshop-ui.md 3.2): read in place of
+        the parameters it would write if it were fitted, which do not move.
+        Message thread. */
+    void setAuditionValue (const juce::String& id, float plain) noexcept;
+    void clearAuditionValues() noexcept;
+
+    /** The body controls, as value() has them, into `cfg`. */
+    void readBodyDimensions (BodyConfig& cfg) const noexcept;
 
     /** A preset has just written its pedal types AND their parameters: build
         those pedals keeping the parameters. The structural path otherwise
@@ -891,9 +913,19 @@ public:
         BETA_TEST_REPORT B-06) and back in after. */
     std::function<void()> beforeStructuralChange, afterStructuralChange;
 
+    /*  Called on the message thread at the end of every structural pass, with
+        the engine lock still held: the processor publishes the latency of the
+        engine it has just rebuilt. A stopped host renders no block that would. */
+    std::function<void()> onStructureApplied;
+
 private:
     void handleAsyncUpdate() override;
     void applyStructural();
+
+    /*  The body's dimensions rebuild its modes, so they are followed at the
+        message thread's timer rate and only once one has moved by enough to
+        hear. They can be modulated: an LFO would otherwise ask every block. */
+    void followBodyControls();
 
     /** Reads every structural selection into its cache; true if any moved. */
     bool readStructuralValues() noexcept;
@@ -965,6 +997,12 @@ private:
 
     ModMatrix* modMatrix = nullptr;
 
+    /** By parameter index; NaN where the parameter's own value stands. */
+    std::unique_ptr<std::atomic<float>[]> auditionValues;
+    int numAuditionValues = 0;
+    std::atomic<bool> auditioning { false };
+    float withAudition (int index, float base) const noexcept;
+
     juce::CriticalSection engineLock;
     std::atomic<juce::uint32> structureGeneration { 0 };   // written under engineLock
     int structuralDepth = 0;   ///< message thread: nesting of structural passes
@@ -1000,6 +1038,8 @@ private:
     int lastPickupType[PickupEngine::kMaxPickups] = { -1, -1, -1 };
     int lastPickupMagnet[PickupEngine::kMaxPickups] = { -1, -1, -1 };
     int lastSlotType[2][EffectsChain::kNumSlots] = {};
+    // Set by the structural pass, and pushed between passes when they move.
+    float lastConcertA = 0.0f, lastIntonation = 0.0f, lastRealismDetune = 0.0f, lastSpeakerAge = 0.0f;
     bool structuralInitialised = false;
 
     std::atomic<bool> structuralPending { false };

@@ -401,6 +401,7 @@ void ScrapeEngine::stopAll() noexcept
     activeVoices = 0;
     numPendingTriggers = 0;
     numEvents = 0;
+    triggerCcDown = false;   // its release may be what was lost; the next press counts
     loadCents.fill (0.0);
     loadSettling = false;
 }

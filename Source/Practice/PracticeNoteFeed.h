@@ -10,6 +10,8 @@
     fixed size: a full feed drops the newest notes rather than blocking.
 */
 
+#include "../Support/BoundedMidi.h"
+
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <array>
 
@@ -26,7 +28,7 @@ public:
     {
         for (const auto metadata : midi)
         {
-            const auto message = metadata.getMessage();
+            const auto message = BoundedMidi::inspect (metadata);
 
             if (message.isNoteOn())
                 push (message.getNoteNumber());

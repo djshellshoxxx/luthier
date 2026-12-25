@@ -98,6 +98,12 @@ public:
     void setPickupSpec (int slot, const PickupSpec& spec) noexcept;
     const PickupSpec& getPickupSpec (int slot) const noexcept;
 
+    /*  The coil tap alone, for every block: it compares with the spec in use,
+        so whatever replaced that spec cannot leave the tap behind. A humbucker's
+        coils close up on its centre over 5 ms, where the pair is the single
+        coil. No allocation. */
+    void setCoilTapped (int slot, bool tapped) noexcept;
+
     void setSelector (PickupSelector s) noexcept;
     PickupSelector getSelector() const noexcept { return selector; }
 
@@ -215,6 +221,9 @@ private:
     };
 
     void updateCoil (int slot, int coilIndex) noexcept;
+    void placeCoil (int slot, int coilIndex) noexcept;
+    void stepCoilTap (int slot) noexcept;
+    void settleCoilTap (int slot) noexcept;
     void updateSelection() noexcept;
     static void applyMagnetEq (Biquad& eq, MagnetType m, double sr) noexcept;
 
@@ -228,6 +237,12 @@ private:
 
     std::array<PickupSpec, kMaxPickups> specs {};
     std::array<std::array<Coil, 2>, kMaxPickups> coils {};
+
+    /*  Where each slot's coil tap is: 1 is the full humbucker, 0 the pair closed
+        up on the centre. The second coil runs on to -1 before it stops, long
+        enough for the two coils' filters to agree. */
+    std::array<double, kMaxPickups> tapGlide { { 1.0, 1.0, 1.0 } };
+    static constexpr double restingGlide (const PickupSpec& s) noexcept { return s.coilTapped ? -1.0 : 1.0; }
     std::array<ExpSmoother, kMaxPickups> slotGain {};
 
     // string-interaction.md 5: 1 unless a string is bent.

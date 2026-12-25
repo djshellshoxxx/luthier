@@ -195,7 +195,11 @@ void CabinetEngine::prepare (double sampleRate, int maxBlockSize)
     bypassWrite = enableWarmRemaining = 0;
     enabledMix.prepare (sr, 0.020);
     enabledMix.snapTo (enabled ? 1.0 : 0.0);
-    micInput.assign ((size_t) maxBlock, 0.0f);   // SPEC-SWEEP TM-7
+    for (auto* path : { &pathA, &pathB })
+    {
+        path->userIrInput.assign ((size_t) maxBlock, 0.0f);   // SPEC-SWEEP TM-7
+        path->userIrDelay.prepare (path->convolution.getLatency());
+    }
 
     // mic-placement.md 5: 12 ms covers 200 cm of path at any rate.
     for (auto* path : { &pathA, &pathB })
@@ -236,7 +240,7 @@ void CabinetEngine::reset() noexcept
     pathA.resetFallback();
     pathB.resetFallback();
 
-    for (auto* path : { &pathA, &pathB }) path->convolution.reset();
+    for (auto* path : { &pathA, &pathB }) { path->convolution.reset(); path->userIrDelay.reset(); }
 
     std::fill (alignBuffer.begin(), alignBuffer.end(), 0.0);
     alignIndex = 0;
@@ -451,7 +455,7 @@ void CabinetEngine::processBlock (juce::AudioBuffer<float>& buffer) noexcept
     if (! enabled) enableWarmRemaining = 0;
     if (enabled && enabledMix.getCurrent() == 0.0 && enabledMix.getTarget() == 0.0 && enableWarmRemaining == 0)
     {
-        for (auto* path : { &pathA, &pathB }) path->convolution.reset();
+        for (auto* path : { &pathA, &pathB }) { path->convolution.reset(); path->userIrDelay.reset(); }
         // Keep delayed dry audible until the reset partition has real history.
         enableWarmRemaining = delaySamples + QualityProfile::kSwitchSettleSamples;
     }
@@ -481,11 +485,17 @@ void CabinetEngine::processBlock (juce::AudioBuffer<float>& buffer) noexcept
         b[i] = mono;
     }
 
-    // SPEC-SWEEP TM-7: what each mic hears, for a user IR that replaces it.
-    const bool haveInputCopy = numSamples <= (int) micInput.size();
+    // SPEC-SWEEP TM-7: what each mic hears, for a user IR that replaces it. The
+    // lines run with no slot engaged too, so engaging one starts on the audio
+    // playing now rather than on a gap or on what was last kept.
+    for (auto* path : { &pathA, &pathB })
+    {
+        const int micLatency = path->loaded.load() ? path->convolution.getLatency() : 0;
+        const int micLatencyFade = juce::jmax (1, (int) (0.010 * sr));
 
-    if (haveInputCopy)
-        std::copy (a, a + numSamples, micInput.begin());
+        for (int i = 0; i < numSamples; ++i)
+            path->userIrInput[(size_t) i] = (float) path->userIrDelay.processCrossfade ((double) a[i], micLatency, micLatencyFade);
+    }
 
     // ---- mic A ----------------------------------------------------------------
     {
@@ -502,8 +512,8 @@ void CabinetEngine::processBlock (juce::AudioBuffer<float>& buffer) noexcept
         }
 
         // SPEC-SWEEP TM-7: cabinet slot 1 in place of mic A's response.
-        if (userSlotA != nullptr && haveInputCopy && userSlotA->isEngaged())
-            userSlotA->processReplacing (micInput.data(), a, numSamples);
+        if (userSlotA != nullptr && userSlotA->isEngaged())
+            userSlotA->processReplacing (pathA.userIrInput.data(), a, numSamples);
     }
 
     // mic-placement.md 5 step 2: where the mic is, after its anchor response.
@@ -525,8 +535,8 @@ void CabinetEngine::processBlock (juce::AudioBuffer<float>& buffer) noexcept
         }
 
         // SPEC-SWEEP TM-7: cabinet slot 2 in place of mic B's response.
-        if (userSlotB != nullptr && haveInputCopy && userSlotB->isEngaged())
-            userSlotB->processReplacing (micInput.data(), b, numSamples);
+        if (userSlotB != nullptr && userSlotB->isEngaged())
+            userSlotB->processReplacing (pathB.userIrInput.data(), b, numSamples);
 
         pathB.stage->process (b, numSamples);
 

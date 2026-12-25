@@ -1426,6 +1426,10 @@ void ParameterBridge::cachePointers()
         }
     }
 
+    numAuditionValues = parameters.size();
+    auditionValues = std::make_unique<std::atomic<float>[]> ((size_t) numAuditionValues);
+    clearAuditionValues();
+
     // The audio thread's lookup table (see FastEntry).
     {
         size_t size = 1;
@@ -1582,10 +1586,39 @@ std::atomic<float>* ParameterBridge::raw (const char* id) const noexcept
     return nullptr;
 }
 
+float ParameterBridge::withAudition (int index, float base) const noexcept
+{
+    if (! auditioning.load (std::memory_order_relaxed) || ! juce::isPositiveAndBelow (index, numAuditionValues))
+        return base;
+
+    const float v = auditionValues[(size_t) index].load (std::memory_order_relaxed);
+    return std::isnan (v) ? base : v;
+}
+
+void ParameterBridge::setAuditionValue (const juce::String& id, float plain) noexcept
+{
+    const int index = parameterIndex (id);
+
+    if (! juce::isPositiveAndBelow (index, numAuditionValues))
+        return;
+
+    auditionValues[(size_t) index].store (plain, std::memory_order_relaxed);
+    auditioning.store (true, std::memory_order_relaxed);
+}
+
+void ParameterBridge::clearAuditionValues() noexcept
+{
+    auditioning.store (false, std::memory_order_relaxed);
+
+    for (int i = 0; i < numAuditionValues; ++i)
+        auditionValues[(size_t) i].store (std::numeric_limits<float>::quiet_NaN(), std::memory_order_relaxed);
+}
+
 float ParameterBridge::value (const char* id) const noexcept
 {
     const auto* e = find (id);
-    const float base = (e != nullptr && e->pointer != nullptr) ? e->pointer->load (std::memory_order_relaxed) : 0.0f;
+    const float base = (e != nullptr && e->pointer != nullptr)
+                         ? withAudition (e->index, e->pointer->load (std::memory_order_relaxed)) : 0.0f;
 
     if (modMatrix == nullptr || ! modMatrix->isActive())
         return base;
@@ -1613,14 +1646,15 @@ std::atomic<float>* ParameterBridge::raw (const juce::String& id) const noexcept
 
 float ParameterBridge::value (const juce::String& id) const noexcept
 {
-    const float base = baseValue (id);
+    const int index = parameterIndex (id);
+    const float base = withAudition (index, baseValue (id));
 
     // The common case is a preset with no modulation at all, and it costs one
     // relaxed atomic read to find that out.
     if (modMatrix == nullptr || ! modMatrix->isActive())
         return base;
 
-    return modMatrix->apply (parameterIndex (id), base);
+    return modMatrix->apply (index, base);
 }
 
 // ==== BEGIN FEAT-JAM params ====
@@ -1679,6 +1713,12 @@ JamSettings ParameterBridge::readJam() const noexcept
 // ==== END FEAT-JAM params ====
 
 //==============================================================================
+namespace
+{
+    /** The same few cents off on every load. */
+    constexpr juce::uint64 kRealismDetuneSeed = 0x9E3779B9ull;
+}
+
 void ParameterBridge::applyToEngine() noexcept
 {
     // ---- macros ---------------------------------------------------------------
@@ -1771,8 +1811,12 @@ void ParameterBridge::applyToEngine() noexcept
     }
 
     {
+        // CC 75 picks the bar up too, so it is on when the technique says so.
+        auto& tech = engine.getTechniqueEngine();
+        tech.setSlideGuitarMode (value (ParamIDs::slideGuitar) > 0.5f);
+
         SlideSettings slide;
-        slide.enabled          = value (ParamIDs::slideGuitar) > 0.5f;
+        slide.enabled          = tech.isSlideGuitarMode();
         slide.mode             = (SlideMode) juce::jlimit (0, (int) SlideMode::numModes - 1,
                                                            (int) value (ParamIDs::slideMode));
         slide.pressure         = value (ParamIDs::slidePressure);
@@ -1805,9 +1849,50 @@ void ParameterBridge::applyToEngine() noexcept
 
     pickups.setPiezoMicBlend (value (ParamIDs::piezoMicBlend));
 
+    const bool coilTap = value (ParamIDs::coilTap) > 0.5f;
+
     for (int slot = 0; slot < PickupEngine::kMaxPickups; ++slot)
     {
         pickups.setPickupVolume (slot, value (pickupVolumeIds[(size_t) slot].c_str()));
+        pickups.setCoilTapped (slot, coilTap);
+    }
+
+    // ---- set by the structural pass too, but no reason to run one ------------------
+    if (structuralInitialised)
+    {
+        auto moved = [] (float& last, float now) noexcept
+        {
+            const bool m = last != now;
+            last = now;
+            return m;
+        };
+
+        auto& tuning = engine.getTuningEngine();
+
+        if (moved (lastConcertA, value (ParamIDs::concertA)))
+            tuning.setConcertA (lastConcertA);
+
+        if (moved (lastIntonation, value (ParamIDs::intonationErr)))
+            for (int s = 0; s < engine.getNumStrings(); ++s)
+                tuning.setIntonationSlope (s, lastIntonation);
+
+        if (moved (lastRealismDetune, value (ParamIDs::realismDetune)))
+            tuning.randomiseRealismDetune (lastRealismDetune, kRealismDetuneSeed);
+
+        if (const bool drift = value (ParamIDs::tuningDrift) > 0.5f; drift != tuning.isDriftEnabled())
+            tuning.setDriftEnabled (drift);
+
+        if (const bool fretless = value (ParamIDs::fretless) > 0.5f; fretless != engine.isFretless())
+            engine.setFretless (fretless);
+
+        if (moved (lastSpeakerAge, value (ParamIDs::cabSpeakerAge)))
+        {
+            auto& cab = engine.getCabinetEngine();
+            auto a = cab.getConfigA(), b = cab.getConfigB();
+            a.speakerAge = b.speakerAge = lastSpeakerAge;
+            cab.setConfigA (a);
+            cab.setConfigB (b);
+        }
     }
 
     // ---- performance -------------------------------------------------------------
@@ -1830,6 +1915,8 @@ void ParameterBridge::applyToEngine() noexcept
             lastBendRange = bend;
         }
     }
+    // Strum speed and direction, humanise, vibrato rate and slide guitar are pushed
+    // every block; the interpreter keeps CC 75-79 until the parameter moves (SharedSetting).
     // strum-dynamics 1.1 source 4: live chords cross at the plugin-global
     // velocity, which strum_speed (ms per string) used to set.
     interp.setStrumSpeedMs (1000.0 / juce::jmax (1.0, (double) value (ParamIDs::strumCrossingSps)));
@@ -1848,7 +1935,7 @@ void ParameterBridge::applyToEngine() noexcept
 
     // SPEC-SWEEP (RE-5): one humanise source - the macro scales the rhythm
     // engine's (kit) feel too, 1 at the macro's default of 0.4.
-    engine.getRhythmEngine().setHumaniseScale (macroHumanize / 0.4);
+    engine.getRhythmEngine().setHumaniseScale (interp.getHumanisation().amount / 0.4);   // CC 79 included
 
     // ---- strum (strum-dynamics.md 7) --------------------------------------------
     {
@@ -1938,7 +2025,6 @@ void ParameterBridge::applyToEngine() noexcept
 
     auto& tech = engine.getTechniqueEngine();
     tech.setLegatoWindowMs (value (ParamIDs::legatoWindow));
-    tech.setSlideGuitarMode (value (ParamIDs::slideGuitar) > 0.5f);
 
     engine.setVibratoRate (value (ParamIDs::vibratoRate));
     engine.setVibratoDepthCents (value (ParamIDs::vibratoDepth));
@@ -1972,7 +2058,11 @@ void ParameterBridge::applyToEngine() noexcept
     auto& wham = engine.getWhammyEngine();
     wham.setRange (value (ParamIDs::whammyDown), value (ParamIDs::whammyUp));
     wham.setSpringAmount (value (ParamIDs::whammySprings));
-    wham.setTransposeLock ((int) value (ParamIDs::transposeLock));
+    engine.setWhammyKnob (value (ParamIDs::whammyPos));
+
+    const int transposeLock = juce::roundToInt (value (ParamIDs::transposeLock));
+    wham.setTransposeLock (transposeLock);
+    wham.setTransposeLockEnabled (transposeLock != 0);
 
     // ---- guitar circuit (volume-knob-interaction.md) ------------------------------
     {
@@ -1983,18 +2073,13 @@ void ParameterBridge::applyToEngine() noexcept
         // The Tone macro turns the guitar's own tone control as well as the amp.
         circuit.tone = juce::jlimit (0.0, 1.0, value (ParamIDs::guitarTone) * (0.45 + macroTone * 1.1));
 
-        // CW-16, character-wear.md 5: an aged volume pot's linearity error - a
-        // no-op when Character is off or the pot amount is zero.
-        circuit.volume = engine.getCharacterEngine().applyPotTaper (circuit.volume);
-
         circuit.volumePot = value (ParamIDs::circuitVolumePot);
         circuit.tonePot   = value (ParamIDs::circuitTonePot);
         circuit.toneCap   = value (ParamIDs::circuitToneCap) * 1.0e-9;
         circuit.taper     = (PotTaper) (int) value (ParamIDs::circuitPotTaper);
 
-        // CW-17, character-wear.md 5: tone-cap value drift, +/-5% by seed.
-        if (engine.getCharacterEngine().isEnabled())
-            circuit.toneCap *= engine.getCharacterEngine().getCapacitorDrift();
+        // The values as marked: getLiveCircuitComponents ages the pot and the
+        // cap (character-wear.md 5), once and by the character amount.
 
         circuit.bleed            = (TrebleBleed) (int) value (ParamIDs::circuitTrebleBleed);
         circuit.bleedResistance  = value (ParamIDs::circuitBleedR);
@@ -2559,21 +2644,76 @@ void ParameterBridge::handleAsyncUpdate()
 {
     const StructuralFade fade (structuralDepth, beforeStructuralChange, afterStructuralChange);
     const juce::ScopedLock sl (engineLock);
+    const LuthierEngine::ScopedAudioExclusion excluded (engine);
     applyStructural();
     structureGeneration.fetch_add (1, std::memory_order_acq_rel);
     structuralPending.store (false);
+
+    if (onStructureApplied != nullptr)
+        onStructureApplied();
 }
 
 void ParameterBridge::applyAllNow()
 {
     const StructuralFade fade (structuralDepth, beforeStructuralChange, afterStructuralChange);
     const juce::ScopedLock sl (engineLock);
+    const LuthierEngine::ScopedAudioExclusion excluded (engine);
     structuralInitialised = false;
+
+    // A preset, a reset or an undo: every knob is where it says, whatever CC 75-79 did.
+    engine.getMidiInterpreter().releaseControllerSettings();
+    engine.getTechniqueEngine().releaseControllerSettings();
+
     applyToEngine();
     cancelPendingUpdate();
     applyStructural();
     structureGeneration.fetch_add (1, std::memory_order_acq_rel);
     structuralPending.store (false);
+
+    if (onStructureApplied != nullptr)
+        onStructureApplied();
+}
+
+void ParameterBridge::applyOverGuitar()
+{
+    // A type picked but not loaded yet, or about to be written by a family
+    // switch, is a load of its own, and its pass does all of this. Reading the
+    // selections now would have it load the guitar just replaced.
+    if (edition::effectiveGuitarIndex ((int) value (ParamIDs::guitarType)) != (int) engine.getGuitarType())
+        return;
+
+    // The parts have just put the guitar in its own tuning. Nobody retuned it.
+    engine.getStabilityModel().beginStructuralApply();
+    applyToEngine();
+    applyStructural();
+    structuralPending.store (false);
+}
+
+void ParameterBridge::readBodyDimensions (BodyConfig& cfg) const noexcept
+{
+    cfg.scaleWidth = value (ParamIDs::bodyWidth);
+    cfg.scaleDepth = value (ParamIDs::bodyDepth);
+    cfg.topThicknessMm = value (ParamIDs::bodyTopThick);
+    cfg.soundHoleScale = value (ParamIDs::bodySoundhole);
+    cfg.age = value (ParamIDs::bodyAge);
+}
+
+void ParameterBridge::followBodyControls()
+{
+    // A structural pass on its way reads them all itself.
+    if (! structuralInitialised || structuralPending.load (std::memory_order_acquire))
+        return;
+
+    const auto now = engine.getBodyEngine().getStagedBodyConfig();
+    auto wanted = now;
+    readBodyDimensions (wanted);
+
+    auto moved = [] (double a, double b) { return std::abs (a - b) > 1.0e-3; };
+
+    if (moved (now.scaleWidth, wanted.scaleWidth) || moved (now.scaleDepth, wanted.scaleDepth)
+        || moved (now.topThicknessMm, wanted.topThicknessMm) || moved (now.soundHoleScale, wanted.soundHoleScale)
+        || moved (now.age, wanted.age))
+        engine.restageBody (wanted);
 }
 
 void ParameterBridge::applyStructural()
@@ -2591,17 +2731,23 @@ void ParameterBridge::applyStructural()
     {
         const auto type = (GuitarType) juce::jlimit (0, (int) GuitarType::NumTypes - 1, effectiveGuitar);
 
-        if (onLoadGuitarType != nullptr && onLoadGuitarType (type))
-            readStructuralValues();   // the guitar's parts are in the parameters now
-        else
+        // A new guitar's own tuning on the way to the player's is no retune.
+        engine.getStabilityModel().beginStructuralApply();
+
+        if (onLoadGuitarType == nullptr || ! onLoadGuitarType (type))
             engine.setGuitarType (type);
+
+        // The guitar's parts are in the parameters now, and what was being tried
+        // on the last one is not.
+        readStructuralValues();
     }
 
     engine.setTuningPreset ((TuningPreset) juce::jlimit (0, (int) TuningPreset::NumPresets - 1, lastTuning));
 
     engine.getTuningEngine().setTemperament (
         (Temperament) juce::jlimit (0, (int) Temperament::NumTemperaments - 1, lastTemperament));
-    engine.getTuningEngine().setConcertA (value (ParamIDs::concertA));
+    lastConcertA = value (ParamIDs::concertA);
+    engine.getTuningEngine().setConcertA (lastConcertA);
 
     /*  ambiguity-resolutions 4.5. The choice index is the fret, because entry 0
         is "Off" and entry n is "Fret n" - so no mapping table can drift out of
@@ -2609,10 +2755,13 @@ void ParameterBridge::applyStructural()
     engine.getTuningEngine().setCapoFret ((int) value (ParamIDs::capoFret));
     engine.getTuningEngine().setDriftEnabled (value (ParamIDs::tuningDrift) > 0.5f);
 
-    for (int s = 0; s < engine.getNumStrings(); ++s)
-        engine.getTuningEngine().setIntonationSlope (s, value (ParamIDs::intonationErr));
+    lastIntonation = value (ParamIDs::intonationErr);
 
-    engine.getTuningEngine().randomiseRealismDetune (value (ParamIDs::realismDetune), 0x9E3779B9ull);
+    for (int s = 0; s < engine.getNumStrings(); ++s)
+        engine.getTuningEngine().setIntonationSlope (s, lastIntonation);
+
+    lastRealismDetune = value (ParamIDs::realismDetune);
+    engine.getTuningEngine().randomiseRealismDetune (lastRealismDetune, kRealismDetuneSeed);
 
     engine.setStringMaterial ((StringMaterial) juce::jlimit (0, (int) StringMaterial::NumMaterials - 1, lastStringMaterial));
     engine.setStringGauge ((StringGauge) juce::jlimit (0, (int) StringGauge::NumGauges - 1, lastStringGauge));
@@ -2625,11 +2774,7 @@ void ParameterBridge::applyStructural()
         cfg.topWood = (Wood) juce::jlimit (0, (int) Wood::NumWoods - 1, lastTopWood);
         cfg.backWood = (Wood) juce::jlimit (0, (int) Wood::NumWoods - 1, lastBackWood);
         cfg.sideWood = cfg.backWood;
-        cfg.scaleWidth = value (ParamIDs::bodyWidth);
-        cfg.scaleDepth = value (ParamIDs::bodyDepth);
-        cfg.topThicknessMm = value (ParamIDs::bodyTopThick);
-        cfg.soundHoleScale = value (ParamIDs::bodySoundhole);
-        cfg.age = value (ParamIDs::bodyAge);
+        readBodyDimensions (cfg);
         engine.getBodyEngine().setBodyConfig (cfg);
         engine.rebuildBodyCoupling();   // body-coupling.md 3: one body, two views (REALISM-A)
 
@@ -2697,7 +2842,7 @@ void ParameterBridge::applyStructural()
         a.mic = (MicType) juce::jlimit (0, (int) MicType::NumMics - 1, lastMicType);
         a.position = (MicPosition) juce::jlimit (0, (int) MicPosition::NumPositions - 1, lastMicPos);
         a.distance = (MicDistance) juce::jlimit (0, (int) MicDistance::NumDistances - 1, lastMicDist);
-        a.speakerAge = value (ParamIDs::cabSpeakerAge);
+        a.speakerAge = lastSpeakerAge = value (ParamIDs::cabSpeakerAge);
         engine.getCabinetEngine().setConfigA (a);
 
         CabinetConfig b = a;

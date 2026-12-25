@@ -66,7 +66,7 @@ public:
 
     //==========================================================================
     void setMode (Mode m) noexcept;
-    Mode getMode() const noexcept { return mode; }
+    Mode getMode() const noexcept { return mode.load (std::memory_order_relaxed); }
 
     /** Rebuilds the modal bank from a body configuration. Safe to call from the
         message thread: the new bank is staged and swapped in on the audio thread. */
@@ -80,9 +80,14 @@ public:
         stageBodyConfig builds the bank on the message thread, commitStagedConfig
         adopts it on the audio thread with only a bounded copy and a try-lock. */
 
-    /** Message thread: builds and stages the modal bank for cfg without touching
-        the live config or active bank. Pairs with commitStagedConfig. */
+    /** Message thread: builds and stages cfg and its modal bank without touching
+        the live ones; the audio thread adopts both together at its next block, or
+        in commitStagedConfig. */
     void stageBodyConfig (const BodyConfig& cfg);
+
+    /** Message thread: the last configuration set or staged, which is where the
+        body is or is about to be. getBodyConfig() is the audio thread's. */
+    const BodyConfig& getStagedBodyConfig() const noexcept { return stagedConfig; }
 
     /** Audio thread: adopts cfg (a bounded POD copy) and swaps in the bank that
         stageBodyConfig already built - a try-lock and a fixed-size copy only, no
@@ -133,6 +138,9 @@ public:
     /** Latency the convolution path adds, in samples. Reported to the host. */
     int getLatencySamples() const noexcept;
 
+    /** The most that can be until the next prepare, whatever the mode. */
+    int getMaxLatencySamples() const noexcept { return convolution.getLatency(); }
+
     //==========================================================================
     /*  cpu-quality-modes 2.1 / 2.3: the level's IR variant and modal cap. The
         modes that run are the eight lowest-frequency ones plus the rest by
@@ -165,7 +173,10 @@ private:
     int maxBlock = 512;
     bool prepared = false;
 
-    Mode mode = Mode::Convolution;
+    // The message thread sets it while the engine is parked, and the audio thread reads it
+    // for the latency even then.
+    std::atomic<Mode> mode { Mode::Convolution };
+    static_assert (std::atomic<Mode>::is_always_lock_free);
     BodyConfig config;
 
     // --- convolution ---------------------------------------------------------
@@ -198,6 +209,7 @@ private:
 
     std::array<BodyMode, BodyModels::kMaxModes> stagedModes {};
     int stagedCount = 0;
+    BodyConfig stagedConfig;                  ///< what stagedModes was built from
     std::atomic<bool> stagedReady { false };
 
     std::vector<BodyMode> buildScratch;

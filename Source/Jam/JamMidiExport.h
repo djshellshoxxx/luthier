@@ -22,6 +22,7 @@ struct JamMidiExportOptions
     bool luthierProfile = false; ///< Generic is the default (9)
     int ticksPerQuarter = 960;
     int drumChannel = 10, bassChannel = 11;
+    bool keepPosition = false;   ///< tick 0 is ppq 0, not the first event's bar (tune merge)
 };
 
 class JamMidiExport

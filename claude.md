@@ -1,30 +1,35 @@
-# Interference VST specification workflow
+# Luthier
 
-Every Markdown file under `specs/` is part of the product specification,
-whether or not another file links to it. The master prompt defines
-precedence where specifications overlap.
+Physically modelled guitar instrument plugin: JUCE 8.0.10, C++17, CMake. VST3, CLAP,
+AU (macOS) and Standalone, in Free and Pro editions. Proprietary, Circuit Drift Labs.
 
-Before writing code:
-1. Run `rg --files specs -g '*.md'` to inventory all specifications.
-2. Read every file in that inventory.
-3. Create or update `docs/spec-coverage.md` with one row per actionable
-   requirement: ID, source file, implementation location, verification
-   method, and status.
-4. Resolve conflicting requirements using the documented precedence.
-   Record any unresolved conflict before implementing the affected part.
+Rules, build commands and the pedal/test recipes are in
+[CONTRIBUTING.md](CONTRIBUTING.md). Read it before the first edit. This page only
+points at things and lists what is easy to get wrong.
 
-During implementation:
-- Keep the coverage table current.
-- When a spec file is added or changed, read it and update coverage.
-- A GUI control, class, or passing build alone does not verify a requirement.
+## Where to look
 
-Before reporting the VST complete:
-1. Run `rg --files specs -g '*.md'` again.
-2. Account for every file and every actionable requirement in the
-   coverage table, including specs added during development.
-3. Run the relevant tests and verify audio behavior, GUI wiring,
-   routing, presets, exports, and release gates.
-4. Mark a requirement `verified` only with evidence. Mark anything
-   unfinished `pending` or `deferred` with a reason.
-5. Report the coverage results and remaining release blockers. Do not
-   claim commercial readiness while a required item is unverified.
+| Question | File |
+|---|---|
+| Current work, ownership, open gates | `docs/status/CONTINUATION.md` |
+| Known limits and platform qualification | `docs/KNOWN_ISSUES.md` |
+| What a feature must do | `spec/INDEX.md`, then the one spec for that feature |
+| Decisions already made | `spec/DECISIONS.md`, `spec/ambiguity-resolutions.md` |
+| Running and filtering tests | `docs/TESTING.md` |
+| Pedalboard | `docs/PEDALBOARD.md` |
+
+Specs and status files can lag. The code and the tests are the current truth.
+
+## Easy to get wrong
+
+- Host parameters are append-only: never reorder, rename or remove one.
+- Saved sessions and presets from released betas must keep loading.
+- Audio thread: no allocation, locks, I/O or logging, and nothing destroyed there.
+- Do not weaken a test, a threshold or a timing gate to get a pass.
+- The RC-5 looper stays unregistered until the owner approves it.
+- Trial length, entitlement and licensing are owner decisions.
+- Shipped text uses no third-party brand names (`Tools/trademark_scan.py`).
+- Files mix CRLF and LF on purpose. Run `scripts/fixeol.sh` before each commit.
+- A new user-facing string needs its key in `Localisation.cpp` and in
+  `Resources/i18n/en.json`, which must stay in sorted key order.
+- Say "not verified" for anything you did not run.

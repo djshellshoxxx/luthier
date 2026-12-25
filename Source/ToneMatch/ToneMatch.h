@@ -147,11 +147,13 @@ public:
     /*  SPEC-SWEEP TM-6 (tone-match 1): the body slot replaces the body model's
         response. `input` is what excites the body; `modelOutput` holds the
         model's response to it and is blended toward the IR's by the mix. Mono,
-        audio thread, never allocates; untouched when the slot is not engaged. */
+        audio thread, never allocates; untouched when the slot is not engaged.
+        The IR adds no delay: where the model's response has some, the caller
+        hands over an `input` that is late by as much. */
     void processReplacing (const float* input, float* modelOutput, int numSamples) noexcept;
 
-    /** The latency the convolution reports. Matches the built-in cabinet's, per
-        tone-match 0.4. */
+    /** The latency the convolution adds: none. The built-in responses' (tone-match
+        0.4) is matched by the caller; see processReplacing. */
     int getLatencySamples() const noexcept;
 
     //==========================================================================

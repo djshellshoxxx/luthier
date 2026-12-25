@@ -1,5 +1,6 @@
 #include "RhythmEngine.h"
 #include "MutedThump.h"   // REALISM-B: string-interaction.md 6
+#include "../Support/BoundedMidi.h"
 
 #include <algorithm>   // std::sort / std::min: GCC does not pull it in transitively (PR #2)
 
@@ -168,7 +169,7 @@ void RhythmEngine::handleMidi (const juce::MidiBuffer& midi, int64_t blockStartS
 {
     for (const auto metadata : midi)
     {
-        const auto message = metadata.getMessage();
+        const auto message = BoundedMidi::inspect (metadata);
         const int64_t when = blockStartSample + metadata.samplePosition;
 
         if (message.isNoteOn())
@@ -560,13 +561,13 @@ void RhythmEngine::scheduleStrum (const StrumStep& step, double sourceSps, int s
 
     const int strokes = (step.type == StrumType::rasgueado) ? 4 : 1;
     std::array<StrumStrike, kMaxStrings> strikes {};
+    double strokeOffsetMs = 0.0;
 
     for (int stroke = 0; stroke < strokes; ++stroke)
     {
-        // Flamenco: four sequential up-strums, 10-20 ms apart.
-        const double strokeOffsetMs = (step.type == StrumType::rasgueado)
-                                        ? (double) stroke * (10.0 + rng.nextDouble() * 10.0)
-                                        : 0.0;
+        // Flamenco: four sequential up-strums, each 10-20 ms after the last.
+        if (stroke > 0)
+            strokeOffsetMs += 10.0 + rng.nextDouble() * 10.0;
 
         StrumRequest request;
         request.strings = participating.data();

@@ -128,10 +128,11 @@ void LuthierEngine::playTapEvent (const TapEvent& e) noexcept
 
         // 2: tap-on. The string now sounds from the tap fret to the bridge,
         // struck by the finger's own momentum.
+        clearBorrowed (s);
         str.setDamping (StringEngine::Damping::Open, 1.0);
         str.setHarmonicRestriction (0);
         str.setGlideTime (0.002);
-        str.snapToFrequency (tuning.computeFrequency (s, e.fret, midi.getStringBendCents (s)));
+        str.snapToFrequency (tuning.computeFrequency (s, e.fret, onsetBendCents (s)));
 
         Excitation::Params p;
         p.material = pickMaterial;
@@ -153,6 +154,7 @@ void LuthierEngine::playTapEvent (const TapEvent& e) noexcept
     {
         // Nothing fretted and no flick: the finger lifts and the string stops.
         str.release (false);
+        ownDampingChanged (s);
         return;
     }
 
@@ -161,7 +163,7 @@ void LuthierEngine::playTapEvent (const TapEvent& e) noexcept
 
     str.setGlideTime (0.002);
     str.setTargetFrequency (tuning.computeFrequency (s, layer.tap.soundingFret (s, e.revealFret),
-                                                     midi.getStringBendCents (s)));
+                                                     onsetBendCents (s)));
 
     // 2: a pull-off flicks the string as the finger leaves it.
     if (e.strength > 0.0)
@@ -256,6 +258,11 @@ double LuthierEngine::techniqueBendCents (int s, double interpreterBend) noexcep
     const double hz = tuning.computeFrequency (s, techniqueFret (s), 0.0);
     const double base = 6900.0 + 1200.0 * std::log2 (juce::jmax (1.0, hz) / 440.0);
     return techniqueLayer.bend.centsFor (s, base, techniqueLayer.controls);
+}
+
+double LuthierEngine::onsetBendCents (int s) noexcept
+{
+    return techniqueBendCents (s, midi.getStringBendCents (s)) + whammy.getCentOffset (s);
 }
 
 } // namespace luthier

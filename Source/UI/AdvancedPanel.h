@@ -76,6 +76,12 @@ public:
     void resized() override;
     void visibleAreaChanged (const juce::Rectangle<int>& newVisibleArea) override;
 
+    /*  The viewport is a Tab stop (Up and Down scroll it), so it shows the
+        focus ring; not for a click on empty space, which also focuses it. */
+    void focusGained (FocusChangeType cause) override;
+    void focusLost (FocusChangeType cause) override;
+    void paintOverChildren (juce::Graphics&) override;
+
     /** Content that grows or shrinks without a scroll (a workspace tab
         switching, a group unfolding) moves the bottom hint too. */
     void viewedComponentChanged (juce::Component* newComponent) override;
@@ -92,6 +98,8 @@ private:
     juce::ScrollBar* createScrollBarComponent (bool isVertical) override;
 
     void updateHints();
+
+    bool ringWanted = false;
 
     /*  Watches the viewed component's size. A member, not a second base:
         juce::Viewport is already (privately) a ComponentListener, so deriving
@@ -415,6 +423,7 @@ private:
 
     std::unique_ptr<LuthierChoice> bridgeType;
     std::unique_ptr<LuthierKnob> whammyPos, whammyDown, whammyUp, whammySprings, transposeLock;
+    std::unique_ptr<juce::ParameterAttachment> bridgeFollower;   // after the knobs it enables
 
     std::unique_ptr<PedalRack> preRack, postRack;
     std::unique_ptr<LuthierKnob> fxSaturation;   // FEAT-SAT

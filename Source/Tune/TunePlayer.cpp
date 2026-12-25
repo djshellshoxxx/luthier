@@ -1,6 +1,7 @@
 #include "TunePlayer.h"
 
 #include <cmath>
+#include <utility>
 
 namespace luthier
 {
@@ -602,6 +603,7 @@ void TunePlayer::renderBlock (int numSamples, const HostInfo& host,
     // A miss only means timelines are not exchanged this block.
     const juce::SpinLock::ScopedTryLockType sl (timelineLock);
     const bool canSwap = sl.isLocked();
+    const bool resend = std::exchange (heldNotesDropped, false);
 
     // --- commands --------------------------------------------------------------------
     if (pendingRewind.exchange (false, std::memory_order_relaxed))
@@ -763,6 +765,14 @@ void TunePlayer::renderBlock (int numSamples, const HostInfo& host,
         from = clockPosition();
         to = clockBase + (double) (clockSamples + numSamples) / clockSamplesPerQuarter;
         blockSamplesPerQuarter = clockSamplesPerQuarter;
+    }
+
+    // A chase already waiting (a count-in, a seek) starts what is due there.
+    if (resend && ! chasePending)
+    {
+        releaseAll (0, toEngine, toMidiOut);
+        chasePending = true;
+        chaseAt = from;
     }
 
     blockFrom = from;

@@ -31,9 +31,11 @@ namespace luthier
 struct ControllerRtSettings
 {
     ControllerMode mode = ControllerMode::standard;
+    bool mpeEnabled = false;   // the mode's, unless a restored session had the switch set otherwise
     std::array<int, kMaxStrings> channelForString {};
     std::array<double, kMaxStrings> stringBendSemis {};
     double bendSemis = 2.0;
+    double masterBendSemis = 2.0;   // the MPE zone's own wheel
     std::array<MidiTarget, 128> ccMap {};
     double pitchDeadZoneCents = 0.0;
     double minimumNoteDurationMs = 0.0;
@@ -60,8 +62,20 @@ public:
     //==========================================================================
     // Message thread
 
-    /** Publishes @p profile for the audio thread and remembers its id. */
+    /** Publishes @p profile for the audio thread and remembers it. */
     void setProfile (const ControllerProfile& profile);
+
+    /** Remembers @p profile but publishes @p rt: a restored session's parameters
+        and CC map can differ from what the profile says. */
+    void setProfile (const ControllerProfile& profile, const ControllerRtSettings& rt);
+
+    /** The latency, dead zone and minimum note of @p edited, taken into the
+        profile in use (all of @p edited when none was chosen). Nothing is
+        published, which would replace the bend range and the CC map too. */
+    void setCalibration (const ControllerProfile& edited);
+
+    /** The profile last set, edits included; no id when none was chosen. */
+    ControllerProfile getProfile() const;
 
     /** The id of the profile last set, or empty (none chosen: Generic MIDI). */
     juce::String getProfileId() const;
@@ -85,13 +99,17 @@ public:
 
 private:
     mutable juce::CriticalSection writeLock;
-    juce::String profileId;
+    ControllerProfile profileInUse;
 
     TripleBuffer<ControllerRtSettings> settings;
     std::atomic<juce::uint32> publishedGeneration { 0 };
     juce::uint32 appliedGeneration = 0;
 
     std::atomic<double> latencyMs { 0.0 };
+
+    // Calibrated after `settings` was published but before it was applied, these
+    // are the newer values.
+    std::atomic<double> deadZoneCents { 0.0 }, minimumNoteMs { 0.0 };
     std::atomic<bool> compensate { true };
 };
 

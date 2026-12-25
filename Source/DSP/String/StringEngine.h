@@ -117,8 +117,13 @@ public:
     double getCurrentDelaySamples() const noexcept { return smoothedDelay.getCurrent(); }
 
     /** How fast the delay length may glide, in seconds. Short for vibrato,
-        longer for a lazy slide. */
+        longer for a lazy slide. Ends a slide in progress. */
     void setGlideTime (double seconds) noexcept;
+
+    /** A finger slide: the delay length ramps from where it is to its target,
+        wherever a bend or vibrato moves that meanwhile, in exactly `seconds`.
+        The ordinary 2 ms smoothing takes over when it lands. */
+    void startSlide (double seconds) noexcept;
 
     //==========================================================================
     /** Excites the string. Triggers voice-stealing if it is already ringing loudly
@@ -170,6 +175,22 @@ public:
     void setDamping (Damping d, double amount = 1.0) noexcept;
     Damping getDamping() const noexcept { return damping; }
     double getDampingAmount() const noexcept { return dampingAmount; }
+
+    /** The player's own mute (engine spec 5.6): the string is held choked whatever
+        damping its notes ask for, until it is let go. Outlives reset() and prepare(). */
+    void setUserMuted (bool shouldBeMuted) noexcept;
+    bool isUserMuted() const noexcept { return userMuted; }
+
+    /** What the loop runs at: the note's damping, or the mute if that is firmer. */
+    Damping getDampingInForce() const noexcept
+    {
+        return userMuted && getT60For (Damping::Choked, 1.0) < getT60For (damping, dampingAmount) ? Damping::Choked : damping;
+    }
+
+    /** The T60 a damping gives this string at its present pitch, in force or
+        not: which of two hands on it is the firmer. The attack's fast stage
+        (sustain-and-decay.md 3) is left out. */
+    double getT60For (Damping d, double amount) const noexcept;
 
     /** fingerstyle-attack.md 2: this note's bridge drive, as a multiplier on
         Physical::couplingSend (a rest stroke drives the top 1.3x). */
@@ -341,6 +362,7 @@ private:
     void updateLoopCoefficients() noexcept;
     void updateDispersion() noexcept;
     double filterDelayCompensation() const noexcept;
+    double nextDelay() noexcept;
 
     static constexpr int kMaxDispersionStages = 12;
 
@@ -382,6 +404,7 @@ private:
     double    loopGain = 0.99;
     double    loopCutoffHz = 5000.0;
     double    loopFilterPole = 0.5;
+    double    loopFilterDelay = 1.0;   ///< phase delay at the fundamental, samples
     double    lastCoefficientHz = 0.0;
     bool      needsLoopUpdate = true;
 
@@ -392,9 +415,11 @@ private:
     double targetHz = 110.0;
     ExpSmoother smoothedDelay;
     double glideSeconds = 0.002;
+    int slideSamplesLeft = 0;
 
     // --- articulation state -------------------------------------------------
     Damping damping = Damping::Open;
+    bool userMuted = false;
 
     // touch() (MODEL-GAPS): a hand laid on the string, applied to what is in the loop.
     double touchGain = 1.0, touchDepthGain = 1.0, touchCoeff = 0.0;
@@ -453,6 +478,7 @@ private:
     int     stealTotal = 64;
     bool    stealPending = false;
     double  stealGain = 1.0;
+    double  readDelay = 2.0;    ///< where the loop was last read
     Excitation::Params pendingParams {};
 
     bool    sounded = false;

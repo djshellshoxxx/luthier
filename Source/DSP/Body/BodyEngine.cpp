@@ -94,10 +94,10 @@ void BodyEngine::reset() noexcept
 //==============================================================================
 void BodyEngine::setMode (Mode m) noexcept
 {
-    if (m == mode)
+    if (m == getMode())
         return;
 
-    mode = m;
+    mode.store (m, std::memory_order_relaxed);
 
     for (auto& r : resonators)
         r.reset();
@@ -159,6 +159,7 @@ void BodyEngine::rebuildModalBank (const BodyConfig& cfg)
     const juce::ScopedLock sl (rebuildLock);
 
     BodyModels::buildModes (cfg, buildScratch);
+    stagedConfig = cfg;
 
     stagedCount = juce::jmin ((int) buildScratch.size(), BodyModels::kMaxModes);
 
@@ -212,6 +213,7 @@ void BodyEngine::applyStagedBank() noexcept
         return;
     }
 
+    config = stagedConfig;
     numActiveModes = stagedCount;
 
     for (int i = 0; i < numActiveModes; ++i)
@@ -368,7 +370,9 @@ void BodyEngine::loadImpulseResponse (const float* samples, int numSamples, doub
 
 int BodyEngine::getLatencySamples() const noexcept
 {
-    if (mode == Mode::Convolution || mode == Mode::Hybrid)
+    const auto now = getMode();
+
+    if (now == Mode::Convolution || now == Mode::Hybrid)
         return convolution.getLatency();
 
     return 0;
@@ -382,11 +386,12 @@ void BodyEngine::processBlock (juce::dsp::AudioBlock<float>& block) noexcept
 
     const int numSamples = (int) block.getNumSamples();
     const int numChannels = (int) block.getNumChannels();
+    const auto now = getMode();   // one for the block
 
     if (numSamples <= 0 || numChannels <= 0)
         return;
 
-    if (mode == Mode::Bypassed)
+    if (now == Mode::Bypassed)
     {
         // Still apply the output trim so toggling the experimental "no body"
         // switch is not also a level jump.
@@ -411,16 +416,16 @@ void BodyEngine::processBlock (juce::dsp::AudioBlock<float>& block) noexcept
     auto wetSub = wet.getSubBlock (0, (size_t) numSamples);
 
     // ---- convolution path ---------------------------------------------------
-    if (mode == Mode::Convolution || mode == Mode::Hybrid)
+    if (now == Mode::Convolution || now == Mode::Hybrid)
     {
         if (irLoaded.load()) convolution.process (wetSub);
     }
 
     // ---- modal path ----------------------------------------------------------
-    if (mode == Mode::Modal || mode == Mode::Hybrid)
+    if (now == Mode::Modal || now == Mode::Hybrid)
     {
-        const double modalMix = (mode == Mode::Hybrid) ? 0.5 : 1.0;
-        const double dryPass = (mode == Mode::Hybrid) ? 0.5 : 0.0;
+        const double modalMix = (now == Mode::Hybrid) ? 0.5 : 1.0;
+        const double dryPass = (now == Mode::Hybrid) ? 0.5 : 0.0;
 
         for (int ch = 0; ch < numChannels; ++ch)
         {
@@ -428,7 +433,7 @@ void BodyEngine::processBlock (juce::dsp::AudioBlock<float>& block) noexcept
 
             for (int i = 0; i < numSamples; ++i)
             {
-                const double in = (mode == Mode::Hybrid) ? (double) data[i]
+                const double in = (now == Mode::Hybrid) ? (double) data[i]
                                                          : (double) block.getSample (ch, i);
 
                 const double sum = runModes (in, i);
@@ -468,7 +473,7 @@ void BodyEngine::processMono (double* samples, int numSamples) noexcept
     applyStagedBank();
     applyRuntimeScaling (false);
 
-    if (samples == nullptr || numSamples <= 0 || mode == Mode::Bypassed)
+    if (samples == nullptr || numSamples <= 0 || getMode() == Mode::Bypassed)
         return;
 
     // The offline/test path uses the modal bank, which needs no FFT partitioning

@@ -138,8 +138,10 @@ void CouplingMatrix::updateUnisonScale (int i) noexcept
         if (j != i && frequencies[(size_t) i] > 0.0 && frequencies[(size_t) j] > 0.0)
         {
             const double cents = std::abs (1200.0 * std::log2 (frequencies[(size_t) i] / frequencies[(size_t) j]));
-            const double t = juce::jlimit (0.0, 1.0, cents / kUnisonCents);
-            scale = kUnisonFloor + (1.0 - kUnisonFloor) * t * t;
+            const bool octave = cents > 600.0;
+            const double floor = octave ? kOctaveFloor : kUnisonFloor;
+            const double t = juce::jlimit (0.0, 1.0, (octave ? std::abs (cents - 1200.0) : cents) / kUnisonCents);
+            scale = floor + (1.0 - floor) * t * t;
         }
 
         unisonScale[(size_t) i][(size_t) j] = scale;

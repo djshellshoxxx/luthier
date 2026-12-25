@@ -66,20 +66,31 @@ void LuthierEngine::resetRealismB() noexcept
 //==============================================================================
 // Borrowed damping: another string's hand lying on this one.
 
-void LuthierEngine::borrowDamping (int s, StringEngine::Damping d, double amount) noexcept
+void LuthierEngine::rememberOwnDamping (int s) noexcept
 {
     auto& b = borrowed[(size_t) s];
+    const auto& str = strings[(size_t) s];
+
+    b.held = true;
+    b.prior = str.getDamping();
+
+    // A release still ramping in (sustain-and-decay.md 5.1) will be a whole
+    // one by the time it is given back.
+    b.priorAmount = b.prior == StringEngine::Damping::Released ? 1.0 : str.getDampingAmount();
+}
+
+void LuthierEngine::borrowDamping (int s, StringEngine::Damping d, double amount) noexcept
+{
     auto& str = strings[(size_t) s];
 
-    if (! b.held)
-    {
-        b.held = true;
-        b.prior = str.getDamping();
-        b.priorAmount = str.getDampingAmount();
-    }
+    if (! borrowed[(size_t) s].held)
+        rememberOwnDamping (s);
 
-    // Two hands on one string: the firmer one is what the string feels.
-    if (str.getDamping() == d && str.getDampingAmount() >= amount)
+    // Two hands on one string: the firmer one, the one that stops it sooner,
+    // is what the string feels.
+    const auto now = str.getDamping();
+
+    if (str.getT60For (d, amount) >= str.getT60For (now, now == StringEngine::Damping::Released ? 1.0 : str.getDampingAmount()))
         return;
 
     str.setDamping (d, amount);
@@ -92,7 +103,10 @@ void LuthierEngine::releaseBorrowIfFree (int s) noexcept
     if (! b.held || b.adjacentSources != 0 || b.restFrom >= 0 || b.palm)
         return;
 
-    strings[(size_t) s].setDamping (b.prior, b.priorAmount);
+    // (A release still ramping in is left to finish.)
+    if (b.prior != StringEngine::Damping::Released || strings[(size_t) s].getDamping() != StringEngine::Damping::Released)
+        strings[(size_t) s].setDamping (b.prior, b.priorAmount);
+
     b = BorrowedDamping {};
 }
 
@@ -229,10 +243,18 @@ void LuthierEngine::updatePalmSpread() noexcept
                                                           : 0.0),
                                              std::memory_order_relaxed);
 
-        if (P > 0.05 && w > 0.0 && ! struck)
-        {
-            const auto d = strings[(size_t) s].getDamping();
+        // The palm only ever adds damping. A released string has mostly stopped
+        // sooner than a palm would stop it, so it keeps its own.
+        const auto d = strings[(size_t) s].getDamping();
+        const auto own = b.held ? b.prior : d;
+        const double ownAmount = own == StringEngine::Damping::Released ? 1.0
+                               : b.held ? b.priorAmount : strings[(size_t) s].getDampingAmount();
+        const bool covered = P > 0.05 && w > 0.0
+                             && strings[(size_t) s].getT60For (StringEngine::Damping::PalmMute, P * w)
+                                  < strings[(size_t) s].getT60For (own, ownAmount);
 
+        if (covered && ! struck)
+        {
             // Only a string ringing free or released is covered; a choke, a
             // silence or a chuck is already stronger than a palm.
             if (b.palm || d == StringEngine::Damping::Open || d == StringEngine::Damping::Released)
@@ -240,11 +262,7 @@ void LuthierEngine::updatePalmSpread() noexcept
                 if (! b.palm || std::abs (strings[(size_t) s].getDampingAmount() - P * w) > 1.0e-6)
                 {
                     if (! b.held)
-                    {
-                        b.held = true;
-                        b.prior = d;
-                        b.priorAmount = strings[(size_t) s].getDampingAmount();
-                    }
+                        rememberOwnDamping (s);
 
                     strings[(size_t) s].setDamping (StringEngine::Damping::PalmMute, P * w);
                 }
@@ -252,7 +270,7 @@ void LuthierEngine::updatePalmSpread() noexcept
                 b.palm = true;
             }
         }
-        else if (b.palm && (P <= 0.05 || w <= 0.0))
+        else if (b.palm && ! covered)
         {
             // The palm lifts: back to the state it had (5).
             b.palm = false;
@@ -264,10 +282,10 @@ void LuthierEngine::updatePalmSpread() noexcept
 }
 
 //==============================================================================
-// string-interaction.md 4: release stagger. Returns how many note-offs it
-// staggered; `due` holds every note-off's absolute sample.
+// string-interaction.md 4: release stagger. `due` holds every note-off's
+// absolute sample.
 
-int LuthierEngine::stageNoteOffs (const PlayEventQueue& queue, std::array<int64_t, PlayEventQueue::kCapacity>& due) noexcept
+void LuthierEngine::stageNoteOffs (const PlayEventQueue& queue, std::array<int64_t, PlayEventQueue::kCapacity>& due) noexcept
 {
     const int count = queue.getNumNoteOffs();
 
@@ -275,11 +293,10 @@ int LuthierEngine::stageNoteOffs (const PlayEventQueue& queue, std::array<int64_
         due[(size_t) i] = samplePosition + queue.getNoteOff (i).sampleOffset;
 
     if (interaction.releaseStaggerMs <= 0.0 || count < 2)
-        return 0;
+        return;
 
     const int64_t window = (int64_t) std::ceil (0.003 * sr);
     std::array<bool, PlayEventQueue::kCapacity> grouped {};
-    int staggered = 0;
 
     for (int i = 0; i < count; ++i)
     {
@@ -331,11 +348,8 @@ int LuthierEngine::stageNoteOffs (const PlayEventQueue& queue, std::array<int64_
 
             due[(size_t) j] += (int64_t) std::round (delayMs * 0.001 * sr);
             grouped[(size_t) j] = true;
-            ++staggered;
         }
     }
-
-    return staggered;
 }
 
 //==============================================================================

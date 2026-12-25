@@ -242,6 +242,9 @@ public:
 
     juce::PopupMenu::Options getOptionsForComboBoxPopupMenu (juce::ComboBox&, juce::Label&) override;
 
+    /** The ring every control draws while it has the keyboard; nothing otherwise. */
+    static void drawKeyboardFocusRing (juce::Graphics&, juce::Component&);
+
     /** A chevron for the scrollbar buttons and the overflow hints.
         `direction` is 0 up, 1 right, 2 down, 3 left, as ScrollBar numbers
         its buttons. */

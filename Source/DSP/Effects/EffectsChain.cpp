@@ -280,7 +280,7 @@ int EffectsChain::getLatencySamples() const noexcept
     const ReadScope reader (*this);
     int total = 0;
     for (const auto& slot : slots)
-        if (auto* pedal = slot.live.load(); pedal != nullptr && ! slot.bypassed.load())
+        if (auto* pedal = slot.live.load())   // bypassed too (PB-07): its dry path is as late
             total += pedal->getLatencySamples();
     return total;
 }

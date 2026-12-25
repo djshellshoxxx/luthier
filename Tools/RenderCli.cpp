@@ -211,9 +211,53 @@ bool parseArguments (int argc, char* argv[], Options& options)
         return {};
     };
 
+    constexpr double kMinTempo = 20.0, kMaxTempo = 300.0;
+
+    // The whole token as a finite number, or nothing.
+    auto parseNumber = [] (const juce::String& text, double& value)
+    {
+        const auto* start = text.toRawUTF8();
+        char* end = nullptr;
+        const double parsed = std::strtod (start, &end);
+
+        if (end == start || *end != 0 || ! std::isfinite (parsed))
+            return false;
+
+        value = parsed;
+        return true;
+    };
+
     for (int i = 1; i < argc; ++i)
     {
         const juce::String arg (argv[i]);
+
+        if (i + 1 >= argc && juce::StringArray { "--midi", "--preset", "--preset-file", "--guitar", "--audition",
+                                                 "--rate", "--depth", "--tail", "--tempo", "--calibrate-factory",
+                                                 "--export-riffs", "--profile", "--render-previews",
+                                                 "--write-rhythm-resources", "--convert", "--convert-batch",
+                                                 "--to", "--inspect", "--validate", "--transpose",
+                                                 "--retune" }.contains (arg))
+        {
+            std::cerr << arg << " needs a value." << std::endl;
+            return false;
+        }
+
+        if (arg == "--rate" || arg == "--depth" || arg == "--tail" || arg == "--tempo" || arg == "--transpose")
+        {
+            double number = 0.0;
+
+            if (! parseNumber (argv[i + 1], number))
+            {
+                std::cerr << arg << " needs a number, not \"" << argv[i + 1] << "\"." << std::endl;
+                return false;
+            }
+
+            if (arg == "--tempo" && (number < kMinTempo || number > kMaxTempo))
+            {
+                std::cerr << "--tempo goes from " << kMinTempo << " to " << kMaxTempo << " bpm, not " << number << "." << std::endl;
+                return false;
+            }
+        }
 
         if (arg == "--help" || arg == "-h")            options.showHelp = true;
         else if (arg == "--midi")                      options.midiFile = juce::File::getCurrentWorkingDirectory().getChildFile (next (i));
@@ -258,9 +302,10 @@ bool parseArguments (int argc, char* argv[], Options& options)
         {
             options.normalise = true;
 
-            // An optional numeric argument.
-            if (i + 1 < argc && ! juce::String (argv[i + 1]).startsWith ("-"))
-                options.normaliseDb = next (i).getDoubleValue();
+            // An optional numeric argument; targets are negative, so a leading
+            // '-' alone does not make it an option.
+            if (i + 1 < argc && parseNumber (argv[i + 1], options.normaliseDb))
+                ++i;
         }
         else
         {
@@ -578,8 +623,11 @@ int render (RenderHost& host, const Options& options, const juce::MidiMessageSeq
     const int blockSize = 512;
     const double sr = juce::jlimit (8000.0, 192000.0, options.sampleRate);
 
+    // Synced delays, LFOs and the rhythm run on it, from the first block.
+    host.engine.setTempoBpm (options.tempo);
     host.setPlayConfigDetails (0, 2, sr, blockSize);
     host.prepareToPlay (sr, blockSize);
+    host.engine.setTempoBpm (options.tempo);
 
     const double musicSeconds = juce::jmax (0.25, sequence.getEndTime());
     const double totalSeconds = musicSeconds + juce::jlimit (0.0, 30.0, options.tailSeconds);
@@ -947,10 +995,19 @@ struct ConvertResult
 };
 
 /** cli-tools 2/3: one file, imported, modified and written. Never throws. */
-ConvertResult convertOne (const juce::File& in, NotationFormat target, const juce::File& outFile,
-                          const Modifiers& mods, bool noClobber)
+ConvertResult convertOne (const juce::File& in, NotationFormat target, juce::File outFile,
+                          const Modifiers& mods, bool noClobber, const juce::Array<juce::File>& keep)
 {
     ConvertResult r;
+
+    // Never over a file this run reads or has already written.
+    const auto wanted = outFile;
+
+    for (int n = 1; keep.contains (outFile); ++n)
+        outFile = wanted.getSiblingFile (wanted.getFileNameWithoutExtension()
+                                           + (n == 1 ? juce::String (" (converted)")
+                                                     : " (converted " + juce::String (n) + ")")
+                                           + wanted.getFileExtension());
 
     if (! in.existsAsFile())                      { r.reason = "no such file"; return r; }
     if (! NotationImporter::canRead (in))         { r.reason = "unsupported format (" + in.getFileExtension() + ")"; return r; }
@@ -1036,11 +1093,8 @@ int runConvert (const Options& options)
 
     if (options.outputFile == juce::File())
     {
-        // Beside the input, new extension; never clobber the source with itself.
+        // Beside the input, new extension (convertOne keeps off the source).
         outFile = in.getParentDirectory().getChildFile (in.getFileNameWithoutExtension() + ext);
-
-        if (outFile == in)
-            outFile = in.getParentDirectory().getChildFile (in.getFileNameWithoutExtension() + " (converted)" + ext);
     }
     else if (options.outputEndsInSeparator || options.outputFile.isDirectory()
              || (! options.outputFile.existsAsFile() && options.outputFile.getFileExtension().isEmpty()))
@@ -1053,7 +1107,7 @@ int runConvert (const Options& options)
         outFile = options.outputFile;
     }
 
-    const auto r = convertOne (in, target, outFile, mods, options.noClobber);
+    const auto r = convertOne (in, target, outFile, mods, options.noClobber, { in });
 
     if (r.ok)
     {
@@ -1102,15 +1156,18 @@ int runConvertBatch (const Options& options)
     const auto ext = outputExtensionFor (target);
     int ok = 0, skipped = 0;
 
+    auto keep = inputs;   // and each output as it is written
+
     for (const auto& in : inputs)
     {
-        const auto outFile = options.outputFile.getChildFile (in.getFileNameWithoutExtension() + ext);
-        const auto r = convertOne (in, target, outFile, mods, options.noClobber);
+        const auto wanted = options.outputFile.getChildFile (in.getFileNameWithoutExtension() + ext);
+        const auto r = convertOne (in, target, wanted, mods, options.noClobber, keep);
 
         if (r.ok)
         {
             ++ok;
-            std::cout << "OK   " << in.getFileName() << " -> " << outFile.getFileName();
+            keep.add (r.out);
+            std::cout << "OK   " << in.getFileName() << " -> " << r.out.getFileName();
             if (r.clamped > 0) std::cout << " (" << r.clamped << " clamped)";
             std::cout << std::endl;
         }

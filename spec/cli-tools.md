@@ -68,6 +68,8 @@ luthier-render --convert <in> --to <format> [--out <dir-or-file>] [modifiers]
   - a new extensionless path uses the historical directory shorthand.
   - a file path → written there verbatim (its extension does not override
     `--to`).
+- An output that would be the input itself gets the ` (converted)` suffix
+  instead, however `--out` was given.
 - Prints one status line: `OK <in> -> <out>` or `skip <in> (<reason>)`.
 - Exit code: `0` on success, `1` on failure.
 
@@ -86,6 +88,8 @@ luthier-render --convert-batch <dir-or-glob> --to <format> --out <dir> [modifier
   is mirrored flat into it by basename: `<out>/<basename>.<ext>`. (Flat mirror,
   not a tree — a batch is a pack of files, and basename collisions across
   subfolders are not a batch's job to resolve.)
+- A batch never writes over one of its inputs or over an output it has already
+  written: such a name gets ` (converted)`, then ` (converted 2)`, and so on.
 - Each input yields one status line:
   - `OK   <name> -> <out-name>`
   - `skip <name> (<reason>)` — unreadable extension, parse failure, empty, or
@@ -180,8 +184,10 @@ because the tool was not built for this revision of the document.
 ### 7.1 General behaviour
 
 - A flag that takes a value reads the next argument. If the flag is the last
-  argument, the value is empty and no error is reported by the parser; the later
-  checks then fail or misbehave according to the flag (not specified further).
+  argument, the tool prints `<flag> needs a value.` and exits `1`. (`--normalise`
+  takes an optional value and is not affected.)
+- `--rate`, `--depth`, `--tail`, `--tempo` and `--transpose` take a number; anything
+  else prints an error and exits `1`.
 - A path value is resolved against the current working directory.
 - An argument the parser does not know prints `Unknown option: <arg>` to standard
   error and the tool exits `1`. (A positional argument is also an unknown option.)
@@ -199,13 +205,13 @@ because the tool was not built for this revision of the document.
 | `--rate <hz>` | number | 48000 | Output sample rate. Clamped to 8000..192000. |
 | `--depth <bits>` | integer | 24 | Output bit depth. Passed to the audio file writer; a depth the format cannot write prints `That format does not support <n>-bit.` and exits `1`. For `.flac`, a value above 24 is lowered to 24. |
 | `--tail <seconds>` | number | 4 | Time rendered after the last MIDI event. Clamped to 0..30. |
-| `--tempo <bpm>` | number | 120 | Tempo of a `--audition` phrase. In the code it is used only when building the audition phrase; it is not passed to the engine for tempo-synced effects, although the usage text says "for tempo-synced effects". |
+| `--tempo <bpm>` | number | 120 | Tempo of a `--audition` phrase and of the tempo-synced effects. Outside 20..300 it prints `--tempo goes from 20 to 300 bpm, not <n>.` and exits `1`. A `--midi` file plays at the tempo written in it; the synced effects follow `--tempo`. |
 | `--verbose`, `-v` | - | off | During a render, print the instrument, preset, resource summary, event count, durations, latency and a progress line at every 10 percent. No effect on other commands. |
 | `--list-guitars` | - | - | Print the instrument count, then the instruments grouped by category with a description. Exit `0`. |
 | `--list-phrases` | - | - | Print the built-in audition phrase names. Exit `0`. |
 | `--profile <name>` | `luthier` or `generic` | `luthier` | The MIDI profile written by `--export-riffs`. Any value other than `generic` (case-insensitive) selects the Luthier profile. No effect on other commands. |
 | `--write-rhythm-resources <dir>` | path | none | Write every built-in rhythm pattern as `<dir>/Rhythm/<name>.luthierpattern` and every genre kit as `<dir>/Genres/<name>.json`. Prints the two counts. Exit `0`; `1` if a directory cannot be created or a file cannot be written. |
-| `--normalise [dBFS]`, `--normalize [dBFS]` | optional number | off; target -1 | Scale the render so its peak reaches the target. The number is read only if the next argument does not start with `-`. A negative target therefore cannot be given: in `--normalise -3` the `-3` is not consumed and is then reported as an unknown option (exit `1`). In practice the choices are the default of -1 dBFS (flag alone) or a non-negative number, which is clamped to the maximum of 0 dBFS. The target range is -24..0 dBFS. A silent render (peak below 1e-6) is not scaled. |
+| `--normalise [dBFS]`, `--normalize [dBFS]` | optional number | off; target -1 | Scale the render so its peak reaches the target. The next argument is read as the target when the whole of it is a number, so `--normalise -3` works; the target is clamped to -24..0 dBFS. A silent render (peak below 1e-6) is not scaled. |
 | `-o` | path | none | Short form of `--out`. |
 
 ### 7.3 Behaviour of the render path

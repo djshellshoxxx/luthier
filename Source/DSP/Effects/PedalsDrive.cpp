@@ -203,7 +203,7 @@ void WahPedal::reset() noexcept
     filterR.reset();
     lfo.reset();
     sweep.snapToTarget();
-    lastFreq = 0.0;
+    lastFreq = lastQ = 0.0;
 }
 
 const PedalParam& WahPedal::getParameterDescriptor (int index) const noexcept
@@ -256,11 +256,12 @@ void WahPedal::process (double* left, double* right, int numSamples) noexcept
 
         // Redesigning a biquad every sample is wasteful; 0.4 % is well below the
         // point where the steps are audible.
-        if (std::abs (freq - lastFreq) > lastFreq * 0.004)
+        if (std::abs (freq - lastFreq) > lastFreq * 0.004 || q != lastQ)
         {
             filterL.setBandpass (sr, freq, q);
             filterR.setBandpass (sr, freq, q);
             lastFreq = freq;
+            lastQ = q;
         }
 
         // A real wah is a resonant peak on top of the signal, not a pure bandpass:
@@ -289,7 +290,7 @@ void EnvelopeFilterPedal::reset() noexcept
     follower.reset();
     filterL.reset();
     filterR.reset();
-    lastFreq = 0.0;
+    lastFreq = lastQ = 0.0;
 }
 
 const PedalParam& EnvelopeFilterPedal::getParameterDescriptor (int index) const noexcept
@@ -339,11 +340,12 @@ void EnvelopeFilterPedal::process (double* left, double* right, int numSamples) 
         const double freq = juce::jlimit (60.0, sr * 0.45,
                                           baseHz * std::pow (2.0, amount * rangeOctaves));
 
-        if (std::abs (freq - lastFreq) > lastFreq * 0.004)
+        if (std::abs (freq - lastFreq) > lastFreq * 0.004 || q != lastQ)
         {
             filterL.setBandpass (sr, freq, q);
             filterR.setBandpass (sr, freq, q);
             lastFreq = freq;
+            lastQ = q;
         }
 
         left[i]  = sanitise (filterL.process (left[i])  * 1.8);

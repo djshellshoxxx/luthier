@@ -113,7 +113,7 @@ void StringEngine::reset() noexcept
     // (BETA_TEST_REPORT B-08, loop cutoff 0.9% high on four strings).
     terminationBrightness = 1.0;
     sustainScale = 1.0;
-    couplingReceptivity = 1.0;
+    couplingReceptivity = userMuted ? 0.15 : 1.0;
     dampingReceptivity = 1.0;
     couplingSendScale = 1.0;
 
@@ -175,6 +175,7 @@ void StringEngine::snapToFrequency (double hz) noexcept
 {
     targetHz = juce::jlimit (constants::kMinStringHz, sr * 0.45, hz);
     smoothedDelay.snapTo (sr / targetHz);
+    slideSamplesLeft = 0;
     needsLoopUpdate = true;
 }
 
@@ -192,6 +193,27 @@ void StringEngine::setGlideTime (double seconds) noexcept
 {
     glideSeconds = juce::jlimit (0.0002, 2.0, seconds);
     smoothedDelay.setTime (glideSeconds);
+    slideSamplesLeft = 0;
+}
+
+void StringEngine::startSlide (double seconds) noexcept
+{
+    setGlideTime (0.002);
+    slideSamplesLeft = juce::jmax (1, (int) std::round (juce::jlimit (0.0, 60.0, seconds) * sr));
+}
+
+double StringEngine::nextDelay() noexcept
+{
+    if (slideSamplesLeft <= 0)
+        return smoothedDelay.next();
+
+    // An equal share of what is left each sample: a straight line to a target that
+    // holds still, and no residue at the end when a bend or vibrato moves it.
+    const double target = smoothedDelay.getTarget();
+    const double now = smoothedDelay.getCurrent();
+    smoothedDelay.snapTo (now + (target - now) / (double) slideSamplesLeft--);
+    smoothedDelay.setTarget (target);
+    return smoothedDelay.getCurrent();
 }
 
 //==============================================================================
@@ -213,9 +235,12 @@ void StringEngine::excite (const Excitation::Params& params) noexcept
     // the whole point is that the old vibration carries through.
     if (! isLegato && levelFollower.current() > 0.004)
     {
+        // A second pluck inside the 5 ms replaces the first; the fade carries on.
+        if (! stealPending)
+            stealCountdown = stealTotal;
+
         pendingParams = p;
         stealPending = true;
-        stealCountdown = stealTotal;
         return;
     }
 
@@ -520,13 +545,28 @@ void StringEngine::setDamping (Damping d, double amount) noexcept
     updateReceptivity();
 }
 
+void StringEngine::setUserMuted (bool shouldBeMuted) noexcept
+{
+    if (userMuted == shouldBeMuted)
+        return;
+
+    userMuted = shouldBeMuted;
+    needsLoopUpdate = true;
+    updateReceptivity();
+
+    // Choked by the same hand and not played since: it hangs free again.
+    if (! userMuted && damping == Damping::Choked)
+        setDamping (Damping::Open, 1.0);
+}
+
 void StringEngine::updateReceptivity() noexcept
 {
+    const double own = userMuted ? juce::jmin (dampingReceptivity, 0.15) : dampingReceptivity;
+
     // harmonic-realism.md 2: while a finger touches the string it accepts
     // what a harmonic always did (0.35), and the damping state's value again
     // when it lifts.
-    couplingReceptivity = numActiveContacts > 0 ? juce::jmin (dampingReceptivity, 0.35)
-                                                : dampingReceptivity;
+    couplingReceptivity = numActiveContacts > 0 ? juce::jmin (own, 0.35) : own;
 }
 
 void StringEngine::setMutedDamping (double t60Seconds, double cutoffHz) noexcept
@@ -534,6 +574,38 @@ void StringEngine::setMutedDamping (double t60Seconds, double cutoffHz) noexcept
     mutedT60 = juce::jlimit (0.005, 60.0, (std::isfinite (t60Seconds) ? t60Seconds : 0.05));
     mutedCutoffHz = juce::jlimit (120.0, 20000.0, (std::isfinite (cutoffHz) ? cutoffHz : 900.0));
     setDamping (Damping::Muted, 1.0);
+}
+
+double StringEngine::getT60For (Damping d, double amount) const noexcept
+{
+    // updateLoopCoefficients' arithmetic, which this must follow.
+    const double a = juce::jlimit (0.0, 1.0, amount);
+    const double f0 = juce::jmax (constants::kMinStringHz, getCurrentFrequency());
+    double t60 = physical.sustainSeconds * agingSustain * sustainScale * std::pow (110.0 / f0, 0.40);
+
+    auto towards = [&t60, a] (double seconds)
+    {
+        return std::exp (juce::jmap (a, std::log (juce::jmax (0.01, t60)), std::log (seconds)));
+    };
+
+    switch (d)
+    {
+        case Damping::Open:         break;
+        case Damping::LightTouch:   t60 *= juce::jmap (a, 1.0, 0.35); break;
+        case Damping::PalmMute:     t60 *= juce::jmap (a, 1.0, 0.11); break;
+        case Damping::PalmMuteBass: t60 *= juce::jmap (a, 1.0, 0.07); break;
+        case Damping::Choked:       t60 *= 0.035; break;
+        case Damping::Silenced:     t60 = 0.08; break;
+        case Damping::Muted:        t60 = mutedT60; break;
+        case Damping::Chuck:        t60 = towards (0.01); break;
+
+        case Damping::Released:
+            t60 *= juce::jmap (a, 1.0, 0.13);
+            t60 = juce::jmin (t60, towards (0.25));
+            break;
+    }
+
+    return juce::jlimit (0.01, 60.0, t60);
 }
 
 void StringEngine::setHarmonicRestriction (int partial) noexcept
@@ -913,9 +985,8 @@ void StringEngine::goToSleep() noexcept
 
 double StringEngine::filterDelayCompensation() const noexcept
 {
-    const double lp = loopFilterPole / juce::jmax (1.0e-6, 1.0 - loopFilterPole);
     const double ap = dispersion[0].delayAtDC() * (double) activeDispersionStages;
-    return lp + ap + cappedCompensation;   // 0 unless capped (cpu-quality-modes 2.4)
+    return loopFilterDelay + ap + cappedCompensation;   // 0 unless capped (cpu-quality-modes 2.4)
 }
 
 void StringEngine::updateLoopCoefficients() noexcept
@@ -934,7 +1005,9 @@ void StringEngine::updateLoopCoefficients() noexcept
     double cutoff = open;
     double t60Scale = 1.0;
 
-    switch (damping)
+    const auto inForce = getDampingInForce();
+
+    switch (inForce)
     {
         case Damping::Open:
             break;
@@ -991,6 +1064,11 @@ void StringEngine::updateLoopCoefficients() noexcept
     loopFilter.setCutoff (loopCutoffHz);
     loopFilterPole = std::exp (-constants::kTwoPi * loopCutoffHz / sr);
 
+    // The one-pole's phase delay at the fundamental. Its DC figure, p / (1 - p), is
+    // too long once f0 nears the cutoff, and a palm-muted or released note goes sharp.
+    const double w0 = constants::kTwoPi * f0 / sr;
+    loopFilterDelay = std::atan2 (loopFilterPole * std::sin (w0), 1.0 - loopFilterPole * std::cos (w0)) / w0;
+
     // ---- how many dispersion stages the loop can afford ---------------------
     const double perStage = dispersion[0].delayAtDC();
     const int affordable = (perStage > 1.0e-6)
@@ -1025,17 +1103,17 @@ void StringEngine::updateLoopCoefficients() noexcept
 
     // Silenced is an absolute time: the E-Bow letting go (ambiguity-resolutions
     // 2.4) has to be inaudible in 200 ms on a string of any sustain.
-    if (damping == Damping::Silenced)
+    if (inForce == Damping::Silenced)
         t60 = 0.08;
 
     // muting-rhythm.md 1: a mute's decay is the hand's, not the string's.
-    if (damping == Damping::Muted)
+    if (inForce == Damping::Muted)
         t60 = mutedT60;
 
     /*  strum-dynamics 6.1: a chuck's decay is geometric between the note's own
         and 10 ms, so a light chuck shortens the note and a full one stops the
         loop within about a period of a low E - which is what takes the pitch. */
-    if (damping == Damping::Chuck)
+    if (inForce == Damping::Chuck)
         t60 = std::exp (juce::jmap (dampingAmount, std::log (juce::jmax (0.01, t60)), std::log (0.01)));
 
     /*  A lifted fingertip stops a string in a few hundred ms whatever its open
@@ -1049,7 +1127,7 @@ void StringEngine::updateLoopCoefficients() noexcept
         estimate. This is a stronger release target, not a hardware constant.
         Geometric interpolation preserves the release ramp (SUS 5.1); open and
         held notes, tuning and the other damping modes are unchanged. */
-    if (damping == Damping::Released)
+    if (inForce == Damping::Released)
         t60 = juce::jmin (t60, std::exp (juce::jmap (dampingAmount, std::log (juce::jmax (0.01, t60)), std::log (0.25))));
 
     t60 = juce::jlimit (0.01, 60.0, t60);
@@ -1095,6 +1173,15 @@ void StringEngine::beginSample() noexcept
         }
         else
         {
+            // 5 ms is less than a low string's loop, so most of the old wave is
+            // still in it: empty it, as goToSleep does, or it comes round again
+            // under the new note.
+            delayLine.reset();
+            loopFilter.reset();
+
+            for (auto& ap : dispersion)
+                ap.reset();
+
             latchDispersion();   // cpu-quality-modes 2.4: the new note's, at its pluck
             excitation.trigger (pendingParams, rng);
             sounded = true;
@@ -1146,7 +1233,7 @@ void StringEngine::beginSample() noexcept
     }
 
     // ---- read the waveguide --------------------------------------------------
-    double delaySamples = smoothedDelay.next();
+    double delaySamples = nextDelay();
 
     // sustain-and-decay.md 4-5: the pitch ratio divides the smoothed delay.
     if (pitchRatioStep != 0.0)
@@ -1163,9 +1250,14 @@ void StringEngine::beginSample() noexcept
 
     if (pitchRatio != 1.0)
         delaySamples /= pitchRatio;
-    const double compensated = juce::jmax (2.0, delaySamples - filterDelayCompensation());
 
-    const double delayOut = delayLine.read (compensated);
+    // A note being stolen fades out where it was: the new note's pitch is
+    // already set, and moving the read point there would step the old wave.
+    if (! stealPending)
+        readDelay = juce::jmax (2.0, delaySamples - filterDelayCompensation());
+
+    const double compensated = readDelay;
+    const double delayOut = delayLine.read (compensated) * stealGain;
 
     // ---- contacts (harmonic-realism.md 2), between the read and the filter --
     const double touched = numActiveContacts > 0 ? applyContacts (delayOut, compensated) : delayOut;
@@ -1176,7 +1268,7 @@ void StringEngine::beginSample() noexcept
     for (int i = 0; i < activeDispersionStages; ++i)
         fb = dispersion[i].process (fb);
 
-    fb *= loopGain * stealGain;
+    fb *= loopGain;
 
     // sustain-and-decay.md 5.3: the accidental pull-off's one period at R.
     if (ringSamplesLeft > 0)

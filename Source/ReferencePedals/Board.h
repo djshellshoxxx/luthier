@@ -66,6 +66,7 @@ public:
     int drainMidiOut (MidiEvent*, int capacity) noexcept; // E52: caller-owned fixed buffer; audio thread
     void endBlock (juce::MidiBuffer& midiOut) noexcept;      // meters, SPSC drain, RC-5 clock out
     int getLatencySamples() const noexcept;                  // L_board (0 when inactive)
+    int getPathLatencySamples() const noexcept;              // the same, whether or not it is reported to the host
     bool isActive() const noexcept;                          // enabled && >= 1 non-empty pedal
 
     //==========================================================================

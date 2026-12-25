@@ -142,7 +142,15 @@ void MxrPhase90Script::updateSweepOffsets() noexcept
 void MxrPhase90Script::onParamChanged(int index,float v) noexcept
 {
     if (index == 5) updateSweepOffsets();
-    if (index == 9) setParam(0,v/127);
+    if (index == 0) speedJustWritten = true;
+    // A restore writes every control, SPEED and then EXT SPEED, before anything
+    // renders. An EXT SPEED still at its default there was never used and must
+    // not replace the saved SPEED. Moved live, 64 is a position like any other.
+    if (index == 9 && ! (speedJustWritten && getParam(9) == desc().params[9].defaultNormalised()))
+    {
+        setParam(0,v/127);
+        speedJustWritten = false;
+    }
 }
 void MxrPhase90Script::process(double* left,double* right,int n) noexcept
 {
@@ -155,6 +163,7 @@ void MxrPhase90Script::processForBoard(double* left,double* right,int n) noexcep
 void MxrPhase90Script::render(double* left,double* right,int n,bool internalBypass) noexcept
 {
     if (n <= 0) return;
+    speedJustWritten = false;
     constexpr double quarters[]{4,2,1,.5,1.0/3,.25};
     // Board parameter and transport changes arrive before a render slice.
     const double variant = value(2);

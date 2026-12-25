@@ -306,6 +306,7 @@ private:
     juce::Array<juce::Rectangle<int>> inspectorRows;
     std::unique_ptr<juce::TextEditor> fieldEditor;
     juce::String editingField;
+    juce::Component::SafePointer<juce::AlertWindow> savePartWindow;   // closed with the panel
     juce::String limitMessage;
     juce::uint32 limitShownAt = 0;
 

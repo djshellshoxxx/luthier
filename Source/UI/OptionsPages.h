@@ -281,6 +281,9 @@ public:
     void resized() override;
 
 private:
+    /** The library's profile, or the session's own copy of it, edits included. */
+    ControllerProfile getShownProfile (int index) const;
+    void applyCalibration();
     void applySelectedProfile();
     void runWizardStep();
 
@@ -296,7 +299,7 @@ private:
 
     juce::ToggleButton guitarModeToggle { "LinnStrument guitar mode: rows map to strings" };
     int lastRefreshedProfile = -1;   // SPEC-SWEEP CT-9
-    int lastBendProfile = -1;        // SPEC-SWEEP CT-19
+    juce::String lastProfileInUse;
 
     // SPEC-SWEEP (PT-23): aftertouch drives vibrato depth, or bends.
     juce::ToggleButton aftertouchBendToggle { "Aftertouch bends the note (instead of adding vibrato)" };

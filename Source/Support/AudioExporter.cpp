@@ -316,6 +316,36 @@ juce::String AudioExporter::describeResult (const Result& result)
 }
 
 //==============================================================================
+namespace
+{
+    /*  Tempo only, not playing and with no position: synced effects and rhythm
+        follow the tempo without anything host-locked starting. */
+    struct TempoOnlyPlayHead final : juce::AudioPlayHead
+    {
+        double bpm = 120.0;
+
+        juce::Optional<PositionInfo> getPosition() const override
+        {
+            PositionInfo info;
+            info.setBpm (bpm);
+            return info;
+        }
+    };
+}
+
+double AudioExporter::tempoFromMidiFile (const juce::MidiFile& file, double fallback)
+{
+    juce::MidiMessageSequence tempos;
+    file.findAllTempoEvents (tempos);
+
+    if (tempos.getNumEvents() > 0)
+        if (const double seconds = tempos.getEventPointer (0)->message.getTempoSecondsPerQuarterNote(); seconds > 0.0)
+            return 60.0 / seconds;
+
+    return fallback;
+}
+
+//==============================================================================
 void AudioExporter::run()
 {
     Result result;
@@ -341,6 +371,9 @@ void AudioExporter::run()
         return;
     }
 
+    TempoOnlyPlayHead tempo;   // outlives the processor
+    tempo.bpm = options.tempoBpm;
+
     auto processor = factory();
 
     if (processor == nullptr)
@@ -353,6 +386,7 @@ void AudioExporter::run()
     // output-normalization.md 4.6: an export is non-realtime, so a calibration
     // request waits for its result rather than depending on worker timing.
     processor->setNonRealtime (true);
+    processor->setPlayHead (&tempo);
 
     if (state.getSize() > 0)
         processor->setStateInformation (state.getData(), (int) state.getSize());

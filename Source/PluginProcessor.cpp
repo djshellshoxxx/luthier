@@ -135,6 +135,7 @@ LuthierAudioProcessor::LuthierAudioProcessor()
     bridge.onLoadGuitarType = [this] (GuitarType type) { return loadGuitarForType (type); };
     bridge.beforeStructuralChange = [this] { fadeOutBeforeStructuralChange(); };
     bridge.afterStructuralChange  = [this] { fadeInAfterStructuralChange(); };
+    bridge.onStructureApplied = [this] { updateRoutingLatencyReport(); };
     presets.onBeforeLoad = [this] { fadeOutBeforeStructuralChange(); };
     presets.onAfterLoad  = [this] { fadeInAfterStructuralChange(); };
     setCapoPart (partLibrary.getDefault (PartType::capo));
@@ -451,7 +452,9 @@ void LuthierAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
     deferredEngineMidi.prepare();
     deferredDirectMidi.prepare();
     resetRhythmMidiOnNextEngineBlock = false;
+    bypassed = bypassNotesOffPending = panicEngineAfterBypass = false;
     modMatrix.prepare (sampleRate, samplesPerBlock, apvts);
+    lastMainLevel = lastPickupLevel = {};
     transportWasRunning = false;
     midiCapture.prepare (sampleRate, 60.0);
     performanceCapture.prepare (sampleRate);
@@ -499,8 +502,9 @@ void LuthierAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
     // ---- practice tools ------------------------------------------------------------
     metronome.prepare (sampleRate, samplesPerBlock);
 
-    // A short loop by default: the whole maximum is a quarter of a gigabyte per
-    // layer, and a user who wants four minutes can ask for it.
+    // How long a loop the player closes may get. The whole maximum is a tenth of a
+    // gigabyte per layer at 48 kHz: only a longer default length, or a longer loop from a
+    // file, takes it.
     looper.prepare (sampleRate, 30.0);
 
     backingTrack.prepare (sampleRate, samplesPerBlock);
@@ -582,12 +586,13 @@ void LuthierAudioProcessor::releaseResources()
     deferredDirectMidi.reset();
     resetRhythmMidiOnNextEngineBlock = false;
     modMatrix.reset();
+    lastMainLevel = lastPickupLevel = {};
     killSwitch.reset();
     previewPlayer.dropAll();   // preset-browser-previews 4.1
     monitorMix.reset();
 
     metronome.reset();
-    looper.reset();
+    looper.stop();   // the host may stop rendering for a moment: the loop stays
     backingTrack.reset();
 
     bodyIr.reset();
@@ -919,6 +924,7 @@ bool LuthierAudioProcessor::loadGuitarForType (GuitarType type)
     {
         partsGuitarLoaded = false;
         loadedGuitarKey.clear();
+        bridge.clearAuditionValues();   // a part being tried on went with its guitar
     }
 
     if (! pendingGuitarKeep.isEmpty())
@@ -1082,8 +1088,21 @@ void LuthierAudioProcessor::auditionGuitar (const WorkshopGuitar* candidate)
     if (candidate == nullptr)
         engine.setNextSwapFadeSeconds (0.030);
 
-    // The engine plays the candidate; nothing else learns of it.
-    engine.applyWorkshopGuitar (mapSpec (candidate != nullptr ? *candidate : currentGuitar), engine.getGuitarType());
+    const auto derived = mapSpec (candidate != nullptr ? *candidate : currentGuitar);
+
+    // Parked before it is locked out: the audio thread fades the strings itself.
+    const LuthierEngine::ScopedStructuralChange park (engine);
+    const juce::ScopedLock sl (bridge.getEngineLock());
+
+    // The engine plays the candidate, through the values it would write if it
+    // were fitted; nothing else learns of it. The rig stays the player's.
+    bridge.clearAuditionValues();
+
+    if (candidate != nullptr)
+        writeGuitarParameters (derived, true);
+
+    engine.applyWorkshopGuitar (derived, engine.getGuitarType());
+    bridge.applyOverGuitar();
 }
 
 bool LuthierAudioProcessor::switchGuitarFamily (const juce::String& family)
@@ -1252,10 +1271,18 @@ void LuthierAudioProcessor::applyGuitar (const WorkshopGuitar& guitar, GuitarTyp
     // worklist item 6e / DECISIONS C-09 (MODEL-GAPS): a swap that keeps the structure is
     // built here and taken at the audio thread's next block boundary, with the
     // strings still sounding; anything else parks the engine as before.
+    bridge.clearAuditionValues();   // whatever was being tried on, this is the guitar now
+    std::optional<LuthierEngine::ScopedStructuralChange> park;
+
     if (! deferGuitarEngineBuild)
     {
-        if (! engine.swapPartsAtBlockBoundary (derived, standsFor))
+        const auto played = bodyAsPlayed (derived.body, writeParameters);
+
+        if (! engine.swapPartsAtBlockBoundary (derived, standsFor, &played))
+        {
+            park.emplace (engine);
             engine.applyWorkshopGuitar (derived, standsFor);
+        }
     }
 
     // strum-dynamics 4 / bass-techniques 8: the family's strum defaults.
@@ -1286,6 +1313,14 @@ void LuthierAudioProcessor::applyGuitar (const WorkshopGuitar& guitar, GuitarTyp
 
     strumFamilyIsBass = isBass;
 
+    // An edit that rebuilt the guitar rebuilt it with its own rig and tuning. A
+    // load is already inside a pass, or followed by one, that puts the player's back.
+    if (park.has_value() && ! guitarLoadKeepsHostWrites)
+    {
+        const juce::ScopedLock sl (bridge.getEngineLock());
+        bridge.applyOverGuitar();
+    }
+
     // gui-integration 15's missing-part banner, and the log (error-recovery.md).
     for (const auto& message : report.missing)
     {
@@ -1305,6 +1340,7 @@ void LuthierAudioProcessor::applyGuitar (const WorkshopGuitar& guitar, GuitarTyp
 void LuthierAudioProcessor::applyCurrentGuitarToEngine()
 {
     deferGuitarEngineBuild = false;
+    bridge.clearAuditionValues();   // the committed guitar, with nothing tried on
 
     if (partsGuitarLoaded)
         engine.applyWorkshopGuitar (mapSpec (currentGuitar), partsGuitarStandsFor);
@@ -1367,7 +1403,42 @@ juce::StringArray LuthierAudioProcessor::takeGuitarNotices()
     return out;
 }
 
-void LuthierAudioProcessor::writeGuitarParameters (const DerivedAcoustics& d)
+BodyConfig LuthierAudioProcessor::bodyAsPlayed (const BodyConfig& parts, bool written) const
+{
+    auto body = parts;
+    bridge.readBodyDimensions (body);
+
+    if (! written)
+        return body;
+
+    // writeGuitarParameters' body, before it is written.
+    auto hold = [this] (const char* id, double plain, double& out)
+    {
+        if (! guitarPartsWin && guitarLoadKeepsHostWrites && bridge.writtenSinceGuitarType (id))
+            return;
+
+        if (auto* p = apvts.getParameter (id))
+            out = p->convertFrom0to1 (p->convertTo0to1 ((float) plain));
+    };
+
+    hold (ParamIDs::bodyWidth, parts.scaleWidth, body.scaleWidth);
+    hold (ParamIDs::bodyDepth, parts.scaleDepth, body.scaleDepth);
+    hold (ParamIDs::bodyAge, parts.age, body.age);
+    hold (ParamIDs::bodyTopThick, topThicknessToWrite (parts), body.topThicknessMm);
+    return body;
+}
+
+double LuthierAudioProcessor::topThicknessToWrite (const BodyConfig& body) const
+{
+    // A guitar with no top part has the stock top, not the last guitar's.
+    if (body.topThicknessMm > 0.0)
+        return body.topThicknessMm;
+
+    auto* top = apvts.getParameter (ParamIDs::bodyTopThick);
+    return top != nullptr ? (double) top->convertFrom0to1 (Parameters::referenceDefault (*top)) : 0.0;
+}
+
+void LuthierAudioProcessor::writeGuitarParameters (const DerivedAcoustics& d, bool forAudition)
 {
     /*  Parts are the instrument; the parameters that overlap them are live
         refinements, initialised from the parts on every guitar load so the
@@ -1378,8 +1449,16 @@ void LuthierAudioProcessor::writeGuitarParameters (const DerivedAcoustics& d)
         Every ID written here must be ParamIDs::isGuitarOwned: a CLAP instance
         reports these as its startup guitar's defaults (the constructor), and
         HostDefaults.guitarOwnedCoversEveryGuitarLoadWrite guards the list. */
-    auto write = [this] (const juce::String& id, double plain)
+    auto write = [this, forAudition] (const juce::String& id, double plain)
     {
+        if (forAudition)
+        {
+            if (auto* p = apvts.getParameter (id))
+                bridge.setAuditionValue (id, p->convertFrom0to1 (p->convertTo0to1 ((float) plain)));
+
+            return;
+        }
+
         // A value the host wrote after the guitar type is the host's (a session
         // restoring both, or automation landing together): keep it.
         if (! guitarPartsWin && guitarLoadKeepsHostWrites && bridge.writtenSinceGuitarType (id))
@@ -1417,9 +1496,7 @@ void LuthierAudioProcessor::writeGuitarParameters (const DerivedAcoustics& d)
     write (ParamIDs::bodyWidth, d.body.scaleWidth);
     write (ParamIDs::bodyDepth, d.body.scaleDepth);
     write (ParamIDs::bodyAge, d.body.age);
-
-    if (d.body.topThicknessMm > 0.0)
-        write (ParamIDs::bodyTopThick, d.body.topThicknessMm);
+    write (ParamIDs::bodyTopThick, topThicknessToWrite (d.body));
 
     for (int slot = 0; slot < juce::jmin (3, d.numPickups); ++slot)
     {
@@ -1530,10 +1607,8 @@ void LuthierAudioProcessor::updateRoutingLatencyReport()
 }
 
 //==============================================================================
-void LuthierAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
+int LuthierAudioProcessor::hostMidiReserve (const juce::MidiBuffer& midi) const noexcept
 {
-    juce::ScopedNoDenormals noDenormals;
-    referenceHostSliceOffset = 0;
     auto contract = MidiCapacityContract::Unknown;
     if (wrapperType == wrapperType_Standalone) contract = MidiCapacityContract::Standalone;
     else if (wrapperType == wrapperType_VST3 || wrapperType == wrapperType_AudioUnit || wrapperType == wrapperType_AudioUnitv3)
@@ -1541,9 +1616,16 @@ void LuthierAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
 #if HAS_CLAP_JUCE_EXTENSIONS
     if (is_clap) contract = MidiCapacityContract::JuceWrapper;
 #endif
+    return hostMidiCapacity.lowerBound (midi, contract);
+}
+
+void LuthierAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
+{
+    juce::ScopedNoDenormals noDenormals;
+    referenceHostSliceOffset = 0;
     // Capture the guaranteed capacity before clear; input-used bytes are a safe
     // lower bound even for an unknown direct host with no reservation contract.
-    const int hostMidiBytes = hostMidiCapacity.lowerBound (midiMessages, contract);
+    const int hostMidiBytes = hostMidiReserve (midiMessages);
 
     // cpu-quality-modes 2.5 and 4: one level per block, and Luthier's own share
     // of the block's time stamped around all of it.
@@ -1613,6 +1695,57 @@ void LuthierAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
 
     sliceMidiOut.clear();
     applyDeclick (buffer);
+}
+
+void LuthierAudioProcessor::processBlockBypassed (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
+{
+    const int hostMidiBytes = hostMidiReserve (midiMessages);
+    const int numSamples = buffer.getNumSamples();
+    buffer.clear();
+
+    // The host's note-offs land here from now on and nothing plays them, so
+    // every note is let go of now. The engine's go when its lock is next held.
+    if (! std::exchange (bypassed, true))
+    {
+        deferredEngineMidi.reset();
+        deferredDirectMidi.reset();
+        previewHeldNotes = 0;
+        modMatrix.allNotesOff();
+        bypassNotesOffPending = panicEngineAfterBypass = true;
+    }
+
+    // As a disabled MIDI out: the input is not echoed, and only the rhythm
+    // notes still open downstream are released.
+    midiOutRouter.emitBounded (midiMessages, MidiOutConfig {}, engine.getStringActivity(), numSamples, hostMidiBytes);
+
+    if (bypassNotesOffPending && numSamples > 0)
+        bypassNotesOffPending = ! sendBypassNotesOff (midiMessages, hostMidiBytes);
+}
+
+/*  The router tracks only the rhythm notes it sent. Whatever the other sources
+    left on is ended by channel, on the channels those sources use. */
+bool LuthierAudioProcessor::sendBypassNotesOff (juce::MidiBuffer& midi, int hostMidiBytes) noexcept
+{
+    const auto config = routing.getMidiOutConfig();
+    bool allSent = true;
+
+    if (config.enabled)
+        for (int channel = 1; channel <= 16; ++channel)
+        {
+            const bool used = config.passThrough
+                || (config.stringActivity && channel == config.channel)
+                || (config.tunePlayback && channel < TuneMidiOptions {}.layerChannelBase + (int) LayerType::numTypes)
+                || (config.jamParts && (channel == config.jamDrumChannel || channel == config.jamBassChannel));
+
+            if (used)
+                for (const int controller : { 64, 123 })   // a held pedal would outlast all notes off
+                {
+                    const juce::uint8 bytes[] { (juce::uint8) (0xb0 | (channel - 1)), (juce::uint8) controller, 0 };
+                    allSent = BoundedMidi::add (midi, hostMidiBytes, bytes, 3, 0) && allSent;
+                }
+        }
+
+    return allSent;
 }
 
 //==============================================================================
@@ -1765,10 +1898,36 @@ void LuthierAudioProcessor::fadeInAfterStructuralChange()
     {}
 }
 
+void LuthierAudioProcessor::waitForEngineOffline (const juce::ScopedTryLock& engineLock) noexcept
+{
+    // Bounded: a host may hold its own lock across the render that the message
+    // thread needs before it can let go of the engine.
+    const auto deadline = juce::Time::getMillisecondCounterHiRes() + kOfflineEngineWaitMs;
+
+    while (! engineLock.isLocked() && ! engineLock.retryLock()
+           && juce::Time::getMillisecondCounterHiRes() < deadline)
+        juce::Thread::sleep (1);
+}
+
 void LuthierAudioProcessor::processSlice (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
 {
     const int numSamples = buffer.getNumSamples();
-    const auto hostPosition = hostClock.read (getPlayHead());
+    const bool resumedFromBypass = std::exchange (bypassed, false);
+    auto hostPosition = hostClock.read (getPlayHead());
+
+    // The play head answers for the host block's first sample; a later slice of
+    // an oversized block is further on in the song.
+    if (hostPosition && referenceHostSliceOffset > 0 && hostPosition->getIsPlaying())
+    {
+        const auto hostBpm = hostPosition->getBpm();
+        const double bpm = hostBpm && HostClock::isValidTempo (*hostBpm) ? *hostBpm : hostTempo.load();
+
+        if (const auto ppq = hostPosition->getPpqPosition())
+            hostPosition->setPpqPosition (*ppq + (double) referenceHostSliceOffset * bpm / (60.0 * currentSampleRate));
+        if (const auto seconds = hostPosition->getTimeInSeconds())
+            hostPosition->setTimeInSeconds (*seconds + (double) referenceHostSliceOffset / currentSampleRate);
+    }
+
     reference::HostTransport boardHost;
     if (hostPosition)
     {
@@ -1778,8 +1937,6 @@ void LuthierAudioProcessor::processSlice (juce::AudioBuffer<float>& buffer, juce
         boardHost.playing = hostPosition->getIsPlaying();
         if (auto ts = hostPosition->getTimeSignature()) { boardHost.tsNum = ts->numerator; boardHost.tsDen = ts->denominator; }
     }
-    if (boardHost.valid && boardHost.playing)
-        boardHost.ppq += (double) referenceHostSliceOffset * boardHost.bpm / (60.0 * currentSampleRate);
     engine.setReferencePedalTransport (boardHost);
     captureReferenceHostAutomation();
 
@@ -1789,7 +1946,7 @@ void LuthierAudioProcessor::processSlice (juce::AudioBuffer<float>& buffer, juce
 
     for (const auto metadata : midiMessages)
     {
-        const auto m = metadata.getMessage();
+        const auto m = BoundedMidi::inspect (metadata);
 
         if (m.isNoteOn())                                   { ++previewHeldNotes; previewLiveNoteOn = true; }
         else if (m.isNoteOff())                             previewHeldNotes = juce::jmax (0, previewHeldNotes - 1);
@@ -1934,6 +2091,10 @@ void LuthierAudioProcessor::processSlice (juce::AudioBuffer<float>& buffer, juce
 
         tuneToEngine.clear();
         tuneToMidiOut.clear();
+
+        if (resumedFromBypass)   // the panic below drops the notes the tune is holding
+            tunePlayer.resendHeldNotes();
+
         tunePlayer.setTempoScale (1.0 + tuneModValue (ParamIDs::tuneTempoDrift) / 100.0);   // tune-builder 14
         tunePlayer.renderBlock (numSamples, host, tuneToEngine, tuneToMidiOut);
         tunePlayer.captureInput (midiMessages);
@@ -2090,8 +2251,14 @@ void LuthierAudioProcessor::processSlice (juce::AudioBuffer<float>& buffer, juce
 
     if (jamOn)
     {
+        if (resumedFromBypass)   // the band's held chord is one of the notes bypass let go of
+        {
+            const juce::uint8 allNotesOff[] { 0xb0, 123, 0 };
+            BoundedMidi::add (jamNotes, allNotesOff, 3, 0);
+        }
+
         for (const auto metadata : midiMessages)
-            if (metadata.getMessage().isNoteOnOrOff() || metadata.getMessage().isAllNotesOff())
+            if (const auto m = BoundedMidi::inspect (metadata); m.isNoteOnOrOff() || m.isAllNotesOff())
                 BoundedMidi::add (jamNotes, metadata.data, metadata.numBytes, metadata.samplePosition);
 
         if (practicePanelOpen)
@@ -2114,22 +2281,38 @@ void LuthierAudioProcessor::processSlice (juce::AudioBuffer<float>& buffer, juce
 
     {
         ModBlockContext modContext;
-        buildModBlockContext (buffer, numSamples, modContext, hostPosition);
+        buildModBlockContext (modContext, hostPosition);
         modMatrix.processBlock (numSamples, modContext);
     }
 
     // The message thread may be rebuilding engine structure (ParameterBridge::
     // getEngineLock). The audio thread never waits for it: this block is silent.
-    const juce::ScopedTryLock engineLock (bridge.getEngineLock());
+    // An offline bounce has no deadline, and at many times real time one rebuild
+    // would silence a long stretch of the file, so it does wait.
+    juce::ScopedTryLock engineLock (bridge.getEngineLock());
+
+    if (isNonRealtime())
+        waitForEngineOffline (engineLock);
 
     if (engineLock.isLocked())
     {
         bridge.applyToEngine();
 
+        // Posting a message may block, which only an offline render allows. The
+        // 30 Hz timer alone would apply the change far into a fast bounce. A
+        // render instance has no message-thread work at all (setOfflineRenderMode).
+        if (isNonRealtime() && ! offlineRenderInstance)
+            bridge.schedulePendingStructuralUpdate();
+
         // SPEC-SWEEP (CT-7): a newly chosen controller profile, then the UI's
         // queued commands (UW-5), both after the bridge so they have the last word
         // for this block and neither is ever written from the message thread.
         controllerStage.applyPending (engine.getMidiInterpreter());
+
+        // Before the queued commands: a mute or detune made during bypass stands.
+        if (std::exchange (panicEngineAfterBypass, false))
+            applyEngineCommand (EngineCommand::make (EngineCommand::Type::panic));
+
         applyPendingEngineCommands();
     }
 
@@ -2558,6 +2741,9 @@ void LuthierAudioProcessor::processSlice (juce::AudioBuffer<float>& buffer, juce
         }
     }
 
+    // The main output is final here, but for a structural change's fade (applyDeclick).
+    measureFollowerLevels (getBusBuffer (buffer, false, 0), numSamples, engineLock.isLocked());
+
     // ---- MIDI out --------------------------------------------------------------
     // Always called: when MIDI out is off it clears the buffer, which is what
     // stops the host's own events leaking back out as an accidental echo.
@@ -2640,12 +2826,10 @@ void LuthierAudioProcessor::feedModulationSources (const juce::MidiBuffer& midi)
             modMatrix.setMacroValue (m, (double) modMatrix.apply (macroParamIndex[(size_t) m], raw->load()));
 }
 
-void LuthierAudioProcessor::buildModBlockContext (const juce::AudioBuffer<float>& output,
-                                                  int numSamples,
-                                                  ModBlockContext& context,
+void LuthierAudioProcessor::buildModBlockContext (ModBlockContext& context,
                                                   const juce::Optional<HostClockGuard::PositionInfo>& hostPosition) noexcept
 {
-    context.bpm = blockTempo;
+    context.bpm = engine.getTempoBpm();   // blockTempo, unless the tune's or the band's own clock leads
     context.positionBeats = -1.0;
     context.transportRunning = false;
 
@@ -2666,36 +2850,54 @@ void LuthierAudioProcessor::buildModBlockContext (const juce::AudioBuffer<float>
     // would mean rendering it before deciding how to modulate it, which is
     // circular; one block of lag is what every envelope follower in a plugin
     // chain has, and at control rate it is inaudible.
-    double peak = 0.0, sumSquares = 0.0;
-    const int channels = juce::jmin (2, output.getNumChannels());
-
-    for (int ch = 0; ch < channels; ++ch)
-    {
-        const auto* data = output.getReadPointer (ch);
-
-        for (int i = 0; i < numSamples; ++i)
-        {
-            const double v = (double) data[i];
-            peak = juce::jmax (peak, std::abs (v));
-            sumSquares += v * v;
-        }
-    }
-
-    const double sampleCount = juce::jmax (1.0, (double) (numSamples * juce::jmax (1, channels)));
-
-    context.mainOutputPeak = peak;
-    context.mainOutputMeanSquare = sumSquares / sampleCount;
-
-    // The pickup tap is the DI, which the routing taps already carry when it is
-    // being rendered; when it is not, the main output stands in for it.
-    context.pickupPeak = peak;
-    context.pickupMeanSquare = context.mainOutputMeanSquare;
+    context.mainOutputPeak = lastMainLevel.peak;
+    context.mainOutputMeanSquare = lastMainLevel.meanSquare;
+    context.pickupPeak = lastPickupLevel.peak;
+    context.pickupMeanSquare = lastPickupLevel.meanSquare;
 
     context.sidechainPeak = routing.getSidechainLevel();
     context.sidechainMeanSquare = context.sidechainPeak * context.sidechainPeak * 0.5;
 
     for (int st = 0; st < kMaxStrings; ++st)
         context.perStringPeak[(size_t) st] = engine.getStringLevel (st);
+}
+
+void LuthierAudioProcessor::measureFollowerLevels (const juce::AudioBuffer<float>& mainOut,
+                                                   int numSamples, bool engineRendered) noexcept
+{
+    if (numSamples <= 0)
+        return;   // a callback with no audio says nothing about the level
+
+    auto measure = [] (const float* const* data, int channels, int samples) noexcept
+    {
+        FollowerLevel level;
+
+        for (int ch = 0; ch < channels; ++ch)
+            for (int i = 0; i < samples; ++i)
+            {
+                const double v = (double) data[ch][i];
+                level.peak = juce::jmax (level.peak, std::abs (v));
+                level.meanSquare += v * v;
+            }
+
+        level.meanSquare /= juce::jmax (1.0, (double) channels * samples);
+        return level;
+    };
+
+    lastMainLevel = measure (mainOut.getArrayOfReadPointers(), mainOut.getNumChannels(), numSamples);
+
+    // The pickup is the DI, which the routing taps carry while it is being
+    // rendered; when it is not, the main output stands in for it. A slice that
+    // could not have the engine rendered no DI, so the last level stands.
+    const auto& taps = engine.getTapBuffers();
+
+    if (! taps.isAuxWanted (AuxBus::di))
+        lastPickupLevel = lastMainLevel;
+    else if (engineRendered && taps.getNumSamples() > 0)
+    {
+        const float* const di[] { taps.auxRead ((int) AuxBus::di, 0) };   // mono, on both sides
+        lastPickupLevel = measure (di, 1, taps.getNumSamples());
+    }
 }
 
 //==============================================================================
@@ -3029,8 +3231,10 @@ void LuthierAudioProcessor::handleLiveMidi (juce::MidiBuffer& midi) noexcept
         // live-performance 2: program change is the snapshot index.
         if (message.isProgramChange())
         {
-            pendingSnapshotRecall.store (message.getProgramChangeNumber(),
-                                         std::memory_order_relaxed);
+            const auto snapshot = ((juce::uint32) message.getProgramChangeNumber() + 1u) << LiveSelect::snapshotShift;
+            auto pending = pendingLiveSelect.load (std::memory_order_relaxed);
+            while (! pendingLiveSelect.compare_exchange_weak (pending, (pending & LiveSelect::presetMask) | snapshot | LiveSelect::snapshotIsNewer,
+                                                              std::memory_order_relaxed)) {}
             continue;
         }
 
@@ -3038,7 +3242,10 @@ void LuthierAudioProcessor::handleLiveMidi (juce::MidiBuffer& midi) noexcept
         // the audio thread only records the request and the timer acts on it.
         if (bankPlusPc && message.isController() && message.getControllerNumber() == 0)
         {
-            pendingPresetSelect.store (message.getControllerValue(), std::memory_order_relaxed);
+            const auto preset = (juce::uint32) message.getControllerValue() + 1u;
+            auto pending = pendingLiveSelect.load (std::memory_order_relaxed);
+            while (! pendingLiveSelect.compare_exchange_weak (pending, (pending & LiveSelect::snapshotMask) | preset,
+                                                              std::memory_order_relaxed)) {}
             continue;
         }
 
@@ -3215,12 +3422,10 @@ void LuthierAudioProcessor::tapTempoAt (double now)
         jam.tapAtSample (jam.getSampleClock() + (int64_t) std::llround (juce::jmin (sinceBlock, 1000.0) * 0.001 * currentSampleRate));
     }
 
-    if (tapTempo.tap (now))
-    {
-        // live-performance 5: a tapped tempo drives the rhythm engine when the
-        // host is stopped, so the engine is told about it straight away.
-        engine.setTempoBpm (getEffectiveTempo());
-    }
+    // live-performance 5: a tapped tempo drives the rhythm engine when the host
+    // is stopped. The engine's tempo belongs to the audio thread, which reads
+    // the tap at its next block.
+    tapTempo.tap (now);
 }
 
 double LuthierAudioProcessor::getEffectiveTempo() const noexcept
@@ -3427,9 +3632,17 @@ void LuthierAudioProcessor::applyEngineCommand (const EngineCommand& command) no
             break;
 
         case EngineCommand::Type::stringMute:
+            // The hand coming down on the string, or leaving it. That it stays down
+            // is the engine's (setStringUserMuted).
             if (juce::isPositiveAndBelow (command.index, numStrings))
-                engine.getString (command.index).setDamping (command.value > 0.5f ? StringEngine::Damping::Choked
-                                                                                   : StringEngine::Damping::Open, 1.0);
+            {
+                auto& string = engine.getString (command.index);
+
+                if (command.value > 0.5f)
+                    string.setDamping (StringEngine::Damping::Choked, 1.0);
+                else if (string.getDamping() == StringEngine::Damping::Choked)
+                    string.setDamping (StringEngine::Damping::Open, 1.0);
+            }
             break;
 
         case EngineCommand::Type::stringDetune:
@@ -3461,13 +3674,13 @@ void LuthierAudioProcessor::setStringMuted (int stringIndex, bool muted)
     if (! juce::isPositiveAndBelow (stringIndex, kMaxStrings))
         return;
 
-    stringMuted[(size_t) stringIndex].store (muted);
+    engine.setStringUserMuted (stringIndex, muted);
     postEngineCommand (EngineCommand::make (EngineCommand::Type::stringMute, stringIndex, muted ? 1.0f : 0.0f));
 }
 
 bool LuthierAudioProcessor::isStringMuted (int stringIndex) const noexcept
 {
-    return juce::isPositiveAndBelow (stringIndex, kMaxStrings) && stringMuted[(size_t) stringIndex].load();
+    return engine.isStringUserMuted (stringIndex);
 }
 
 void LuthierAudioProcessor::setAftertouchBends (bool shouldBend)
@@ -3552,6 +3765,101 @@ void LuthierAudioProcessor::applyControllerProfile (const ControllerProfile& pro
         bend->setValueNotifyingHost (bend->convertTo0to1 ((float) rt.bendSemis));
 
     controllerStage.setProfile (profile);
+}
+
+void LuthierAudioProcessor::setControllerCalibration (const ControllerProfile& edited)
+{
+    auto& interpreter = engine.getMidiInterpreter();
+    interpreter.setPitchDeadZoneCents (edited.pitchDeadZoneCents);
+    interpreter.setMinimumNoteDurationMs (edited.minimumNoteDurationMs);
+    controllerStage.setCalibration (edited);
+}
+
+void LuthierAudioProcessor::restoreControllerProfile (const juce::DynamicObject& root, bool presetLoaded, RestoreScope scope)
+{
+    const auto id = root.getProperty ("controllerProfile").toString();
+
+    if (id.isEmpty())
+        return;
+
+    // An older build writes a section it does not know straight back, so after it
+    // chose another controller the profile saved here is the previous one's.
+    auto profile = ControllerProfile::fromVar (root.getProperty ("controllerProfileData"));
+    const bool savedWhole = profile.id == id;
+
+    if (! savedWhole)
+    {
+        const ControllerProfileLibrary library;
+        const int index = library.indexOf (id);
+
+        if (index < 0)
+            return;
+
+        profile = library.getProfile (index);
+    }
+
+    // Undo and A/B bring a sound back. How late and how noisy the same controller
+    // was last measured to be is not part of one, and may be newer than the blob.
+    if (const auto inUse = controllerStage.getProfile(); scope == RestoreScope::soundOnly && inUse.id == id)
+    {
+        profile.latencyMsMeasured = inUse.latencyMsMeasured;
+        profile.pitchDeadZoneCents = inUse.pitchDeadZoneCents;
+        profile.minimumNoteDurationMs = inUse.minimumNoteDurationMs;
+    }
+
+    auto* mpe = apvts.getParameter (ParamIDs::mpeEnabled);
+    auto* bend = apvts.getParameter (ParamIDs::bendRange);
+
+    // A preset load puts both parameters back to their defaults under a chosen
+    // profile. A session that saved only the id has always reopened on the
+    // profile's own values then, and still does.
+    const bool parametersReset = std::abs (mpe->getValue() - mpe->getDefaultValue()) < 1.0e-4f
+                              && std::abs (bend->getValue() - bend->getDefaultValue()) < 1.0e-4f;
+
+    if (! presetLoaded || (! savedWhole && parametersReset))
+    {
+        applyControllerProfile (profile);
+        return;
+    }
+
+    // The restored parameters win. bend_range stops at 48 and profiles do not, so
+    // a parameter at the profile's own range, clamped, is no disagreement.
+    auto rt = ControllerRtSettings::fromProfile (profile);
+
+    if (std::abs (bend->getValue() - bend->convertTo0to1 ((float) rt.bendSemis)) > 1.0e-4f)
+    {
+        const double semitones = bend->convertFrom0to1 (bend->getValue());
+
+        if (savedWhole)
+        {
+            rt.bendSemis = semitones;   // the knob, which moves no string's own range
+        }
+        else
+        {
+            profile.setBendSemis (semitones);   // the page's stepper, all an id-only session kept of it
+            rt = ControllerRtSettings::fromProfile (profile);
+        }
+    }
+
+    rt.mpeEnabled = mpe->getValue() > 0.5f;
+
+    // The audio thread writes the published CC map over the interpreter's, so the
+    // preset block's has to be in it. Read as PresetManager reads it, not back from
+    // the interpreter, where a profile published just before may have landed since.
+    if (const auto midiMap = root.getProperty ("preset").getProperty ("midiMap", {}); auto* map = midiMap.getDynamicObject())
+    {
+        rt.ccMap.fill (MidiTarget::None);
+
+        for (const auto& entry : map->getProperties())
+        {
+            const int cc = entry.name.toString().getIntValue(), target = (int) entry.value;
+
+            if (juce::isPositiveAndBelow (cc, (int) rt.ccMap.size()) && juce::isPositiveAndBelow (target, (int) MidiTarget::NumTargets))
+                rt.ccMap[(size_t) cc] = (MidiTarget) target;
+        }
+    }
+
+    controllerStage.setProfile (profile, rt);
 }
 
 void LuthierAudioProcessor::resetEverything()
@@ -4206,8 +4514,12 @@ void LuthierAudioProcessor::writeState (juce::MemoryBlock& destData, juce::JSON:
     // (PresetBlocks.cpp); the top-level keys below are only read, for sessions
     // saved before.
     // SPEC-SWEEP (CT-2): the controller profile the player chose.
-    if (controllerStage.getProfileId().isNotEmpty())
-        root->setProperty ("controllerProfile", controllerStage.getProfileId());
+    // The id alone is what builds before controllerProfileData read.
+    if (const auto profile = controllerStage.getProfile(); profile.isValid())
+    {
+        root->setProperty ("controllerProfile", profile.id);
+        root->setProperty ("controllerProfileData", profile.toVar());
+    }
 
     root->setProperty ("aftertouchBends", doesAftertouchBend());   // SPEC-SWEEP PT-23
     root->setProperty ("bankSelectsPreset", doesBankSelectChoosePreset());   // SPEC-SWEEP IR-14
@@ -4355,6 +4667,11 @@ void LuthierAudioProcessor::restoreState (const void* data, int sizeInBytes, Res
     if (! reference::BoardState::extractFromHostJson (json, rawBoardState, &boardExtractError))
     {
         ErrorLog::write (ErrorLog::Severity::warn, "ReferencePedals", "HOST_SECTION_REJECTED", boardExtractError);
+
+        // As above: the next project save would replace the only copy.
+        if (scope == RestoreScope::full)
+            reportUnreadableState (data, sizeInBytes);
+
         return;
     }
 
@@ -4363,19 +4680,31 @@ void LuthierAudioProcessor::restoreState (const void* data, int sizeInBytes, Res
     // state and are not "an older or newer build's blob" in the sense those
     // rows mean.
     if (scope == RestoreScope::full)
+    {
         readStateFormat (*root, data, sizeInBytes);
+
+        // state-model.md 1: the A/B buffers belong to the session that filled
+        // them. Which slot is showing does travel (slotBActive, below).
+        if (slotA.getSize() > 0 || slotB.getSize() > 0)
+            stateNotices.addIfNotAlreadyThere (tr ("banner.abClearedByHost"));
+
+        slotA.reset();
+        slotB.reset();
+    }
 
     // Suppress only synchronous restore notifications on this control thread.
     // Concurrent actual host writes on another thread retain their action edge.
     const juce::ScopedValueSetter<const LuthierAudioProcessor*> restoreActions (referenceRestoreWriter, this);
     referenceExtendedCapture.releaseRestoredActions();
 
+    bool presetLoaded = false;
+
     if (root->hasProperty ("preset"))
     {
-        const bool loaded = presets.fromVar (root->getProperty ("preset"), scope == RestoreScope::full);
+        presetLoaded = presets.fromVar (root->getProperty ("preset"), scope == RestoreScope::full);
 
         if (scope == RestoreScope::full)
-            noteRestoredPresetBlock (root->getProperty ("preset"), loaded);
+            noteRestoredPresetBlock (root->getProperty ("preset"), presetLoaded);
     }
     else if (scope == RestoreScope::full)
         presets.getColumnSections().restore ({});
@@ -4542,15 +4871,9 @@ void LuthierAudioProcessor::restoreState (const void* data, int sizeInBytes, Res
     // SPEC-SWEEP (PT-23)
     setAftertouchBends (root->hasProperty ("aftertouchBends") && (bool) root->getProperty ("aftertouchBends"));
 
-    // SPEC-SWEEP (CT-2): re-apply the controller profile the session was using.
-    if (root->hasProperty ("controllerProfile"))
-    {
-        const ControllerProfileLibrary library;
-        const int index = library.indexOf (root->getProperty ("controllerProfile").toString());
-
-        if (index >= 0)
-            applyControllerProfile (library.getProfile (index));
-    }
+    // SPEC-SWEEP (CT-2): the controller profile the session was using. Undo and A/B
+    // too: applyAllNow above has just put the playing mode back to the parameter's.
+    restoreControllerProfile (*root, presetLoaded, scope);
 
     if (root->hasProperty ("presetMorphPosition"))
         if (auto* morph = apvts.getParameter (ParamIDs::presetMorphPosition))
@@ -5016,21 +5339,22 @@ void LuthierAudioProcessor::timerCallback()
     looper.drainPendingMidi();
 
     // live-performance 2: carry out whatever the MIDI thread asked for.
-    if (const int snapshot = pendingSnapshotRecall.exchange (-1, std::memory_order_relaxed);
-        snapshot >= 0)
+    if (const auto request = pendingLiveSelect.exchange (0, std::memory_order_relaxed); request != 0)
     {
-        recallSnapshot (snapshot);
-    }
+        const int preset = (int) (request & LiveSelect::presetMask) - 1;
+        const int snapshot = (int) ((request & LiveSelect::snapshotMask) >> LiveSelect::snapshotShift) - 1;
 
-    if (const int bank = pendingPresetSelect.exchange (-1, std::memory_order_relaxed);
-        bank >= 0 && presets.isScanned())
-    {
-        // Only when the library has already been scanned on the message thread:
-        // the first scan does disk IO and must never be triggered here, on the
-        // audio thread. A host that sends program changes has queried
-        // getNumPrograms (which scans) first, so in practice it always has been.
-        if (presets.loadPreset (bank))
+        // This is the message thread, so the library's first scan may happen
+        // here: a CLAP host never asks for the program list that would do it.
+        const bool loaded = preset >= 0 && presets.loadPreset (preset);
+
+        if (loaded)
             bridge.applyAllNow();
+
+        // The snapshot is the new preset's when the program change followed the
+        // bank select. One sent before it was for the preset now replaced.
+        if (snapshot >= 0 && (! loaded || (request & LiveSelect::snapshotIsNewer) != 0))
+            recallSnapshot (snapshot);
     }
 
     if (diagnostics.isCrashLogEnabled())

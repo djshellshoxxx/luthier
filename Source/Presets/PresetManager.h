@@ -173,8 +173,8 @@ public:
     /*  performance-budget.md 5.1 (QA-2.4): the folder scan - reading and
         feature-parsing every preset file - is deferred out of construction to
         the first time the list is actually read (a browser open, a host program
-        query, or a search). isScanned() lets the audio thread's program-change
-        path see whether that first scan has happened without triggering it. */
+        query, a MIDI bank select, or a search). isScanned() says whether that
+        first scan has happened without triggering it. */
     bool isScanned() const noexcept { return scanned.load(); }
 
     int getNumPresets() const noexcept { ensureScanned(); return presets.size(); }
@@ -424,8 +424,7 @@ private:
     std::map<juce::String, ScannedFile> scanCache;
 
     /*  False until the first scan has populated `presets` (see refresh /
-        ensureScanned). Atomic so the audio thread's isScanned() guard reads it
-        without a data race with the message thread that sets it. */
+        ensureScanned). Atomic: isScanned() may be read from any thread. */
     std::atomic<bool> scanned { false };
 
     int currentIndex = -1;

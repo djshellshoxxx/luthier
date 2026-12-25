@@ -10,6 +10,7 @@
 */
 
 #include "Pedal.h"
+#include <array>
 #include <atomic>
 #include <vector>
 
@@ -180,6 +181,7 @@ public:
 
 protected:
     void parameterChanged (int index, double value) override;
+    void resumeFromBypass() noexcept override {}
 
 private:
     double rateHz = 5.0, depth = 0.6, stereoPhase = 0.0;
@@ -234,6 +236,7 @@ public:
 
 protected:
     void parameterChanged (int index, double value) override;
+    void resumeFromBypass() noexcept override {}
 
 private:
     void updateIncrement() noexcept;
@@ -295,6 +298,7 @@ public:
 
 protected:
     void parameterChanged (int index, double value) override;
+    void resumeFromBypass() noexcept override;
 
 private:
     double timeMs = 375.0, feedback = 0.35, mix = 0.3;
@@ -305,6 +309,7 @@ private:
 
     std::vector<double> bufL, bufR;
     int size = 0, mask = 0, writeIndex = 0;
+    int numHeld = 0;   // samples written since the last reset or resume; older ones read as silence
 
     ExpSmoother timeSmooth;
     OnePoleLP dampL, dampR;
@@ -333,6 +338,7 @@ public:
 
 protected:
     void parameterChanged (int index, double value) override;
+    void resumeFromBypass() noexcept override;
 
 private:
     static constexpr int kFdnSize = 8;
@@ -340,12 +346,26 @@ private:
     double size = 0.5, decaySeconds = 2.0, damping = 0.5, preDelayMs = 20.0, mix = 0.25;
     int character = 0;   // 0 = plate, 1 = hall, 2 = room, 3 = chamber
 
+    /** How far back the network reads: each line, and the pre-delay. */
+    struct Taps
+    {
+        std::array<int, kFdnSize> line {};
+        int preDelay = 0;
+    };
+
+    // Rings of the longest length there is; a line is as long as its tap is far.
     static constexpr double kMaxLineSeconds = 0.35;
     std::vector<double> lines[kFdnSize];
-    int lineLengths[kFdnSize] = {};
-    int lineIndex[kFdnSize] = {};
+    int lineSize = 0, lineIndex = 0;
+    int numHeld = 0;   // as in DelayPedal, but counting only from the first sound
     OnePoleLP lineDamp[kFdnSize];
-    double feedbackGain = 0.7;
+
+    // Moving a tap would step, and starting the lines again would lose the tail,
+    // so a new set fades in over the old one. One fade runs at a time; the next
+    // takes whatever is wanted by then.
+    static constexpr double kTapFadeSeconds = 0.020;
+    Taps wanted, taps, nextTaps;
+    int fadeLength = 1, fadeLeft = 0;
 
     std::vector<double> preDelayBuf;
     int preSize = 0, preMask = 0, preIndex = 0;
@@ -353,7 +373,8 @@ private:
     Allpass1 diffusionL[4], diffusionR[4];
     DCBlocker dcL, dcR;
 
-    void rebuildLines();
+    void updateLineLengths() noexcept;
+    double feedbackGainFor (const Taps& t) const noexcept;
 };
 
 //==============================================================================
@@ -375,6 +396,7 @@ public:
 
 protected:
     void parameterChanged (int index, double value) override;
+    void resumeFromBypass() noexcept override;
 
 private:
     static constexpr int kSprings = 3;
@@ -385,6 +407,7 @@ private:
     std::vector<double> springBuf[kSprings];
     int springLen[kSprings] = {};
     int springIndex[kSprings] = {};
+    int numHeld = 0;   // as in DelayPedal
     Allpass1 dispersion[kSprings][kDispersion];
     OnePoleLP springTone[kSprings];
     Biquad bodyResonance;

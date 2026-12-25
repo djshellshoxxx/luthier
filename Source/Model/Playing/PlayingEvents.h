@@ -133,6 +133,8 @@ struct NoteOnEvent
         string at a steeper angle (harder, brighter, more click), an up-stroke
         at a shallower one (softer, more chirp, less click). */
     int    strumDirection = 0;
+
+    int    order = 0;   ///< stamped by PlayEventQueue
 };
 
 struct NoteOffEvent
@@ -141,6 +143,7 @@ struct NoteOffEvent
     int midiNote     = 60;
     int sampleOffset = 0;
     bool letRing     = false;
+    int order        = 0;   ///< stamped by PlayEventQueue
 };
 
 struct BendEvent
@@ -165,7 +168,11 @@ struct ControlEvent
 };
 
 //==============================================================================
-/** Fixed-capacity, allocation-free event queue for one block. */
+/** Fixed-capacity, allocation-free event queue for one block.
+
+    Note-ons and note-offs are kept apart, but each is stamped with its place
+    among the two: a strum, jitter or stagger moves an event's sample, and the
+    order they were played in is what says which note a note-off ends. */
 class PlayEventQueue
 {
 public:
@@ -178,21 +185,34 @@ public:
         numBends = 0;
         numPressures = 0;
         numControls = 0;
+        lastOrder = 0;
+        allNotesOffOrder = 0;
         overflowed = false;
     }
 
     bool addNoteOn (const NoteOnEvent& e) noexcept
     {
         if (numNoteOns >= kCapacity) { overflowed = true; return false; }
-        noteOns[numNoteOns++] = e;
+        noteOns[numNoteOns] = e;
+        noteOns[numNoteOns++].order = ++lastOrder;
         return true;
     }
 
-    bool addNoteOff (const NoteOffEvent& e) noexcept
+    /** @p first: let go before anything else in this queue was played. */
+    bool addNoteOff (const NoteOffEvent& e, bool first = false) noexcept
     {
         if (numNoteOffs >= kCapacity) { overflowed = true; return false; }
-        noteOffs[numNoteOffs++] = e;
+        noteOffs[numNoteOffs] = e;
+        noteOffs[numNoteOffs++].order = first ? 0 : ++lastOrder;
         return true;
+    }
+
+    /** What was played before this and has not sounded by @p sampleOffset never
+        does. The strings already sounding need their own note-offs. */
+    void addAllNotesOff (int sampleOffset) noexcept
+    {
+        allNotesOffOrder = ++lastOrder;
+        allNotesOffSample = sampleOffset;
     }
 
     bool addBend (const BendEvent& e) noexcept
@@ -230,6 +250,10 @@ public:
 
     NoteOnEvent& getMutableNoteOn (int i) noexcept { return noteOns[juce::jlimit (0, kCapacity - 1, i)]; }
 
+    int getLastOrder() const noexcept         { return lastOrder; }
+    int getAllNotesOffOrder() const noexcept  { return allNotesOffOrder; }   ///< 0 = none
+    int getAllNotesOffSample() const noexcept { return allNotesOffSample; }
+
     /** True if the block produced more events than the queue can hold. Surfaces in
         the diagnostics panel rather than failing silently. */
     bool didOverflow() const noexcept { return overflowed; }
@@ -242,6 +266,7 @@ private:
     ControlEvent  controls[kCapacity];
 
     int numNoteOns = 0, numNoteOffs = 0, numBends = 0, numPressures = 0, numControls = 0;
+    int lastOrder = 0, allNotesOffOrder = 0, allNotesOffSample = 0;
     bool overflowed = false;
 };
 

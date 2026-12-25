@@ -149,7 +149,7 @@ void BoardEngine::discardRuntimeLocked() noexcept
     for (auto& segment : segments) { segment.current = segment.pending = nullptr; }
     retired.reclaimAll(); latest.reset();
     planReader.reset();
-    running.store (false); targetActive.store (false); latencySamples.store (0);
+    running.store (false); targetActive.store (false); latencySamples.store (0); pathLatencySamples.store (0);
 }
 bool BoardEngine::publish (const std::vector<PedalInstance>& instances, const BoardSettings& settings,
     TopologyInfo& info, juce::String& error, const BoardCommand* intent, bool hostEcho)
@@ -188,6 +188,7 @@ bool BoardEngine::publishLocked (const std::vector<PedalInstance>& instances, co
     // Bypass retains the same physical dry delay, including the post-cab path.
     targetActive.store (active || plan->topology.latencyTotal > 0, std::memory_order_release);
     latencySamples.store (settings.reportLatency ? plan->topology.latencyTotal : 0, std::memory_order_release);
+    pathLatencySamples.store (plan->topology.latencyTotal, std::memory_order_release);
     auto old = std::move (latest); latest = std::move (plan);
     live.store (latest.get(), std::memory_order_seq_cst);
     if (! hostEcho && intent)
@@ -574,6 +575,7 @@ void BoardEngine::beginEvents (const midi::RouteOut& routed) noexcept
         }
     }
     latencySamples.store (extended (ExtendedHostField::ReportLatency) >= 0.5f ? plan->topology.latencyTotal : 0);
+    pathLatencySamples.store (plan->topology.latencyTotal);
 }
 void BoardEngine::process (double* left, double* right, int n, Placement placement) noexcept
 {

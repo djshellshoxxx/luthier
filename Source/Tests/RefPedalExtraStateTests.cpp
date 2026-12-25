@@ -85,9 +85,11 @@ LUTHIER_TEST (RefPedalExtraState, liveAdjacentDoubleCaptureAndExplicitRestoreUse
     auto restored = pool.acquire (p, error, first.get(), true); CHECK (restored != nullptr); if (! restored) return;
     CHECK (restored != first); juce::var extra; restored->pedal->saveExtra (extra);
     CHECK (static_cast<double> (extra["vendor"]) == 1.e-200);
+    p.extras.getDynamicObject()->setProperty ("unknown", "retain me");
     Board board; CHECK (board.setAssetStore (nullptr)); BoardSettings settings;
     CHECK (board.model().replaceAll ({ p }, settings)); latestExtraPedal->publishValue (changed);
     std::vector<PedalInstance> captured; board.model().snapshot (captured, settings);
     CHECK (captured.size() == 1); if (captured.size() != 1) return;
     CHECK (static_cast<double> (captured[0].extras["vendor"]) == changed);
+    CHECK (captured[0].extras["unknown"].toString() == "retain me");
 }

@@ -326,3 +326,75 @@ LUTHIER_TEST (EngineRenderContinuity, theEngineSwapFadeWaitsForTheSeam)
     CHECK_NEAR (audio.getMagnitude (0, seam), 0.0f, 1.0e-6f);
     CHECK (audio.getMagnitude (seam, 512) > 1.0e-3f);
 }
+
+LUTHIER_TEST (EngineRenderContinuity, anOfflineBounceWaitsForAStructuralEdit)
+{
+    LuthierAudioProcessor processor;
+    processor.setNonRealtime (true);
+    processor.prepareToPlay (48000.0, 512);
+    juce::MidiBuffer midi;
+    for (const int note : { 40, 47, 52, 56, 59, 64 })
+        midi.addEvent (juce::MidiMessage::noteOn (1, note, (juce::uint8) 110), 0);
+
+    juce::AudioBuffer<float> audio (2, 512);
+    for (int block = 0; block < 20; ++block)
+    {
+        audio.clear();
+        processor.processBlock (audio, midi);
+        midi.clear();
+    }
+    CHECK (audio.getMagnitude (0, 512) > 1.0e-3f);
+
+    juce::WaitableEvent ready;
+    std::atomic<bool> locked { false }, released { false };
+    std::thread edit ([&]
+    {
+        const juce::ScopedTryLock ownership (processor.getParameterBridge().getEngineLock());
+        locked.store (ownership.isLocked());
+        ready.signal();
+        juce::Thread::sleep (60);
+        released.store (true);
+    });
+    const bool started = ready.wait (2000);
+    audio.clear();
+    processor.processBlock (audio, midi);
+    const bool waited = released.load();
+    edit.join();
+
+    CHECK (started && locked.load());
+    CHECK (waited);
+    // A real-time block fades to silence here; the bounce keeps the chord whole.
+    CHECK (audio.getMagnitude (0, 256, 256) > 1.0e-3f);
+    processor.releaseResources();
+}
+
+LUTHIER_TEST (EngineRenderContinuity, anOfflineBlockPostsItsStructuralChangeAtOnce)
+{
+    for (const bool offline : { false, true })
+    {
+        LuthierAudioProcessor processor;
+        processor.setNonRealtime (offline);
+        processor.prepareToPlay (48000.0, 256);
+        auto& bridge = processor.getParameterBridge();
+        bridge.applyAllNow();
+
+        auto* tuning = processor.getState().getParameter (ParamIDs::tuningPreset);
+        CHECK (tuning != nullptr);
+        if (tuning == nullptr)
+            return;
+        tuning->setValueNotifyingHost (tuning->getValue() > 0.5f ? 0.0f : 1.0f);
+
+        juce::AudioBuffer<float> audio (2, 256);
+        juce::MidiBuffer midi;
+        audio.clear();
+        processor.processBlock (audio, midi);
+
+        // No message has been dispatched since, so the timer has not run: a live
+        // block leaves the posting to it, an offline block has already posted.
+        CHECK (bridge.isStructuralChangePending());
+        CHECK (bridge.isStructuralUpdatePosted() == offline);
+        bridge.flushPendingStructuralChange();
+        CHECK (! bridge.isStructuralChangePending());
+        processor.releaseResources();
+    }
+}
