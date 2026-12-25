@@ -597,7 +597,11 @@ void LuthierEngine::applyPartSwapLive (const PendingPartSwap& swap) noexcept
     spec = d.spec;
 
     for (int i = 0; i < kMaxStrings; ++i)
+    {
         customGauges[(size_t) i] = i < (int) d.gaugesIn.size() ? d.gaugesIn[(size_t) i] : 0.0;
+        partsStringMaterial[(size_t) i] = i < (int) d.stringMaterialOverride.size() ? d.stringMaterialOverride[(size_t) i] : -1;
+        partsStringWound[(size_t) i] = i < (int) d.stringWoundOverride.size() ? d.stringWoundOverride[(size_t) i] : -1;
+    }
 
     partsBody = d.body;
 
@@ -643,21 +647,7 @@ void LuthierEngine::applyPartSwapLive (const PendingPartSwap& swap) noexcept
     coupling.setAmount (spec.couplingAmount);
 
     for (int i = 0; i < numStrings; ++i)
-    {
-        const double openHz = tuning.getEffectiveOpenFrequency (i);
-        auto s = StringMaterials::computeSpec (spec.stringMaterial, spec.stringGauge, StringAge::Fresh, i, openHz,
-                                               spec.scaleLengthMm, gaugeOverrideInches (spec, customGauges[(size_t) i], i));
-
-        bool accepted = true;
-        s.tensionNewtons = validator.checkTension (i, s.tensionNewtons, spec.scaleLengthMm, samplePosition, accepted);
-        s.sustainSeconds = validator.checkDamping (i, s.sustainSeconds, openHz, samplePosition);
-        stringSpecs[(size_t) i] = s;
-
-        strings[(size_t) i].setPhysical (StringMaterials::toPhysical (s, spec.scaleLengthMm));
-        strings[(size_t) i].setNoiseAmount (slideNoise * s.squeak * aging.getFactors (i).squeakScale, fretNoise);
-        strings[(size_t) i].setFretBuzz (fretless ? 0.0 : fretBuzzAmount, fretActionMm);
-        applyRealismStringInfo (i, s);   // REALISM-A, as refreshStringPhysics
-    }
+        applyRealismStringInfo (i, fitString (i, tuning.getEffectiveOpenFrequency (i)));   // REALISM-A, as refreshStringPhysics
 
     aging.markDirty();
 
@@ -991,6 +981,40 @@ void LuthierEngine::applyRealismStringInfo (int i, const StringSpec& s) noexcept
 }
 
 //==============================================================================
+const StringSpec& LuthierEngine::fitString (int i, double openHz) noexcept
+{
+    // workshop-ui.md 3.3: a parts guitar may override one string's material or winding.
+    // string-aging.md 5: the spec is always Fresh; the set's age comes
+    // from StringAging, per string, as multipliers on the string.
+    const int materialOverride = partsStringMaterial[(size_t) i];
+    const auto material = materialOverride >= 0 ? (StringMaterial) materialOverride : spec.stringMaterial;
+
+    auto s = StringMaterials::computeSpec (material, spec.stringGauge, StringAge::Fresh, i, openHz, spec.scaleLengthMm,
+                                           gaugeOverrideInches (spec, customGauges[(size_t) i], i), partsStringWound[(size_t) i]);
+
+    // Validator check 1: a tuning that would need an impossible tension is
+    // corrected, and the correction is logged.
+    bool accepted = true;
+    s.tensionNewtons = validator.checkTension (i, s.tensionNewtons, spec.scaleLengthMm, samplePosition, accepted);
+
+    // Validator check 3: the decay envelope has to be plausible for the pitch.
+    s.sustainSeconds = validator.checkDamping (i, s.sustainSeconds, openHz, samplePosition);
+
+    stringSpecs[(size_t) i] = s;
+
+    auto physical = StringMaterials::toPhysical (s, spec.scaleLengthMm);
+
+    // sustain-and-decay.md 7: the core, the tension and the material's
+    // stiffness, for the tension pitch and the longitudinal ping.
+    physical.coreDiameterMm = s.coreDiameterMm;
+    physical.tensionNewtons = s.tensionNewtons;
+    physical.youngsModulus = StringMaterials::get (material).youngsModulusPa;
+    strings[(size_t) i].setPhysical (physical);
+    strings[(size_t) i].setNoiseAmount (slideNoise * s.squeak * aging.getFactors (i).squeakScale, fretNoise);
+    strings[(size_t) i].setFretBuzz (fretless ? 0.0 : fretBuzzAmount, fretActionMm);
+    return stringSpecs[(size_t) i];
+}
+
 void LuthierEngine::refreshStringPhysics()
 {
     // string-aging.md 3.1: the seed's per-string jitter, before the detune
@@ -1001,41 +1025,8 @@ void LuthierEngine::refreshStringPhysics()
     {
         const double openHz = tuning.getEffectiveOpenFrequency (i);
 
-        // workshop-ui.md 3.3: a parts guitar may override one string's material or winding.
-        // string-aging.md 5: the spec is always Fresh; the set's age comes
-        // from StringAging, per string, as multipliers on the string.
-        const int materialOverride = partsStringMaterial[(size_t) i];
+        const auto& s = fitString (i, openHz);
 
-        auto s = StringMaterials::computeSpec (materialOverride >= 0 ? (StringMaterial) materialOverride : spec.stringMaterial,
-                                               spec.stringGauge,
-                                               StringAge::Fresh,
-                                               i,
-                                               openHz,
-                                               spec.scaleLengthMm,
-                                               gaugeOverrideInches (spec, customGauges[(size_t) i], i),
-                                               partsStringWound[(size_t) i]);
-
-        // Validator check 1: a tuning that would need an impossible tension is
-        // corrected, and the correction is logged.
-        bool accepted = true;
-        s.tensionNewtons = validator.checkTension (i, s.tensionNewtons, spec.scaleLengthMm,
-                                                  samplePosition, accepted);
-
-        // Validator check 3: the decay envelope has to be plausible for the pitch.
-        s.sustainSeconds = validator.checkDamping (i, s.sustainSeconds, openHz, samplePosition);
-
-        stringSpecs[(size_t) i] = s;
-
-        auto physical = StringMaterials::toPhysical (s, spec.scaleLengthMm);
-
-        // sustain-and-decay.md 7: the core, the tension and the material's
-        // stiffness, for the tension pitch and the longitudinal ping.
-        physical.coreDiameterMm = s.coreDiameterMm;
-        physical.tensionNewtons = s.tensionNewtons;
-        physical.youngsModulus = StringMaterials::get (spec.stringMaterial).youngsModulusPa;
-        strings[(size_t) i].setPhysical (physical);
-        strings[(size_t) i].setNoiseAmount (slideNoise * s.squeak * aging.getFactors (i).squeakScale, fretNoise);
-        strings[(size_t) i].setFretBuzz (fretless ? 0.0 : fretBuzzAmount, fretActionMm);
         // A silent string sits at its open pitch. A ringing one keeps the pitch it
         // is playing: snapping a fretted note to open and gliding it back on the
         // next block (the per-block retune) is a 2 ms pitch jump mid-note, which

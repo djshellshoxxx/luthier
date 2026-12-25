@@ -186,6 +186,10 @@ public:
         scale length and tuning. Called whenever any of those change. */
     void refreshStringPhysics();
 
+    /** One string from the guitar as it stands: its spec, its checks and its physics. A
+        live part swap calls it on the audio thread, so nothing here allocates or waits. */
+    const StringSpec& fitString (int i, double openHz) noexcept;
+
     /** Loads the body IR that matches the current body configuration. If none
         is available the body engine is switched to modal synthesis, so the
         instrument never loses its body entirely. */

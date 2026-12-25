@@ -66,7 +66,7 @@ public:
 
     //==========================================================================
     void setMode (Mode m) noexcept;
-    Mode getMode() const noexcept { return mode; }
+    Mode getMode() const noexcept { return mode.load (std::memory_order_relaxed); }
 
     /** Rebuilds the modal bank from a body configuration. Safe to call from the
         message thread: the new bank is staged and swapped in on the audio thread. */
@@ -173,7 +173,10 @@ private:
     int maxBlock = 512;
     bool prepared = false;
 
-    Mode mode = Mode::Convolution;
+    // The message thread sets it while the engine is parked, and the audio thread reads it
+    // for the latency even then.
+    std::atomic<Mode> mode { Mode::Convolution };
+    static_assert (std::atomic<Mode>::is_always_lock_free);
     BodyConfig config;
 
     // --- convolution ---------------------------------------------------------

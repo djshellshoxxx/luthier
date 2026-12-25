@@ -8,6 +8,7 @@
 #include "../PluginProcessor.h"
 #include "../Model/Workshop/PartAcoustics.h"
 
+#include <set>
 #include <thread>
 
 using namespace luthier;
@@ -217,4 +218,100 @@ LUTHIER_TEST (PartSwap, aLiveSwapEndsWhereAParkedOneDoes)
 
     CHECK_MSG (peak > 1.0e-3, "no note");
     CHECK_MSG (diff <= peak * 1.0e-3, "live and parked swaps differ by " + juce::String (juce::Decibels::gainToDecibels (diff / peak), 1) + " dB");
+}
+
+/*  workshop-ui.md 3.3: one string's own material and winding, and what the tension
+    pitch reads off every string, come through a live swap as they do a parked one. */
+LUTHIER_TEST (PartSwap, aLiveSwapFitsTheSameStringsAsAParkedOne)
+{
+    PartLibrary library;
+    library.refresh();
+
+    const auto plain = factoryGuitar (library, GuitarType::LesPaul);
+    auto overridden = plain;
+    overridden.stringOverrides[5].material = "phosphor_bronze";
+    overridden.stringOverrides[2].wound = plain.stringOverrides[2].wound == 1 ? 0 : 1;
+
+    auto otherPickup = overridden;
+
+    for (const auto& part : library.getParts (PartType::pickup))
+        if (part->name != overridden.get (GuitarSlot::pickupBridge)->name)
+            { otherPickup.parts[(size_t) GuitarSlot::pickupBridge] = part; break; }
+
+    struct Case { const char* what; const WorkshopGuitar* from; const WorkshopGuitar* to; };
+
+    for (const auto& c : { Case { "the override itself", &plain, &overridden }, Case { "another part", &overridden, &otherPickup },
+                           Case { "the override taken off", &overridden, &plain } })
+    {
+        const auto to = mapSpec (*c.to);
+        LuthierEngine live, parked;
+
+        for (auto* engine : { &live, &parked })
+        {
+            engine->prepare (kSr, kBlock);
+            engine->applyWorkshopGuitar (mapSpec (*c.from), GuitarType::LesPaul);
+        }
+
+        std::vector<float> out ((size_t) (kSr * 0.5), 0.0f);
+        bool taken = false;
+        renderAround (live, out, (int) (kSr * 0.2), [&] { taken = live.swapPartsAtBlockBoundary (to, GuitarType::LesPaul); });
+        CHECK_MSG (taken, juce::String (c.what) + ": the swap was not taken live");
+        parked.applyWorkshopGuitar (to, GuitarType::LesPaul);
+
+        for (int s = 0; s < 6; ++s)
+        {
+            const auto& a = live.getString (s).getPhysical();
+            const auto& b = parked.getString (s).getPhysical();
+            const auto same = [] (double x, double y) { return std::abs (x - y) <= 1.0e-9 * juce::jmax (1.0e-12, std::abs (y)); };
+            CHECK_MSG (same (a.diameterMm, b.diameterMm) && same (a.linearDensity, b.linearDensity) && a.wound == b.wound
+                         && same (a.inharmonicityB, b.inharmonicityB) && same (a.sustainSeconds, b.sustainSeconds)
+                         && same (a.openBrightnessHz, b.openBrightnessHz),
+                       juce::String (c.what) + ": string " + juce::String (s) + " is not the one a reload fits");
+            CHECK_MSG (b.coreDiameterMm > 0.0 && same (a.coreDiameterMm, b.coreDiameterMm) && same (a.tensionNewtons, b.tensionNewtons)
+                         && same (a.youngsModulus, b.youngsModulus),
+                       juce::String (c.what) + ": string " + juce::String (s) + " lost its tension pitch");
+        }
+    }
+}
+
+/*  The host's thread reads the latency while a guitar is loaded on the message thread.
+    (A race here is ThreadSanitizer's to find; this gives it the case.) */
+LUTHIER_TEST (PartSwap, theLatencyIsReadableWhileAGuitarLoads)
+{
+    PartLibrary library;
+    library.refresh();
+    const auto electric = mapSpec (factoryGuitar (library, GuitarType::LesPaul));
+    const auto acoustic = mapSpec (factoryGuitar (library, GuitarType::Dreadnought));
+
+    LuthierEngine engine;
+    engine.prepare (kSr, kBlock);
+    std::set<int> valid;
+
+    engine.applyWorkshopGuitar (acoustic, GuitarType::Dreadnought);
+    valid.insert (engine.getLatencySamples());
+    engine.applyWorkshopGuitar (electric, GuitarType::LesPaul);
+    valid.insert (engine.getLatencySamples());
+
+    std::atomic<bool> stop { false };
+    std::atomic<int> strange { 0 };
+    std::thread host ([&]
+    {
+        juce::AudioBuffer<float> buffer (2, kBlock);
+
+        while (! stop.load())
+        {
+            juce::MidiBuffer midi;
+            engine.processBlock (buffer, midi);
+
+            if (valid.count (engine.getLatencySamples()) == 0)
+                ++strange;
+        }
+    });
+
+    for (int i = 0; i < 12; ++i)
+        engine.applyWorkshopGuitar (i % 2 == 0 ? acoustic : electric, i % 2 == 0 ? GuitarType::Dreadnought : GuitarType::LesPaul);
+
+    stop.store (true);
+    host.join();
+    CHECK_MSG (strange.load() == 0, juce::String (strange.load()) + " blocks reported a latency of neither guitar");
 }
