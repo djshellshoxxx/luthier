@@ -1811,8 +1811,12 @@ void ParameterBridge::applyToEngine() noexcept
     }
 
     {
+        // CC 75 picks the bar up too, so it is on when the technique says so.
+        auto& tech = engine.getTechniqueEngine();
+        tech.setSlideGuitarMode (value (ParamIDs::slideGuitar) > 0.5f);
+
         SlideSettings slide;
-        slide.enabled          = value (ParamIDs::slideGuitar) > 0.5f;
+        slide.enabled          = tech.isSlideGuitarMode();
         slide.mode             = (SlideMode) juce::jlimit (0, (int) SlideMode::numModes - 1,
                                                            (int) value (ParamIDs::slideMode));
         slide.pressure         = value (ParamIDs::slidePressure);
@@ -1911,6 +1915,8 @@ void ParameterBridge::applyToEngine() noexcept
             lastBendRange = bend;
         }
     }
+    // Strum speed and direction, humanise, vibrato rate and slide guitar are pushed
+    // every block; the interpreter keeps CC 75-79 until the parameter moves (SharedSetting).
     // strum-dynamics 1.1 source 4: live chords cross at the plugin-global
     // velocity, which strum_speed (ms per string) used to set.
     interp.setStrumSpeedMs (1000.0 / juce::jmax (1.0, (double) value (ParamIDs::strumCrossingSps)));
@@ -1929,7 +1935,7 @@ void ParameterBridge::applyToEngine() noexcept
 
     // SPEC-SWEEP (RE-5): one humanise source - the macro scales the rhythm
     // engine's (kit) feel too, 1 at the macro's default of 0.4.
-    engine.getRhythmEngine().setHumaniseScale (macroHumanize / 0.4);
+    engine.getRhythmEngine().setHumaniseScale (interp.getHumanisation().amount / 0.4);   // CC 79 included
 
     // ---- strum (strum-dynamics.md 7) --------------------------------------------
     {
@@ -2019,7 +2025,6 @@ void ParameterBridge::applyToEngine() noexcept
 
     auto& tech = engine.getTechniqueEngine();
     tech.setLegatoWindowMs (value (ParamIDs::legatoWindow));
-    tech.setSlideGuitarMode (value (ParamIDs::slideGuitar) > 0.5f);
 
     engine.setVibratoRate (value (ParamIDs::vibratoRate));
     engine.setVibratoDepthCents (value (ParamIDs::vibratoDepth));
@@ -2654,6 +2659,11 @@ void ParameterBridge::applyAllNow()
     const juce::ScopedLock sl (engineLock);
     const LuthierEngine::ScopedAudioExclusion excluded (engine);
     structuralInitialised = false;
+
+    // A preset, a reset or an undo: every knob is where it says, whatever CC 75-79 did.
+    engine.getMidiInterpreter().releaseControllerSettings();
+    engine.getTechniqueEngine().releaseControllerSettings();
+
     applyToEngine();
     cancelPendingUpdate();
     applyStructural();

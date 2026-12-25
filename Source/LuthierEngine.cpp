@@ -98,7 +98,7 @@ void LuthierEngine::prepare (double sampleRate, int maxBlockSize)
         strings[(size_t) i].prepare (sr, maxBlock);
         vibratoLfo[(size_t) i].prepare (sr);
         vibratoLfo[(size_t) i].setShape (Lfo::Shape::FingerVibrato);
-        vibratoLfo[(size_t) i].setRate (vibratoRate);
+        vibratoLfo[(size_t) i].setRate (midi.getVibratoRate());
 
         // Offsetting the phases stops six strings from wobbling in lockstep,
         // which no two fingers ever do.
@@ -2587,7 +2587,7 @@ void LuthierEngine::updatePerBlockModulation (int numSamples) noexcept
 
     for (int s = 0; s < numStrings; ++s)
     {
-        vibratoLfo[(size_t) s].setRate (vibratoRate);
+        vibratoLfo[(size_t) s].setRate (midi.getVibratoRate());
 
         // Vibrato depth comes from the mod wheel or aftertouch, and it ramps in
         // rather than appearing instantly: a player's hand takes a moment to start
@@ -3136,6 +3136,15 @@ void LuthierEngine::processSubBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
     assistSetContext (rhythm.isEnabled() && rhythm.isDriving());   // FEAT-ASSIST: 5's explicit rows
     midi.processBlock (played, numSamples, samplePosition, events);
+
+    // CC 75 picks the bar up, or puts it down, for the notes of its own block too.
+    if (const bool held = technique.isSlideGuitarMode(); held != slideGuitarHeld)
+    {
+        slideGuitarHeld = held;
+        auto settings = slide.getSettings();
+        settings.enabled = held;
+        slide.setSettings (settings);
+    }
 
     // easter-egg: the player just performed the Dueling Banjos opening motif.
     // Re-voice the strings as a banjo in place (a coefficient change under the

@@ -360,6 +360,9 @@ Defaults, all remappable in the preset.
 | 78 | Vibrato rate |
 | 79 | Humanize amount |
 
+CC 75 to 79 share their setting with a control on screen. Whichever moved last
+holds; loading a preset or a reset gives the setting back to the control.
+
 Aftertouch drives vibrato depth by default; it can be switched to bend (Options >
 Controllers, "Aftertouch bends the note").
 

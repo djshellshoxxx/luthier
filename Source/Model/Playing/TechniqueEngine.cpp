@@ -22,6 +22,8 @@ void TechniqueEngine::reset() noexcept
         s.lastNoteSample = -1000000;
         s.lastTechnique = Technique::Pluck;
     }
+
+    releaseControllerSettings();
 }
 
 //==============================================================================

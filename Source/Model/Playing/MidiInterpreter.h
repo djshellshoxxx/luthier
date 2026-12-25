@@ -189,7 +189,7 @@ public:
     void setStrumSpeedMs (double msPerString) noexcept;
     double getStrumSpeedMs() const noexcept { return strumSpeedMs; }
 
-    void setStrumDirection (StrumDirection d) noexcept { strumDirection = d; }
+    void setStrumDirection (StrumDirection d) noexcept { strumDirection.push (d); }
     StrumDirection getStrumDirection() const noexcept { return strumDirection; }
 
     /** strum-dynamics 7: the gesture's shape for live chords. Their speed comes
@@ -238,7 +238,12 @@ public:
         double amount = 1.0;           ///< Master scaler on all of the above.
     };
 
-    void setHumanisation (const Humanisation& h) noexcept { humanise = h; }
+    void setHumanisation (const Humanisation& h) noexcept
+    {
+        humanise = h;
+        humaniseAmount.push (h.amount);
+        humanise.amount = humaniseAmount;
+    }
     const Humanisation& getHumanisation() const noexcept { return humanise; }
 
     //==========================================================================
@@ -258,7 +263,12 @@ public:
 
     /** The deeper of the vibrato asked of every string and what the finger on this one asks. */
     double getStringVibratoDepth (int stringIndex) const noexcept;
+    void setVibratoRate (double hz) noexcept { vibratoRate.push (juce::jlimit (0.5, 12.0, hz)); }
     double getVibratoRate() const noexcept { return vibratoRate; }
+
+    /** Strum speed and direction, vibrato rate and humanise amount go back from
+        whatever CC 76 to 79 left them at to what was set. */
+    void releaseControllerSettings() noexcept;
     double getWhammyPosition() const noexcept { return whammyPosition; }
     double getExpression() const noexcept { return expressionValue; }
     double getPickPosition() const noexcept { return pickPosition; }
@@ -454,8 +464,8 @@ private:
     double chordWindowMs = 2.0;
     int chordWindowSamples = 96;
 
-    double strumSpeedMs = 9.0;
-    StrumDirection strumDirection = StrumDirection::Down;
+    SharedSetting<double> strumSpeedMs { 9.0 };                              // CC 76
+    SharedSetting<StrumDirection> strumDirection { StrumDirection::Down };   // CC 77
     bool nextStrumIsUp = false;
 
     StrumSettings strumSettings;
@@ -477,7 +487,7 @@ private:
     bool sustainDown = false;
     bool sostenutoDown = false;
     double vibratoDepth = 0.0;
-    double vibratoRate = 5.0;
+    SharedSetting<double> vibratoRate { 5.2 };                               // CC 78
     double whammyPosition = 0.0;
     double expressionValue = 0.5;
     double pickPosition = 0.5;
@@ -496,6 +506,7 @@ private:
 
     RtRandom rng { 0x4D1D1ull };
     Humanisation humanise;
+    SharedSetting<double> humaniseAmount { Humanisation().amount };          // CC 79
 
     // ==== BEGIN FEAT-ASSIST ====
     AutoArticulator autoArt;

@@ -12,6 +12,7 @@
 */
 
 #include "PlayingEvents.h"
+#include "SharedSetting.h"
 #include <array>
 
 namespace luthier
@@ -48,7 +49,9 @@ public:
         trigger was held (a Tap with a touch, harmonic-realism.md 3). */
     bool lastDecisionWasTappedHarmonic() const noexcept { return lastTappedHarmonic; }
     void setSlideMode (bool on) noexcept { slideMode = on; }
-    void setSlideGuitarMode (bool on) noexcept { slideGuitarMode = on; }
+    void setSlideGuitarMode (bool on) noexcept { slideGuitarMode.push (on); }
+    void controlSlideGuitarMode (bool on) noexcept { slideGuitarMode.control (on); }   // CC 75
+    void releaseControllerSettings() noexcept { slideGuitarMode.release(); }
     void setFretlessMode (bool on) noexcept { fretless = on; }
 
     bool isSlideGuitarMode() const noexcept { return slideGuitarMode; }
@@ -158,7 +161,7 @@ private:
     bool tappedHarmonicTrigger = false;
     bool lastTappedHarmonic = false;
     bool slideMode = false;
-    bool slideGuitarMode = false;
+    SharedSetting<bool> slideGuitarMode { false };
     bool fretless = false;
 
     bool harmonicVelocityTrigger = false;

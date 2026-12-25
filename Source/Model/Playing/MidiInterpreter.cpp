@@ -92,6 +92,7 @@ void MidiInterpreter::reset() noexcept
     // starts from the old preset's last value and does not repeat.
     expressionValue = 0.5;
     pickPosition = 0.5;
+    releaseControllerSettings();
     // SPEC-SWEEP PT-21: CC 11 scales the master gain, so a stale value makes the
     // first render after a fresh engine differ from every later one (the whole
     // preset renders 4.15 dB apart). Back to unity like the controllers above.
@@ -157,6 +158,15 @@ void MidiInterpreter::setStringBendRange (int stringIndex, double semitones) noe
         stringBendRange[(size_t) stringIndex] = juce::jlimit (0.5, 96.0, semitones);
 }
 
+void MidiInterpreter::releaseControllerSettings() noexcept
+{
+    strumSpeedMs.release();
+    strumDirection.release();
+    vibratoRate.release();
+    humaniseAmount.release();
+    humanise.amount = humaniseAmount;
+}
+
 void MidiInterpreter::resetChannelMap() noexcept
 {
     // The default convention: channel 1 is the high E, and the strings run
@@ -195,7 +205,7 @@ void MidiInterpreter::setChordWindowMs (double ms) noexcept
 
 void MidiInterpreter::setStrumSpeedMs (double ms) noexcept
 {
-    strumSpeedMs = juce::jlimit (0.0, 60.0, ms);
+    strumSpeedMs.push (juce::jlimit (0.0, 60.0, ms));
 }
 
 int MidiInterpreter::getLatencySamples() const noexcept
@@ -1649,14 +1659,14 @@ void MidiInterpreter::applyTarget (MidiTarget target, double value, int blockOff
     switch (target)
     {
         case MidiTarget::VibratoDepth:      vibratoDepth = value; break;
-        case MidiTarget::VibratoRate:       vibratoRate = juce::jmap (value, 3.0, 8.0); break;
+        case MidiTarget::VibratoRate:       vibratoRate.control (juce::jmap (value, 3.0, 8.0)); break;
         case MidiTarget::WhammyBar:         whammyPosition = value * 2.0 - 1.0; break;
         case MidiTarget::Expression:        expressionValue = value; break;
         case MidiTarget::PickPosition:      pickPosition = value; pickPositionMoved = true; break;
         case MidiTarget::PalmMute:          technique->setPalmMuteAmount (value); break;
         case MidiTarget::MutedPick:         technique->setMutedPickAmount (value); break;
         case MidiTarget::SlideToggle:       technique->setSlideMode (value >= 0.5); break;
-        case MidiTarget::SlideGuitarToggle: technique->setSlideGuitarMode (value >= 0.5); break;
+        case MidiTarget::SlideGuitarToggle: technique->controlSlideGuitarMode (value >= 0.5); break;
         case MidiTarget::PinchHarmonic:     technique->setPinchHarmonicTrigger (value >= 0.5); break;
         case MidiTarget::NaturalHarmonic:   technique->setNaturalHarmonicTrigger (value >= 0.5); break;
         case MidiTarget::Tap:               technique->setTapTrigger (value >= 0.5); break;
@@ -1670,15 +1680,18 @@ void MidiInterpreter::applyTarget (MidiTarget target, double value, int blockOff
             break;
 
         case MidiTarget::RestStroke:        restStrokeHeld = value >= 0.5; break;
-        case MidiTarget::StrumSpeed:        setStrumSpeedMs (juce::jmap (value, 0.0, 30.0)); break;
+        case MidiTarget::StrumSpeed:        strumSpeedMs.control (juce::jmap (value, 0.0, 30.0)); break;
 
         case MidiTarget::StrumDirection:
-            strumDirection = (value < 0.33) ? StrumDirection::Down
-                           : (value < 0.66) ? StrumDirection::Up
-                                            : StrumDirection::Alternate;
+            strumDirection.control ((value < 0.33) ? StrumDirection::Down
+                                  : (value < 0.66) ? StrumDirection::Up
+                                                   : StrumDirection::Alternate);
             break;
 
-        case MidiTarget::Humanize:          humanise.amount = value; break;
+        case MidiTarget::Humanize:
+            humaniseAmount.control (value);
+            humanise.amount = value;
+            break;
 
         // SPEC-SWEEP (PT-21): these land on plugin parameters rather than on
         // the interpreter. The master level is read by the parameter bridge

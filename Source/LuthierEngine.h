@@ -451,7 +451,7 @@ public:
     void setNoiseAmounts (double slide, double fret, double release, double bodyKnock, double pickAttack) noexcept;
     void setAmpBuzzAmount (double amount) noexcept;
 
-    void setVibratoRate (double hz) noexcept { vibratoRate = juce::jlimit (0.5, 12.0, hz); }
+    void setVibratoRate (double hz) noexcept { midi.setVibratoRate (hz); }   // CC 78 moves it too
     void setVibratoShape (Lfo::Shape s) noexcept;
     void setVibratoDepthCents (double cents) noexcept { vibratoDepthCents = juce::jlimit (0.0, 100.0, cents); }
 
@@ -1178,7 +1178,7 @@ private:
     double slideNoise = 0.35, fretNoise = 0.35, releaseNoise = 0.3;
     double bodyKnockAmount = 0.0, pickAttackNoise = 0.3;
 
-    double vibratoRate = 5.2;
+    bool slideGuitarHeld = false;   ///< the technique's slide-guitar mode, as last given to the bar
     double vibratoDepthCents = 22.0;
 
     EBowDriver ebowDriver;
