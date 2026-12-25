@@ -5,6 +5,7 @@
 #include "../AnimationPolicy.h"
 #include "../../PluginProcessor.h"
 #include "../../ReferencePedals/Midi/MidiRouter.h"
+#include "../../ReferencePedals/Midi/MidiDefaults.h"
 #include "BoardMidiPanel.h"
 #include "ReferenceSearch.h"
 namespace luthier::reference
@@ -133,14 +134,12 @@ void BoardRoot::timerCallback()
     if(juce::Time::getMillisecondCounterHiRes()-learnStart>20000){processor->getEngine().getReferencePedals().midi().cancelLearn();learnId=InstanceId::null();learnBoard=false;status.setText("MIDI learn timed out",juce::dontSendNotification);if(!pendingView)stopTimer();return;}
     midi::LearnCapture capture;if(processor->getEngine().getReferencePedals().midi().pollLearn(capture)&&capture.valid)
     {
-        auto binding=new juce::DynamicObject();binding->setProperty("instanceId",learnId.toString());const auto instance=model.getInstance(learnId);const auto* desc=instance?PedalRegistry::find(instance->modelId.c_str()):nullptr;
+        const auto instance=model.getInstance(learnId);const auto* desc=instance?PedalRegistry::find(instance->modelId.c_str()):nullptr;
         if(!learnBoard&&(!desc||learnParam<0||learnParam>=desc->numParams)){if(!pendingView)stopTimer();learnId=InstanceId::null();learnBoard=false;return;}
         int nextId=1;const auto currentMidi=model.getBoardSettings().midi;
         if(const auto* bindings=currentMidi.getProperty("bindings",juce::var()).getArray())for(const auto& b:*bindings)nextId=juce::jmax(nextId,1+(int)b.getProperty("id",0));
         if(nextId>65535){status.setText("MIDI mapping capacity reached",juce::dontSendNotification);if(!pendingView)stopTimer();learnId=InstanceId::null();learnBoard=false;return;}
-        binding->setProperty("id",nextId);binding->setProperty("instanceId",learnBoard?juce::String("board"):learnId.toString());binding->setProperty("paramId",learnBoard?"ref_board_mix":desc->params[learnParam].id);binding->setProperty("chan",capture.chan);
-        auto* src=new juce::DynamicObject();src->setProperty("type",(int)capture.type);src->setProperty("num",capture.num);binding->setProperty("src",juce::var(src));
-        const auto result=model.apply(cmd::SetMidiBinding{cmd::SetMidiBinding::Op::Add,juce::var(binding)});learnId=InstanceId::null();learnBoard=false;if(!pendingView)stopTimer();if(result)status.setText("MIDI mapping captured",juce::dontSendNotification);
+        const auto result=model.apply(cmd::SetMidiBinding{cmd::SetMidiBinding::Op::Add,midi::learnedBinding(nextId,learnId,learnBoard?nullptr:&desc->params[learnParam],capture)});learnId=InstanceId::null();learnBoard=false;if(!pendingView)stopTimer();if(result)status.setText("MIDI mapping captured",juce::dontSendNotification);
     }
 }
 bool BoardRoot::keyPressed(const juce::KeyPress& key)
