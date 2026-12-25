@@ -244,6 +244,34 @@ LUTHIER_TEST (LooperRoom, undoingALayerWhileItPlaysTradesTheTakes)
     CHECK (looper.getState() == Looper::State::playing);
 }
 
+/*  Clear, then Undo on the layer's strip: the take came back without its loop, so the
+    button said Record and pressing it threw the take away for good. */
+LUTHIER_TEST (LooperRoom, aClearedLayerComesBackPlayable)
+{
+    Looper looper;
+    looper.prepare (kSr);
+    juce::AudioBuffer<float> take (2, (int) kSr);
+
+    for (int ch = 0; ch < 2; ++ch)
+        juce::FloatVectorOperations::fill (take.getWritePointer (ch), 0.25f, take.getNumSamples());
+
+    CHECK (looper.importLayer (0, take) == (int) kSr);
+    looper.clear();
+    CHECK (looper.getLoopLengthSamples() == 0);
+
+    // Back, away and back again on the same button.
+    CHECK (looper.undoOrRedoLayer (0));
+    CHECK (looper.getLoopLengthSamples() == (int) kSr);
+    CHECK (looper.undoOrRedoLayer (0));
+    CHECK (looper.getLoopLengthSamples() == 0);
+    CHECK (looper.undoOrRedoLayer (0));
+
+    looper.press();
+    CHECK (looper.getState() == Looper::State::playing);
+    CHECK (looper.getLayer (0).getRecordedSamples() == (int) kSr);
+    CHECK_NEAR (feed (looper, 0.5, 0.0f), 0.25, 1.0e-3);
+}
+
 LUTHIER_TEST (LooperRoom, onlyLayersInUseTakeMemory)
 {
     Looper looper;

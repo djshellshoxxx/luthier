@@ -4,6 +4,7 @@
 #include "../Support/UntrustedText.h"
 #include "../Export/MidiProfiles.h"   // SPEC-SWEEP MX-25
 
+#include <algorithm>
 #include <cstring>
 
 namespace luthier
@@ -541,7 +542,28 @@ bool Looper::undoOrRedoLayer (int index)
 {
     AudioStorageGuard storageAccess (*this);
     auto& layer = getLayer (index);
-    return layer.undo() || layer.redo();
+
+    // A take that Clear had removed needs its loop back, or it cannot be played and the
+    // next Record would throw it away.
+    if (layer.undo())
+    {
+        if (layer.hasContent() && clearedLoopLength > 0 && loopLength.load (std::memory_order_relaxed) <= 0)
+            loopLength.store (clearedLoopLength, std::memory_order_relaxed);
+
+        return true;
+    }
+
+    if (! layer.redo())
+        return false;
+
+    // And the same button takes it away again: only redoing a Clear leaves no take at all.
+    if (std::none_of (layers.begin(), layers.end(), [] (const LoopLayer& l) { return l.hasContent(); }))
+    {
+        clearedLoopLength = loopLength.load (std::memory_order_relaxed);
+        reset();
+    }
+
+    return true;
 }
 
 LoopLayer& Looper::getLayer (int index) noexcept

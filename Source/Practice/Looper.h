@@ -221,7 +221,8 @@ public:
     /** Puts back what the last clear() removed. False if nothing to restore. */
     bool restoreCleared();
 
-    /** Undoes a layer's last change or, with nothing to undo, puts it back. False if
+    /** Undoes a layer's last change or, with nothing to undo, puts it back. After a
+        Clear that brings the loop's length back too, and takes it away again. False if
         there is neither. Message thread; safe while the loop plays. */
     bool undoOrRedoLayer (int index);
 
