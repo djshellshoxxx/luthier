@@ -1,5 +1,47 @@
 # Changelog
 
+## Unreleased (after 0.1.0-beta3)
+
+Entries marked **sound** change what existing presets or sessions play.
+
+### Playing and strings
+
+- **sound** MPE: the zone's master-channel wheel bends every string over its own range
+  (it did nothing). A member channel's wheel and pressure sent before its note start the
+  note, and pressure vibrates only its own string. Chord notes in Poly mode bend alone.
+- **sound** A re-plucked string mutes its old note, a slide lands on its fret, and notes
+  on one string keep the order they were played in.
+- **sound** Strings an octave apart no longer feed each other without end.
+- **sound** The whammy knob and the transpose lock work. A stored whammy position other
+  than zero is now heard.
+- A muted string stays muted through notes, panic and reset, and presets and sessions
+  carry it.
+- CC 75 to 79 (slide guitar, strum speed, strum direction, vibrato rate, humanise) hold
+  until their knob moves. They lasted one block, and CC 78 did nothing.
+
+### Guitar, amp and effects
+
+- **sound** A part swapped while notes ring gets the same strings as one swapped in
+  silence, per-string materials included.
+- **sound** A pedal's dry path is held back by the pedal's own latency, bypassed or not.
+  Switching a drive pedal no longer moves the reported latency, and drive below 100 % mix
+  no longer combs (PB-07).
+- **sound** The master limiter finishes its attack before the peak leaves the lookahead.
+- Volume and tone glide over 20 ms, and coil tap, body size, tuning and speaker age
+  follow their control on a held note.
+
+### Looper, tempo and notation
+
+- The loop survives a host that stops and restarts the plug-in, and a take that was never
+  closed is no longer mixed into the next one. Fixed lengths and imported files longer
+  than 30 s are kept whole, up to 240 s.
+- `LuthierRenderCli --tempo` reaches the tempo-synced effects; tempos outside 20 to 300
+  are refused.
+- Guitar Pro export keeps dotted and triplet rhythm, ties, techniques and capo, and its
+  import reads tuplets, ties, grace notes, capo, tempo and the pickup bar. A key change in
+  MusicXML no longer resets the metre.
+- A failed export keeps the old file.
+
 ## 0.1.0-beta3 (2026-11-25, source `3078f78b`)
 
 [Published release](https://github.com/djshellshoxxx/luthier/releases/tag/v0.1.0-beta3):

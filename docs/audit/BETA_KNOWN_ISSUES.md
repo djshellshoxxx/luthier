@@ -43,11 +43,12 @@ the tag; everything here is minor or needs an owner decision.
 
 ## Load-time and size notes (no change made)
 
-- `prepareToPlay` is 235-250 ms warm, dominated by the looper's eight 30 s
+- `prepareToPlay` was 235-250 ms warm, dominated by the looper's eight 30 s
   stereo layers being calloc'd (page faults inside glibc, not in the clear) and
-  by one `ConvolutionMessageQueue` thread per `juce::dsp::Convolution`. True
-  lazy allocation of looper layers (size on first arm, message thread) and one
-  shared message queue for all convolutions are the remaining wins.
+  by one `ConvolutionMessageQueue` thread per `juce::dsp::Convolution`. A looper
+  layer now takes its memory on the message thread when it is first armed or
+  loaded; the time was not measured again after that. One shared message queue
+  for all convolutions is the remaining win.
 - Editor construction is 75-90 ms warm: first `PresetManager::refresh()` JSON
   parses all 70 factory presets (22 %), `AdvancedPanel` workspace build (13 %),
   `HelpTab` text shaping (4 %). Deferring non-default workspace tabs and the
