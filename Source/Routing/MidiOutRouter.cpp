@@ -47,10 +47,9 @@ void MidiOutRouter::reset() noexcept
     // -1 forces every assigned macro to transmit once after a reset, so the
     // receiving device is never left showing a value we think we already sent.
     lastSentMacro.fill (-1.0f);
-    for (auto& notes : rhythmHeld)
-        notes.reset();
-    rhythmHeldCount = 0;
-    rhythmDrainPending = false;
+    held = {};
+    sustainHeld = 0;
+    drainRequested.store (false, std::memory_order_relaxed);
 
     overflow.store (0, std::memory_order_relaxed);
 }
@@ -81,94 +80,195 @@ void MidiOutRouter::emit (juce::MidiBuffer& dest, const MidiOutConfig& config,
 void MidiOutRouter::emitBounded (juce::MidiBuffer& dest, const MidiOutConfig& config,
                                  const StringActivityQueue& activity, int n, int bytes) noexcept
 { emitImpl (dest, config, activity, n, std::max (0, bytes)); }
+bool MidiOutRouter::append (juce::MidiBuffer& dest, int reservedBytes,
+                            const juce::uint8* bytes, int size, int offset) noexcept
+{
+    if (reservedBytes < 0)
+        return dest.addEvent (bytes, size, offset);
+    if (BoundedMidi::add (dest, reservedBytes, bytes, size, offset))
+        return true;
+    overflow.fetch_add (1, std::memory_order_relaxed);
+    return false;
+}
+
+void MidiOutRouter::track (Source source, const juce::uint8* d, int numBytes) noexcept
+{
+    if (numBytes != 3 || d[1] >= 128)
+        return;
+
+    const int status = d[0] & 0xf0;
+    const auto ch = (size_t) (d[0] & 0x0f);
+    auto& notes = heldBy (source);
+    auto& count = notes.count[ch][d[1]];
+
+    if (status == 0x90 && d[2] > 0)
+    {
+        if (count < (source == Source::stringActivity ? 255 : 1))
+        {
+            ++count;
+            ++notes.total;
+        }
+    }
+    else if (status == 0x80 || status == 0x90)
+    {
+        if (count > 0)
+        {
+            --count;
+            --notes.total;
+        }
+    }
+    else if (status == 0xb0 && source == Source::passThrough)
+    {
+        const auto bit = (juce::uint16) (1u << ch);
+
+        if (d[1] == 64)
+            sustainHeld = (juce::uint16) (d[2] > 0 ? (sustainHeld | bit) : (sustainHeld & ~bit));
+        else if (d[1] == 121)
+            sustainHeld = (juce::uint16) (sustainHeld & ~bit);
+        else if (d[1] == 120 || d[1] == 123)
+            for (auto& c : notes.count[ch])
+            {
+                notes.total -= c;
+                c = 0;
+            }
+    }
+}
+
+void MidiOutRouter::markForDrain (Source source) noexcept
+{
+    if (heldBy (source).total > 0 || (source == Source::passThrough && sustainHeld != 0))
+        heldBy (source).drainPending = true;
+}
+
+void MidiOutRouter::drain (Source source, juce::MidiBuffer& dest, int reservedBytes) noexcept
+{
+    auto& notes = heldBy (source);
+    bool remaining = false;
+
+    for (size_t ch = 0; ch < notes.count.size() && notes.total > 0; ++ch)
+        for (size_t note = 0; note < 128; ++note)
+            while (notes.count[ch][note] > 0)
+            {
+                const juce::uint8 bytes[] { (juce::uint8) (0x80 | ch), (juce::uint8) note, 0 };
+
+                if (! append (dest, reservedBytes, bytes, 3, 0))
+                {
+                    remaining = true;
+                    break;
+                }
+
+                --notes.count[ch][note];
+                --notes.total;
+            }
+
+    if (source == Source::passThrough)
+        for (int ch = 0; ch < 16; ++ch)
+            if ((sustainHeld & (1u << ch)) != 0)
+            {
+                const juce::uint8 bytes[] { (juce::uint8) (0xb0 | ch), 64, 0 };
+
+                if (append (dest, reservedBytes, bytes, 3, 0))
+                    sustainHeld = (juce::uint16) (sustainHeld & ~(1u << ch));
+                else
+                    remaining = true;
+            }
+
+    notes.drainPending = remaining;
+}
+
+int MidiOutRouter::emitExtra (Source source, juce::MidiBuffer& dest, const juce::MidiBuffer& events,
+                              bool enabled, int numSamples, int reservedBytes) noexcept
+{
+    if (! enabled)
+        markForDrain (source);
+    if (numSamples <= 0)
+        return 0;
+    if (heldBy (source).drainPending)
+        drain (source, dest, reservedBytes);
+    if (! enabled || heldBy (source).drainPending)
+        return 0;
+
+    const int dropped = BoundedMidi::addEvents (dest, reservedBytes, events, 0, numSamples, 0);
+
+    // Which events were dropped is not reported: after a drop, keep every note
+    // tracked, since a spare release later is harmless and a missing one is not.
+    for (const auto metadata : events)
+        if (metadata.samplePosition >= 0 && metadata.samplePosition < numSamples
+            && (dropped == 0 || ! BoundedMidi::isRelease (metadata.data, metadata.numBytes)))
+            track (source, metadata.data, metadata.numBytes);
+
+    return dropped;
+}
+
+//==============================================================================
 void MidiOutRouter::emitImpl (juce::MidiBuffer& midiMessages, const MidiOutConfig& cfg,
                               const StringActivityQueue& stringActivity, int numSamples, int reservedBytes) noexcept
 {
     midiMessages.clear();
-    if ((! cfg.enabled || ! cfg.rhythmEngine) && rhythmHeldCount > 0)
-        rhythmDrainPending = true;
+
+    const int channel = juce::jlimit (1, 16, cfg.channel);
+    const bool all = drainRequested.exchange (false, std::memory_order_acq_rel) || ! cfg.enabled;
+
+    if (all || ! cfg.passThrough)      markForDrain (Source::passThrough);
+    if (all || ! cfg.rhythmEngine)     markForDrain (Source::rhythm);
+    if (all || ! cfg.stringActivity || channel != lastChannel)
+        markForDrain (Source::stringActivity);
+    if (all || ! cfg.tunePlayback)     markForDrain (Source::tune);
+    if (all || ! cfg.jamParts || cfg.jamDrumChannel != lastJamDrumChannel
+        || cfg.jamBassChannel != lastJamBassChannel)
+        markForDrain (Source::jam);
+
+    lastChannel = channel;
+    lastJamDrumChannel = cfg.jamDrumChannel;
+    lastJamBassChannel = cfg.jamBassChannel;
+
     if (numSamples <= 0)
     {
         rhythm.clear();
         return;
     }
 
-    auto append = [&] (const juce::uint8* bytes, int size, int offset)
-    {
-        if (reservedBytes < 0)
-            return midiMessages.addEvent (bytes, size, offset);
-        if (BoundedMidi::add (midiMessages, reservedBytes, bytes, size, offset))
-            return true;
-        overflow.fetch_add (1, std::memory_order_relaxed);
-        return false;
-    };
+    // Releases owed from a switch come first. Whatever does not fit is retained,
+    // even if the source is switched back on meanwhile.
+    for (int s = 0; s < kNumSources; ++s)
+        if (held[(size_t) s].drainPending)
+            drain ((Source) s, midiMessages, reservedBytes);
 
-    // A source/global switch must close notes that reached the host. Retain any
-    // release that did not fit, even if the source is switched back on meanwhile.
-    if (rhythmDrainPending)
-    {
-        bool remaining = false;
-        for (size_t ch = 0; ch < rhythmHeld.size(); ++ch)
-            for (size_t note = 0; note < 128; ++note)
-                if (rhythmHeld[ch].test (note))
-                {
-                    const juce::uint8 bytes[] { (juce::uint8) (0x80 | ch), (juce::uint8) note, 0 };
-                    if (append (bytes, 3, 0))
-                    {
-                        rhythmHeld[ch].reset (note);
-                        --rhythmHeldCount;
-                    }
-                    else remaining = true;
-                }
-        rhythmDrainPending = remaining;
-    }
     if (! cfg.enabled)
     {
         rhythm.clear();
         return; // Only outstanding releases, never accidental input echo.
     }
     const int lastSample = juce::jmax (0, numSamples - 1);
-    const int channel = juce::jlimit (1, 16, cfg.channel);
 
     // ---- pass-through ---------------------------------------------------------
     // The original messages at their original timestamps: byte-identical, which
     // is what makes the timestamps exact rather than merely close.
-    if (cfg.passThrough)
+    if (cfg.passThrough && ! heldBy (Source::passThrough).drainPending)
         for (const auto metadata : captured)
-            append (metadata.data, metadata.numBytes, juce::jlimit (0, lastSample, metadata.samplePosition));
+            if (append (midiMessages, reservedBytes, metadata.data, metadata.numBytes,
+                        juce::jlimit (0, lastSample, metadata.samplePosition)))
+                track (Source::passThrough, metadata.data, metadata.numBytes);
 
     // ---- rhythm engine --------------------------------------------------------
-    if (cfg.rhythmEngine && ! rhythmDrainPending)
+    if (cfg.rhythmEngine && ! heldBy (Source::rhythm).drainPending)
         for (const auto metadata : rhythm)
         {
-            if (! append (metadata.data, metadata.numBytes, juce::jlimit (0, lastSample, metadata.samplePosition)))
+            if (! append (midiMessages, reservedBytes, metadata.data, metadata.numBytes,
+                          juce::jlimit (0, lastSample, metadata.samplePosition)))
             {
                 if (BoundedMidi::isRelease (metadata.data, metadata.numBytes))
                 {
-                    rhythmDrainPending = true;
+                    heldBy (Source::rhythm).drainPending = true;
                     break; // Retry releases before any source writes next block.
                 }
                 continue;
             }
-            if (metadata.numBytes == 3 && metadata.data[1] < 128)
-            {
-                const auto* bytes = metadata.data;
-                auto& held = rhythmHeld[(size_t) (bytes[0] & 0x0f)];
-                if ((bytes[0] & 0xf0) == 0x90 && bytes[2] > 0 && ! held.test (bytes[1]))
-                {
-                    held.set (bytes[1]);
-                    ++rhythmHeldCount;
-                }
-                else if (((bytes[0] & 0xf0) == 0x80 || ((bytes[0] & 0xf0) == 0x90 && bytes[2] == 0)) && held.test (bytes[1]))
-                {
-                    held.reset (bytes[1]);
-                    --rhythmHeldCount;
-                }
-            }
+            track (Source::rhythm, metadata.data, metadata.numBytes);
         }
 
     // ---- string activity ------------------------------------------------------
-    if (cfg.stringActivity)
+    if (cfg.stringActivity && ! heldBy (Source::stringActivity).drainPending)
     {
         const int n = stringActivity.size();
 
@@ -186,7 +286,8 @@ void MidiOutRouter::emitImpl (juce::MidiBuffer& midiMessages, const MidiOutConfi
                                    ? juce::MidiMessage::noteOn (channel, note, e.velocity)
                                    : juce::MidiMessage::noteOff (channel, note);
 
-            append (message.getRawData(), message.getRawDataSize(), offset);
+            if (append (midiMessages, reservedBytes, message.getRawData(), message.getRawDataSize(), offset))
+                track (Source::stringActivity, message.getRawData(), message.getRawDataSize());
         }
 
         if (stringActivity.getDroppedCount() > 0)
@@ -216,7 +317,7 @@ void MidiOutRouter::emitImpl (juce::MidiBuffer& midiMessages, const MidiOutConfi
                 continue;
 
             const auto message = juce::MidiMessage::controllerEvent (channel, cc, coarse);
-            append (message.getRawData(), message.getRawDataSize(), 0);
+            append (midiMessages, reservedBytes, message.getRawData(), message.getRawDataSize(), 0);
             lastSentMacro[m] = value;
         }
     }

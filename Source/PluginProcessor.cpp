@@ -2482,12 +2482,15 @@ void LuthierAudioProcessor::processSlice (juce::AudioBuffer<float>& buffer, juce
         midiOverflowDrops += BoundedMidi::addEvents (midiMessages, BoundedMidi::kReserveBytes, engine.getReferenceMidiOut(), 0, numSamples, 0);
 
     // midi-export 10 / tune-builder 8: the tune's parts, when MIDI out carries them.
-    if (midiOutConfig.enabled && midiOutConfig.tunePlayback)
-        midiOverflowDrops += BoundedMidi::addEvents (midiMessages, BoundedMidi::kReserveBytes, tuneToMidiOut, 0, numSamples, 0);
+    // Both go through the router, which releases their notes when they stop.
+    midiOverflowDrops += midiOutRouter.emitExtra (MidiOutRouter::Source::tune, midiMessages, tuneToMidiOut,
+                                                  midiOutConfig.enabled && midiOutConfig.tunePlayback,
+                                                  numSamples, BoundedMidi::kReserveBytes);
 
     // jam-mode 9 (FEAT-JAM): the band, drums on GM channel 10, bass on 11.
-    if (jamOn && midiOutConfig.enabled && midiOutConfig.jamParts)
-        midiOverflowDrops += BoundedMidi::addEvents (midiMessages, BoundedMidi::kReserveBytes, jam.getMidiOut(), 0, numSamples, 0);
+    midiOverflowDrops += midiOutRouter.emitExtra (MidiOutRouter::Source::jam, midiMessages, jam.getMidiOut(),
+                                                  jamOn && midiOutConfig.enabled && midiOutConfig.jamParts,
+                                                  numSamples, BoundedMidi::kReserveBytes);
     sysExMidi.clear();
     sendLuthierSysEx (midiOutConfig, sysExMidi, numSamples);
     midiOverflowDrops += BoundedMidi::addEvents (midiMessages, BoundedMidi::kReserveBytes, sysExMidi, 0, numSamples, 0);
@@ -3333,6 +3336,7 @@ void LuthierAudioProcessor::applyEngineCommand (const EngineCommand& command) no
         case EngineCommand::Type::panic:
             engine.getRiffPlayer().stop();   // riff-library 5.3: stop the riff on panic (RT-safe: two atomic stores)
             engine.panic();
+            midiOutRouter.requestDrain();   // panic reports no string note-offs
             break;
 
         case EngineCommand::Type::stringMute:
@@ -3496,6 +3500,7 @@ void LuthierAudioProcessor::resetEverything()
         engine.getRiffPlayer().stop();   // riff-library 5.3, as the queued panic does
         engine.panic();
         engine.reset();
+        midiOutRouter.requestDrain();
     }
 
     diagnostics.log (LogCategory::Engine, "reset to defaults", samplePosition);
