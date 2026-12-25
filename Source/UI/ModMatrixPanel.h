@@ -134,6 +134,18 @@ public:
     void paintCell (juce::Graphics&, int row, int columnId, int width, int height, bool selected) override;
     void cellClicked (int row, int columnId, const juce::MouseEvent&) override;
 
+    /*  By keyboard: Up and Down choose a route, Left and Right move its depth by
+        a hundredth, Return types it (with Shift the offset), Space turns the
+        route on or off, C steps the curve and Delete removes it. */
+    void selectedRowsChanged (int row) override;
+    void returnKeyPressed (int row) override;
+    void deleteKeyPressed (int row) override;
+    bool keyPressed (const juce::KeyPress&) override;
+    juce::TableListBox& getTable() noexcept { return table; }
+
+    /** A row in words, for a screen reader: the table only paints it. */
+    juce::String describeRow (int row) const;
+
     void resized() override;
 
     std::function<void()> onRoutesChanged;
@@ -143,7 +155,11 @@ private:
                     offset };   // SPEC-SWEEP: MM-40
 
     /** Types a depth or offset for a row into a call-out editor. */
-    void editValue (int row, bool isOffset, const juce::MouseEvent& e);
+    void editValue (int row, bool isOffset, juce::Point<int> screenPosition);
+
+    /** What a click in a cell does, whoever asks for it. */
+    void act (int row, int columnId, juce::Point<int> screenPosition);
+    juce::Point<int> middleOf (int row, int columnId) const;
 
 public:
     /** SPEC-SWEEP: MM-40 - the value a typed edit writes, without the call-out. */

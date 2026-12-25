@@ -674,6 +674,10 @@ ModRouteTable::ModRouteTable (LuthierAudioProcessor& p)
     header.addColumn ("On", ColumnId::enabled, 26);
     header.addColumn ("", ColumnId::remove, 22);
 
+    table.setTitle ("Modulation routes");
+    table.setDescription ("Left and Right change the depth, Return types it, Space turns the route on or off, "
+                          "C changes the curve, Delete removes the route.");
+
     addAndMakeVisible (table);
     refresh();
     startTimerHz (4);
@@ -817,6 +821,72 @@ void ModRouteTable::paintCell (juce::Graphics& g, int row, int columnId,
 
 void ModRouteTable::cellClicked (int row, int columnId, const juce::MouseEvent& e)
 {
+    act (row, columnId, e.getScreenPosition());
+}
+
+void ModRouteTable::selectedRowsChanged (int row)
+{
+    if (table.hasKeyboardFocus (true) && juce::isPositiveAndBelow (row, (int) cached.size()))
+        juce::AccessibilityHandler::postAnnouncement (describeRow (row), juce::AccessibilityHandler::AnnouncementPriority::medium);
+}
+
+juce::String ModRouteTable::describeRow (int row) const
+{
+    if (! juce::isPositiveAndBelow (row, (int) cached.size()))
+        return {};
+
+    const auto& route = cached[(size_t) row];
+    juce::String name = route.destinationId;
+
+    if (auto* param = processor.getState().getParameter (route.destinationId))
+        name = param->getName (30);
+
+    return modSourceDisplayName (modSourceSlotForId (route.sourceId)) + " to " + name + ", "
+             + juce::String (juce::roundToInt (route.depth * 100.0f)) + "%, " + (route.enabled ? "on" : "off");
+}
+
+juce::Point<int> ModRouteTable::middleOf (int row, int columnId) const
+{
+    return table.localPointToGlobal (table.getCellPosition (columnId, row, true).getCentre());
+}
+
+void ModRouteTable::returnKeyPressed (int row)
+{
+    const int column = juce::ModifierKeys::currentModifiers.isShiftDown() ? ColumnId::offset : ColumnId::depth;
+    act (row, column, middleOf (row, column));
+}
+
+void ModRouteTable::deleteKeyPressed (int row)
+{
+    act (row, ColumnId::remove, {});
+
+    // The next route takes the place, so Delete can be pressed again.
+    if (! cached.empty())
+        table.selectRow (juce::jlimit (0, (int) cached.size() - 1, row));
+}
+
+bool ModRouteTable::keyPressed (const juce::KeyPress& key)
+{
+    const int row = table.getSelectedRow();
+
+    if (! juce::isPositiveAndBelow (row, (int) cached.size()) || key.getModifiers().isAnyModifierKeyDown())
+        return false;
+
+    if (key == juce::KeyPress::spaceKey)
+        act (row, ColumnId::enabled, {});
+    else if (key == juce::KeyPress ('c'))
+        act (row, ColumnId::curve, {});
+    else if (key == juce::KeyPress::leftKey || key == juce::KeyPress::rightKey)
+        applyTypedValue (row, false, cached[(size_t) row].depth + (key == juce::KeyPress::leftKey ? -0.01f : 0.01f));
+    else
+        return false;
+
+    selectedRowsChanged (row);
+    return true;
+}
+
+void ModRouteTable::act (int row, int columnId, juce::Point<int> screenPosition)
+{
     // The row that was clicked may not be the route at that place any more.
     if (catchUp())
         return;
@@ -843,7 +913,7 @@ void ModRouteTable::cellClicked (int row, int columnId, const juce::MouseEvent& 
 
         case ColumnId::depth:
         case ColumnId::offset:   // SPEC-SWEEP: MM-40
-            editValue (row, columnId == ColumnId::offset, e);
+            editValue (row, columnId == ColumnId::offset, screenPosition);
             return;
 
         case ColumnId::curve:
@@ -892,7 +962,7 @@ void ModRouteTable::applyTypedValue (int row, bool isOffset, float value)
         onRoutesChanged();
 }
 
-void ModRouteTable::editValue (int row, bool isOffset, const juce::MouseEvent& e)
+void ModRouteTable::editValue (int row, bool isOffset, juce::Point<int> screenPosition)
 {
     // Click-drag would fight the table's own mouse handling, so depth and
     // offset are typed rather than dragged.
@@ -905,7 +975,7 @@ void ModRouteTable::editValue (int row, bool isOffset, const juce::MouseEvent& e
 
     auto& box = juce::CallOutBox::launchAsynchronously (
         std::unique_ptr<juce::Component> (editor),
-        getScreenBounds().withPosition (e.getScreenPosition()), nullptr);
+        getScreenBounds().withPosition (screenPosition), nullptr);
 
     editor->onReturnKey = [safe = juce::Component::SafePointer<ModRouteTable> (this), route, editor, row, isOffset, &box]
     {

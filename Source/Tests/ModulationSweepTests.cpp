@@ -211,6 +211,60 @@ LUTHIER_TEST (ModMatrixUi, theRouteTableEditsDepthAndOffset)
 }
 
 //==============================================================================
+// Every edit the mouse can make in the table, from the keyboard.
+LUTHIER_TEST (ModMatrixUi, theRouteTableWorksFromTheKeyboard)
+{
+    LuthierAudioProcessor processor;
+    processor.prepareToPlay (48000.0, 512);
+    auto& matrix = processor.getModMatrix();
+    matrix.clearRoutes();
+
+    for (const auto* destination : { "amp_gain", "master_gain", "amp_bass" })
+    {
+        ModRoute route;
+        route.sourceId = "macro1";
+        route.destinationId = destination;
+        route.depth = 0.5f;
+        CHECK (matrix.addRoute (route));
+    }
+
+    ModRouteTable table (processor);
+    table.setSize (400, 160);
+    auto& list = table.getTable();
+
+    // Nothing chosen: the keys belong to somebody else.
+    CHECK (! table.keyPressed (juce::KeyPress (juce::KeyPress::spaceKey)));
+
+    list.selectRow (1);
+    CHECK (table.describeRow (1).contains ("50%") && table.describeRow (1).endsWith ("on"));
+
+    CHECK (table.keyPressed (juce::KeyPress (juce::KeyPress::rightKey)));
+    CHECK (table.keyPressed (juce::KeyPress (juce::KeyPress::rightKey)));
+    CHECK_NEAR (matrix.getRoute (1).depth, 0.52f, 1.0e-4f);
+    CHECK (table.keyPressed (juce::KeyPress (juce::KeyPress::leftKey)));
+    CHECK_NEAR (matrix.getRoute (1).depth, 0.51f, 1.0e-4f);
+
+    CHECK (table.keyPressed (juce::KeyPress (juce::KeyPress::spaceKey)));
+    CHECK (! matrix.getRoute (1).enabled);
+    CHECK (table.describeRow (1).endsWith ("off"));
+
+    const auto curve = matrix.getRoute (1).curve;
+    CHECK (table.keyPressed (juce::KeyPress ('c')));
+    CHECK (matrix.getRoute (1).curve != curve);
+
+    // A shortcut with a modifier is not for the table.
+    CHECK (! table.keyPressed (juce::KeyPress ('c', juce::ModifierKeys::commandModifier, 0)));
+
+    // The list hands Delete to the model; the next route takes the place.
+    CHECK (list.keyPressed (juce::KeyPress (juce::KeyPress::deleteKey)));
+    CHECK (matrix.getNumRoutes() == 2 && matrix.getRoute (1).destinationId == juce::String ("amp_bass"));
+    CHECK (list.getSelectedRow() == 1);
+    CHECK (list.keyPressed (juce::KeyPress (juce::KeyPress::deleteKey)));
+    CHECK (matrix.getNumRoutes() == 1 && list.getSelectedRow() == 0);
+    CHECK (matrix.getRoute (0).destinationId == juce::String ("amp_gain"));
+}
+
+//==============================================================================
 /*  SPEC-SWEEP: MM-7 - recalling a snapshot restarts the sources, like a
     preset load (modulation-matrix 0.5). */
 LUTHIER_TEST (Modulation, recallingASnapshotResetsTheSources)
