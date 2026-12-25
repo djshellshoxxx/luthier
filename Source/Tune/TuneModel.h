@@ -432,6 +432,11 @@ struct Tune
 
     bool setSetlist (std::vector<TuneSetlistEntry> newSetlist);
 
+    /** With a setlist, only what it names plays: gives a section made from
+        `original` an entry after the original's last one, or at the end. Does
+        nothing without a setlist. */
+    bool addSetlistEntryAfter (const juce::String& original, const juce::String& newSection);
+
     //==========================================================================
     // Chords - `tune-chord-edit`
 

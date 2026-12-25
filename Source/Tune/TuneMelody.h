@@ -76,6 +76,16 @@ bool regenerateMelody (Tune& tune, int sectionIndex);
     asked for. Locked notes play as written. */
 std::vector<MelodyNote> generateImprovisedPass (const Tune& tune, int sectionIndex, int pass);
 
+/** The `pass` above for one occurrence of a section: each loop pass, and each
+    span of the play order within it, has its own line. Playback and Freeze must
+    agree on it, or Freeze stores a line nobody heard. */
+constexpr int improvisedPassFor (int loopPass, int spanIndex) noexcept { return loopPass * 1000 + spanIndex; }
+
+/** The span whose line Freeze keeps: the playing one when it plays the section,
+    else the last one before it that did (the line just heard), else the first.
+    -1 when the section is not in the play order. */
+int findSpanToFreeze (const Tune& tune, int sectionIndex, int playingSpan);
+
 /** "Freeze": captures pass N into the section as written notes.
     `tune-melody-record`. */
 bool freezeImprovisedPass (Tune& tune, int sectionIndex, int pass);

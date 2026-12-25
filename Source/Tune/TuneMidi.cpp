@@ -323,7 +323,7 @@ TuneTimeline TuneTimeline::build (const Tune& tune, const TuneMidiOptions& optio
 
             // 4.4: each loop pass, and each occurrence within it, plays a new line.
             const auto written = improvise ? generateImprovisedPass (tune, span.sectionIndex,
-                                                                     options.improvisePass * 1000 + spanIndex)
+                                                                     improvisedPassFor (options.improvisePass, spanIndex))
                                            : track.notes;
 
             for (const auto& n : applyMelodyStyle (written, section.style))

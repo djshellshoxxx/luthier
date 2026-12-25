@@ -54,20 +54,7 @@ int createSectionVariation (Tune& tune, int sectionIndex, int seed)
     }
 
     // With a setlist, the variation plays after the original's last entry.
-    if (! tune.arrangement.setlist.empty())
-    {
-        auto setlist = tune.arrangement.setlist;
-        int at = -1;
-
-        for (int i = 0; i < (int) setlist.size(); ++i)
-            if (setlist[(size_t) i].section == originalName)
-                at = i;
-
-        TuneSetlistEntry entry;
-        entry.section = tune.arrangement.sections[(size_t) index].name;
-        setlist.insert (at >= 0 ? setlist.begin() + at + 1 : setlist.end(), entry);
-        tune.setSetlist (setlist);
-    }
+    tune.addSetlistEntryAfter (originalName, tune.arrangement.sections[(size_t) index].name);
 
     return index;
 }

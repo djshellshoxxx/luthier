@@ -799,6 +799,39 @@ LUTHIER_TEST (TuneBuilder, improviseVariesEachPassAndFreezeWritesItDown)
     CHECK (! TuneTimeline::build (tune).needsRebuildEachPass());
 }
 
+// 4.4: Freeze keeps the line that was just heard, in whichever pass and repeat.
+LUTHIER_TEST (TuneBuilder, freezeKeepsTheLineThatWasPlayed)
+{
+    auto tune = makeSongTune();   // Verse twice, then Chorus
+    tune.arrangement.sections[0].melody->source = MelodySource::improvise;
+    tune.arrangement.sections[0].melody->notes.clear();
+
+    CHECK (findSpanToFreeze (tune, 0, -1) == 0);
+    CHECK (findSpanToFreeze (tune, 0, 0) == 0);
+    CHECK (findSpanToFreeze (tune, 0, 1) == 1);
+    CHECK (findSpanToFreeze (tune, 0, 2) == 1);    // in the Chorus: the Verse just before it
+    CHECK (findSpanToFreeze (tune, 99, 2) == -1);
+
+    auto melodyOfSpan = [] (const TuneTimeline& timeline, int span)
+    {
+        std::vector<std::pair<double, int>> notes;
+
+        for (const auto& e : timeline.getEvents())
+            if (e.part == TunePart::melody && e.spanIndex == span && e.message.isNoteOn())
+                notes.push_back ({ e.ppq, e.message.getNoteNumber() });
+
+        return notes;
+    };
+
+    TuneMidiOptions options;
+    options.improvisePass = 3;
+    const auto heard = melodyOfSpan (TuneTimeline::build (tune, options), 1);
+    CHECK (heard.size() > 1);
+
+    CHECK (freezeImprovisedPass (tune, 0, improvisedPassFor (3, findSpanToFreeze (tune, 0, 1))));
+    CHECK (melodyOfSpan (TuneTimeline::build (tune, options), 1) == heard);
+}
+
 LUTHIER_TEST (TuneBuilder, relativePitchesFollowTheChordTheyLandOn)
 {
     Tune tune;
